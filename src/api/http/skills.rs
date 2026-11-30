@@ -25,42 +25,31 @@ fn skills_store_path() -> std::path::PathBuf {
     data_dir().join("skills.json")
 }
 
-/// 启动时从磁盘加载用户态注册的技能；文件不存在或解析失败时返回空列表。
-pub(crate) fn load_user_skills() -> Vec<SkillMeta> {
-    match std::fs::read_to_string(skills_store_path()) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+/// 启动时从磁盘加载用户态注册的技能。文件不存在为空；损坏或不可读是错误。
+pub(crate) fn load_user_skills() -> std::io::Result<Vec<SkillMeta>> {
+    crate::utils::atomic_file::read_json_catalog_or_empty(&skills_store_path())
 }
 
 /// 以 skill_iri 为主键 upsert 一条用户态技能并持久化（pretty JSON）。
+///
+/// 读失败时不写文件，避免用一条新技能覆盖读不出来的目录。
 fn save_user_skill(skill: &SkillMeta) -> std::io::Result<()> {
-    let mut skills = load_user_skills();
+    let mut skills = load_user_skills()?;
     match skills.iter_mut().find(|s| s.skill_iri == skill.skill_iri) {
         Some(existing) => *existing = skill.clone(),
         None => skills.push(skill.clone()),
     }
-    let path = skills_store_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(&skills).unwrap_or_else(|_| "[]".to_string());
-    std::fs::write(&path, content)
+    crate::utils::atomic_file::write_json_catalog(&skills_store_path(), &skills)
 }
 
 /// 按 skill_iri 从用户态技能文件删除一条并持久化。返回是否原本存在。
 fn delete_user_skill(skill_iri: &str) -> std::io::Result<bool> {
-    let mut skills = load_user_skills();
+    let mut skills = load_user_skills()?;
     let before = skills.len();
     skills.retain(|s| s.skill_iri != skill_iri);
     let existed = skills.len() != before;
     if existed {
-        let path = skills_store_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let content = serde_json::to_string_pretty(&skills).unwrap_or_else(|_| "[]".to_string());
-        std::fs::write(&path, content)?;
+        crate::utils::atomic_file::write_json_catalog(&skills_store_path(), &skills)?;
     }
     Ok(existed)
 }
@@ -1585,10 +1574,13 @@ pub(crate) async fn pipeline_rerun_handler(
         return response;
     }
     // 以持久化的用户态技能为准（含完整 schema/template/签名）。
-    let skill = match load_user_skills()
-        .into_iter()
-        .find(|s| s.skill_iri == req.skill_iri)
-    {
+    let skills = match load_user_skills() {
+        Ok(skills) => skills,
+        Err(error) => {
+            return super::config::catalog_store_failure("skills", &error).into_response();
+        }
+    };
+    let skill = match skills.into_iter().find(|s| s.skill_iri == req.skill_iri) {
         Some(s) => s,
         None => {
             return (

@@ -110,45 +110,45 @@ impl PromptRegistry {
         }
     }
 
-    /// 绑定持久化路径并从磁盘加载快照；文件不存在或解析失败时返回空表。
-    pub fn load(path: PathBuf) -> Self {
+    /// 绑定持久化路径并从磁盘加载快照。文件不存在为空表；损坏或不可读是错误。
+    pub fn load(path: PathBuf) -> std::io::Result<Self> {
         let reg = Self {
             versions: DashMap::new(),
             active_id: Mutex::new(None),
-            persist_path: Some(path),
+            persist_path: Some(path.clone()),
         };
-        if let Some(p) = &reg.persist_path {
-            if let Ok(content) = std::fs::read_to_string(p) {
-                if let Ok(snap) = serde_json::from_str::<PromptSnapshot>(&content) {
-                    for v in snap.versions {
-                        reg.versions.insert(v.id.clone(), v);
-                    }
-                    *reg.active_id.lock() = snap.active_id;
+        match std::fs::read(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(reg),
+            Err(error) => Err(error),
+            Ok(bytes) => {
+                let snap: PromptSnapshot = serde_json::from_slice(&bytes).map_err(|error| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+                })?;
+                for version in snap.versions {
+                    reg.versions.insert(version.id.clone(), version);
                 }
+                *reg.active_id.lock() = snap.active_id;
+                Ok(reg)
             }
         }
-        reg
     }
 
-    /// 将当前注册表快照写回磁盘（pretty JSON）；未绑定路径时为 no-op。
-    fn persist(&self) {
+    /// 将当前注册表快照写回磁盘。未绑定路径时为 no-op。失败不改磁盘。
+    fn persist(&self) -> std::io::Result<()> {
         let Some(path) = &self.persist_path else {
-            return;
+            return Ok(());
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let snap = PromptSnapshot {
             versions: self.versions.iter().map(|e| e.value().clone()).collect(),
             active_id: self.active_id.lock().clone(),
         };
-        if let Ok(content) = serde_json::to_string_pretty(&snap) {
-            let _ = std::fs::write(path, content);
-        }
+        crate::utils::atomic_file::write_json_catalog(path, &snap)
     }
 
     /// 添加新版本（不自动激活）；若 `v.id` 为空则自动生成。
-    pub fn add_version(&self, mut v: PromptVersion) -> String {
+    ///
+    /// 落盘失败时撤销这次插入，内存与磁盘保持一致。
+    pub fn add_version(&self, mut v: PromptVersion) -> std::io::Result<String> {
         if v.id.is_empty() {
             v.id = Uuid::new_v4().hyphenated().to_string();
         }
@@ -156,24 +156,40 @@ impl PromptRegistry {
         v.is_active = false;
         let id = v.id.clone();
         self.versions.insert(id.clone(), v);
-        self.persist();
-        id
+        if let Err(error) = self.persist() {
+            self.versions.remove(&id);
+            return Err(error);
+        }
+        Ok(id)
     }
 
     /// 激活指定版本，同时将其他版本设为非激活。
-    pub fn activate(&self, id: &str) -> bool {
+    ///
+    /// `Ok(false)` 表示版本不存在。落盘失败时恢复激活标记。
+    pub fn activate(&self, id: &str) -> std::io::Result<bool> {
         if !self.versions.contains_key(id) {
-            return false;
+            return Ok(false);
         }
-        for mut e in self.versions.iter_mut() {
-            e.value_mut().is_active = false;
-        }
-        if let Some(mut e) = self.versions.get_mut(id) {
-            e.value_mut().is_active = true;
+        let previous_flags: Vec<(String, bool)> = self
+            .versions
+            .iter()
+            .map(|entry| (entry.key().clone(), entry.value().is_active))
+            .collect();
+        let previous_active = self.active_id.lock().clone();
+        for mut entry in self.versions.iter_mut() {
+            entry.value_mut().is_active = entry.key() == id;
         }
         *self.active_id.lock() = Some(id.to_string());
-        self.persist();
-        true
+        if let Err(error) = self.persist() {
+            for (key, active) in previous_flags {
+                if let Some(mut entry) = self.versions.get_mut(&key) {
+                    entry.value_mut().is_active = active;
+                }
+            }
+            *self.active_id.lock() = previous_active;
+            return Err(error);
+        }
+        Ok(true)
     }
 
     /// 更新灰度规则（percent=0 关闭灰度）。
@@ -183,21 +199,21 @@ impl PromptRegistry {
         percent: u8,
         tenants: Vec<String>,
         roles: Vec<String>,
-    ) -> bool {
-        let ok = self
-            .versions
-            .get_mut(id)
-            .map(|mut e| {
-                let v = e.value_mut();
-                v.canary_percent = percent.min(100);
-                v.canary_tenant_ids = tenants;
-                v.canary_roles = roles;
-            })
-            .is_some();
-        if ok {
-            self.persist();
+    ) -> std::io::Result<bool> {
+        let Some(previous) = self.versions.get(id).map(|entry| entry.clone()) else {
+            return Ok(false);
+        };
+        if let Some(mut entry) = self.versions.get_mut(id) {
+            let version = entry.value_mut();
+            version.canary_percent = percent.min(100);
+            version.canary_tenant_ids = tenants;
+            version.canary_roles = roles;
         }
-        ok
+        if let Err(error) = self.persist() {
+            self.versions.insert(id.to_string(), previous);
+            return Err(error);
+        }
+        Ok(true)
     }
 
     pub fn list_versions(&self) -> Vec<PromptVersion> {
@@ -210,12 +226,15 @@ impl PromptRegistry {
         self.versions.get(id).map(|e| e.value().clone())
     }
 
-    pub fn delete_version(&self, id: &str) -> bool {
-        let removed = self.versions.remove(id).is_some();
-        if removed {
-            self.persist();
+    pub fn delete_version(&self, id: &str) -> std::io::Result<bool> {
+        let Some((key, version)) = self.versions.remove(id) else {
+            return Ok(false);
+        };
+        if let Err(error) = self.persist() {
+            self.versions.insert(key, version);
+            return Err(error);
         }
-        removed
+        Ok(true)
     }
 
     pub fn version_count(&self) -> usize {

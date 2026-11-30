@@ -196,11 +196,8 @@ pub(crate) struct RunOnlineCorpusJobRequest {
     pub quality_gate: QualityGateRequest,
 }
 
-pub(crate) fn load_online_corpus_jobs() -> Vec<OnlineCorpusJob> {
-    std::fs::read_to_string(online_corpus_jobs_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+pub(crate) fn load_online_corpus_jobs() -> std::io::Result<Vec<OnlineCorpusJob>> {
+    crate::utils::atomic_file::read_json_catalog_or_empty(&online_corpus_jobs_path())
 }
 
 fn online_corpus_jobs_path() -> PathBuf {
@@ -208,14 +205,8 @@ fn online_corpus_jobs_path() -> PathBuf {
 }
 
 fn save_online_corpus_jobs(jobs: &[OnlineCorpusJob]) -> Result<(), String> {
-    let path = online_corpus_jobs_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let serialized = serde_json::to_vec_pretty(jobs).map_err(|error| error.to_string())?;
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, serialized).map_err(|error| error.to_string())?;
-    std::fs::rename(&temporary, &path).map_err(|error| error.to_string())
+    crate::utils::atomic_file::write_json_catalog(&online_corpus_jobs_path(), jobs)
+        .map_err(|error| error.to_string())
 }
 
 #[allow(clippy::result_large_err)]
@@ -1152,7 +1143,9 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(
-            load_online_corpus_jobs().is_empty(),
+            load_online_corpus_jobs()
+                .expect("online corpus jobs")
+                .is_empty(),
             "missing or invalid claims must not persist a job"
         );
 
@@ -1181,7 +1174,7 @@ mod tests {
             );
         }
         assert_eq!(
-            load_online_corpus_jobs()[0].state,
+            load_online_corpus_jobs().expect("online corpus jobs")[0].state,
             OnlineCorpusJobState::Queued,
             "unauthenticated reads and cancellation must not transition a job"
         );
@@ -1195,7 +1188,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reused["job"]["id"], id);
-        assert_eq!(load_online_corpus_jobs().len(), 1);
+        assert_eq!(
+            load_online_corpus_jobs().expect("online corpus jobs").len(),
+            1
+        );
 
         let (status, listed) = request(
             &router,
@@ -1337,7 +1333,7 @@ mod tests {
         assert!(failed.completed_at.is_some());
         assert!(failed.attempt_summary.latest_error.unwrap().len() <= MAX_ERROR_METADATA_BYTES + 3);
         assert_eq!(
-            load_online_corpus_jobs()[0].state,
+            load_online_corpus_jobs().expect("online corpus jobs")[0].state,
             OnlineCorpusJobState::Failed
         );
         assert_eq!(

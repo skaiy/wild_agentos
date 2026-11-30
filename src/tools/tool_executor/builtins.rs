@@ -67,7 +67,13 @@ pub(super) async fn execute_kb_vector_search(
 
     // `namespace` is intentionally ignored. Claims mint the only searchable
     // namespace, so an LLM cannot select another tenant's vectors.
-    let bases = load_knowledge_bases();
+    let bases = match load_knowledge_bases() {
+        Ok(bases) => bases,
+        Err(error) => {
+            tracing::error!(error = %error, "knowledge base catalog is unreadable");
+            return Err("knowledge base catalog is unreadable".to_string());
+        }
+    };
     if !vector_records_match_kb_ownership(&store, &bases, &claims, kb_id).await {
         return Err("vector retrieval unavailable".to_string());
     }

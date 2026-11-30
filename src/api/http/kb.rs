@@ -123,22 +123,14 @@ fn kb_categories_store_path() -> std::path::PathBuf {
     data_dir().join("kb_categories.json")
 }
 
-/// 启动时从磁盘加载知识库分类；文件不存在或解析失败时返回空列表。
-pub(crate) fn load_kb_categories() -> Vec<Value> {
-    match std::fs::read_to_string(kb_categories_store_path()) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+/// 启动时从磁盘加载知识库分类。文件不存在为空；损坏或不可读是错误，不得当成空表再写回。
+pub(crate) fn load_kb_categories() -> std::io::Result<Vec<Value>> {
+    crate::utils::atomic_file::read_json_catalog_or_empty(&kb_categories_store_path())
 }
 
-/// 将知识库分类持久化到磁盘（pretty JSON）。
+/// 将知识库分类持久化到磁盘（pretty JSON，原子替换）。
 fn save_kb_categories(categories: &[Value]) -> std::io::Result<()> {
-    let path = kb_categories_store_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(categories).unwrap_or_else(|_| "[]".to_string());
-    std::fs::write(&path, content)
+    crate::utils::atomic_file::write_json_catalog(&kb_categories_store_path(), categories)
 }
 
 /// 知识库注册表的持久化文件路径。
@@ -146,22 +138,14 @@ fn knowledge_bases_store_path() -> std::path::PathBuf {
     data_dir().join("knowledge_bases.json")
 }
 
-/// 启动时从磁盘加载知识库；文件不存在或解析失败时返回空列表。
-pub(crate) fn load_knowledge_bases() -> Vec<Value> {
-    match std::fs::read_to_string(knowledge_bases_store_path()) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+/// 启动时从磁盘加载知识库。文件不存在为空；损坏或不可读是错误，不得当成空表再写回。
+pub(crate) fn load_knowledge_bases() -> std::io::Result<Vec<Value>> {
+    crate::utils::atomic_file::read_json_catalog_or_empty(&knowledge_bases_store_path())
 }
 
-/// 将知识库持久化到磁盘（pretty JSON）。
+/// 将知识库持久化到磁盘（pretty JSON，原子替换）。
 fn save_knowledge_bases(bases: &[Value]) -> std::io::Result<()> {
-    let path = knowledge_bases_store_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(bases).unwrap_or_else(|_| "[]".to_string());
-    std::fs::write(&path, content)
+    crate::utils::atomic_file::write_json_catalog(&knowledge_bases_store_path(), bases)
 }
 
 /// 知识包注册表的持久化文件路径。
@@ -192,36 +176,46 @@ fn upsert_builtin_runtime_assets(packs: &mut [Value]) -> bool {
     changed
 }
 
-/// 启动时加载知识包；文件不存在时用内置包种子化并落盘（Decision B：内置包亦可编辑）。
-pub(crate) fn load_knowledge_packs() -> Vec<Value> {
-    match std::fs::read_to_string(knowledge_packs_store_path()) {
-        Ok(content) => {
-            let mut packs: Vec<Value> = serde_json::from_str(&content).unwrap_or_default();
-            if upsert_builtin_runtime_assets(&mut packs) {
-                let _ = save_knowledge_packs(&packs);
-            }
-            packs
-        }
-        Err(_) => {
-            // 种子化：把内置静态知识包写入 JSON，之后完全由 JSON 驱动、可编辑。
+/// 启动时加载知识包。文件不存在时用内置包种子化并落盘（Decision B：内置包亦可编辑）。
+///
+/// 文件存在但不是 JSON 数组，或无法读取时返回错误。调用方不得用空列表覆盖该文件。
+pub(crate) fn load_knowledge_packs() -> std::io::Result<Vec<Value>> {
+    let path = knowledge_packs_store_path();
+    match std::fs::read(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let seed: Vec<Value> = crate::knowledge_graph::ontology_layer::knowledge_packs()
                 .iter()
-                .filter_map(|p| serde_json::to_value(p).ok())
+                .filter_map(|pack| serde_json::to_value(pack).ok())
                 .collect();
-            let _ = save_knowledge_packs(&seed);
-            seed
+            if let Err(error) = save_knowledge_packs(&seed) {
+                tracing::warn!(
+                    error = %error,
+                    "builtin knowledge pack seed was not stored; the next start will try again"
+                );
+            }
+            Ok(seed)
+        }
+        Err(error) => Err(error),
+        Ok(bytes) => {
+            let mut packs: Vec<Value> = serde_json::from_slice(&bytes).map_err(|error| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+            })?;
+            if upsert_builtin_runtime_assets(&mut packs) {
+                if let Err(error) = save_knowledge_packs(&packs) {
+                    tracing::warn!(
+                        error = %error,
+                        "builtin runtime asset metadata was not stored; the next start will try again"
+                    );
+                }
+            }
+            Ok(packs)
         }
     }
 }
 
-/// 将知识包持久化到磁盘（pretty JSON）。
+/// 将知识包持久化到磁盘（pretty JSON，原子替换）。序列化失败不会写成 `[]`。
 pub(crate) fn save_knowledge_packs(packs: &[Value]) -> std::io::Result<()> {
-    let path = knowledge_packs_store_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(packs).unwrap_or_else(|_| "[]".to_string());
-    std::fs::write(&path, content)
+    crate::utils::atomic_file::write_json_catalog(&knowledge_packs_store_path(), packs)
 }
 
 /// 遍历所有向量 KB，逐个后台重建索引（从 BlobStore 原文台账）。返回排队重建的 KB 数。
@@ -368,8 +362,15 @@ pub(crate) async fn create_knowledge_pack_handler(
         "created_at": chrono::Utc::now().to_rfc3339(),
     });
     let mut guard = state.knowledge_packs.write().await;
+    let snapshot = guard.clone();
     guard.push(pack.clone());
-    let _ = save_knowledge_packs(&guard);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            save_knowledge_packs(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("knowledge_packs", &error);
+    }
     (
         StatusCode::CREATED,
         Json(json!({ "id": pack["id"], "status": "created", "knowledge_pack": pack })),
@@ -440,32 +441,39 @@ pub(crate) async fn update_knowledge_pack_handler(
         }
     }
     let mut guard = state.knowledge_packs.write().await;
-    let found = guard
-        .iter_mut()
-        .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id.as_str()));
-    match found {
-        Some(pack) => {
-            if let (Some(obj), Some(patch_obj)) = (pack.as_object_mut(), patch.as_object()) {
-                for (k, v) in patch_obj {
-                    if k == "id" || k == "created_at" || k == "builtin" {
-                        continue;
-                    }
-                    obj.insert(k.clone(), v.clone());
+    let snapshot = guard.clone();
+    let updated = {
+        let Some(pack) = guard
+            .iter_mut()
+            .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "knowledge pack not found", "id": id })),
+            );
+        };
+        if let (Some(obj), Some(patch_obj)) = (pack.as_object_mut(), patch.as_object()) {
+            for (k, v) in patch_obj {
+                if k == "id" || k == "created_at" || k == "builtin" {
+                    continue;
                 }
-                obj.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+                obj.insert(k.clone(), v.clone());
             }
-            let updated = pack.clone();
-            let _ = save_knowledge_packs(&guard);
-            (
-                StatusCode::OK,
-                Json(json!({ "status": "updated", "knowledge_pack": updated })),
-            )
+            obj.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
         }
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "knowledge pack not found", "id": id })),
-        ),
+        pack.clone()
+    };
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            save_knowledge_packs(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("knowledge_packs", &error);
     }
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "updated", "knowledge_pack": updated })),
+    )
 }
 
 /// DELETE /api/v1/knowledge-packs/:id — 删除知识包并持久化。
@@ -478,6 +486,7 @@ pub(crate) async fn delete_knowledge_pack_handler(
         return error;
     }
     let mut guard = state.knowledge_packs.write().await;
+    let snapshot = guard.clone();
     let before = guard.len();
     guard.retain(|p| p.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
     if guard.len() == before {
@@ -486,7 +495,13 @@ pub(crate) async fn delete_knowledge_pack_handler(
             Json(json!({ "error": "knowledge pack not found", "id": id })),
         );
     }
-    let _ = save_knowledge_packs(&guard);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            save_knowledge_packs(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("knowledge_packs", &error);
+    }
     (
         StatusCode::OK,
         Json(json!({ "status": "deleted", "id": id })),
@@ -528,8 +543,15 @@ pub(crate) async fn create_kb_category_handler(
     });
     let id = category["id"].as_str().unwrap_or("").to_string();
     let mut guard = state.kb_categories.write().await;
+    let snapshot = guard.clone();
     guard.push(category.clone());
-    let _ = save_kb_categories(&guard);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            save_kb_categories(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("kb_categories", &error);
+    }
     (
         StatusCode::CREATED,
         Json(json!({ "id": id, "status": "created", "category": category })),
@@ -547,32 +569,39 @@ pub(crate) async fn update_kb_category_handler(
         return error;
     }
     let mut guard = state.kb_categories.write().await;
-    let found = guard
-        .iter_mut()
-        .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(id.as_str()));
-    match found {
-        Some(category) => {
-            if let (Some(obj), Some(patch_obj)) = (category.as_object_mut(), patch.as_object()) {
-                for (k, v) in patch_obj {
-                    if k == "id" || k == "created_at" {
-                        continue;
-                    }
-                    obj.insert(k.clone(), v.clone());
+    let snapshot = guard.clone();
+    let updated = {
+        let Some(category) = guard
+            .iter_mut()
+            .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "category not found", "id": id })),
+            );
+        };
+        if let (Some(obj), Some(patch_obj)) = (category.as_object_mut(), patch.as_object()) {
+            for (k, v) in patch_obj {
+                if k == "id" || k == "created_at" {
+                    continue;
                 }
-                obj.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+                obj.insert(k.clone(), v.clone());
             }
-            let updated = category.clone();
-            let _ = save_kb_categories(&guard);
-            (
-                StatusCode::OK,
-                Json(json!({ "status": "updated", "category": updated })),
-            )
+            obj.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
         }
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "category not found", "id": id })),
-        ),
+        category.clone()
+    };
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            save_kb_categories(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("kb_categories", &error);
     }
+    (
+        StatusCode::OK,
+        Json(json!({ "status": "updated", "category": updated })),
+    )
 }
 
 /// DELETE /api/v1/kb/categories/:id — 删除知识库分类并持久化
@@ -585,6 +614,7 @@ pub(crate) async fn delete_kb_category_handler(
         return error;
     }
     let mut guard = state.kb_categories.write().await;
+    let snapshot = guard.clone();
     let before = guard.len();
     guard.retain(|c| c.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
     if guard.len() == before {
@@ -593,7 +623,13 @@ pub(crate) async fn delete_kb_category_handler(
             Json(json!({ "error": "category not found", "id": id })),
         );
     }
-    let _ = save_kb_categories(&guard);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            save_kb_categories(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("kb_categories", &error);
+    }
     (
         StatusCode::OK,
         Json(json!({ "status": "deleted", "id": id })),
@@ -874,8 +910,15 @@ pub(crate) async fn create_knowledge_base_handler(
         "created_at": chrono::Utc::now().to_rfc3339(),
     });
     let mut guard = state.knowledge_bases.write().await;
+    let snapshot = guard.clone();
     guard.push(kb.clone());
-    let _ = save_knowledge_bases(&guard);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            save_knowledge_bases(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("knowledge_bases", &error);
+    }
     (
         StatusCode::CREATED,
         Json(json!({ "id": kb["id"], "status": "created", "base": kb })),
@@ -936,11 +979,18 @@ pub(crate) async fn delete_knowledge_base_handler(
         }
         let _ = state.kg_store.flush();
     }
+    let snapshot = guard.clone();
     guard.retain(|b| {
         !(b.get("id").and_then(|v| v.as_str()) == Some(id.as_str())
             && kb_belongs_to_claims(b, claims))
     });
-    let _ = save_knowledge_bases(&guard);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            save_knowledge_bases(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("knowledge_bases", &error);
+    }
     if let Some(store) = state.vector_store.load_full() {
         store.invalidate_ownership_cache();
     }
@@ -996,6 +1046,7 @@ pub(crate) async fn update_knowledge_base_handler(
 
     let (updated, is_graph, graph_iri, name_changed) = {
         let mut guard = state.knowledge_bases.write().await;
+        let snapshot = guard.clone();
         let kb = match guard.iter_mut().find(|b| {
             b.get("id").and_then(|v| v.as_str()) == Some(id.as_str())
                 && kb_belongs_to_claims(b, claims)
@@ -1034,7 +1085,13 @@ pub(crate) async fn update_knowledge_base_handler(
             .unwrap_or_default()
             .to_string();
         let updated = kb.clone();
-        let _ = save_knowledge_bases(&guard);
+        if let Err(error) =
+            crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+                save_knowledge_bases(catalog)
+            })
+        {
+            return super::config::catalog_store_failure("knowledge_bases", &error);
+        }
         (updated, is_graph, graph_iri, name_changed)
     };
     if let Some(store) = state.vector_store.load_full() {
@@ -1662,6 +1719,7 @@ pub(crate) async fn upload_knowledge_base_handler(
     // 将台账合并进 KB.documents（按 doc_id 去重覆盖）并持久化。
     if !ledger_entries.is_empty() {
         let mut guard = state.knowledge_bases.write().await;
+        let snapshot = guard.clone();
         if let Some(obj) = guard
             .iter_mut()
             .find(|b| b.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
@@ -1680,7 +1738,13 @@ pub(crate) async fn upload_knowledge_base_handler(
             obj.insert("documents".into(), json!(docs));
             obj.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
         }
-        let _ = save_knowledge_bases(&guard);
+        if let Err(error) =
+            crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+                save_knowledge_bases(catalog)
+            })
+        {
+            return super::config::catalog_store_failure("knowledge_bases", &error);
+        }
     }
     (
         StatusCode::OK,
@@ -1937,9 +2001,10 @@ pub(crate) async fn reindex_knowledge_base_handler(
         )
             .into_response();
     }
-    // 标记 reindexing 并落盘，避免并发重复触发。
+    // 标记 reindexing 并落盘，避免并发重复触发。落盘失败则不启动后台任务。
     {
         let mut guard = state.knowledge_bases.write().await;
+        let snapshot = guard.clone();
         if let Some(o) = guard
             .iter_mut()
             .find(|b| {
@@ -1954,7 +2019,13 @@ pub(crate) async fn reindex_knowledge_base_handler(
                 json!(chrono::Utc::now().to_rfc3339()),
             );
         }
-        let _ = save_knowledge_bases(&guard);
+        if let Err(error) =
+            crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+                save_knowledge_bases(catalog)
+            })
+        {
+            return super::config::catalog_store_failure("knowledge_bases", &error).into_response();
+        }
     }
     let doc_count = docs.len();
     let state2 = state.clone();
@@ -2106,9 +2177,10 @@ async fn run_kb_reindex(
         }
         updated.push(doc);
     }
-    // 回写台账与状态。
+    // 回写台账与状态。落盘失败时恢复内存，避免报告已完成。
     {
         let mut guard = state.knowledge_bases.write().await;
+        let snapshot = guard.clone();
         if let Some(o) = guard
             .iter_mut()
             .find(|b| {
@@ -2128,7 +2200,18 @@ async fn run_kb_reindex(
             );
             o.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
         }
-        let _ = save_knowledge_bases(&guard);
+        if let Err(error) =
+            crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+                save_knowledge_bases(catalog)
+            })
+        {
+            tracing::error!(
+                kb = %id,
+                error = %error,
+                "KB reindex finished but the catalog was not stored"
+            );
+            return;
+        }
     }
     tracing::info!(kb = %id, failed = any_failed, "KB reindex 完成");
 }
@@ -2931,7 +3014,7 @@ mod kb_ingest_tests {
         })])
         .unwrap();
 
-        let packs = load_knowledge_packs();
+        let packs = load_knowledge_packs().expect("knowledge packs");
         let pack = packs.first().unwrap();
         assert_eq!(pack["name"], "operator-renamed pack");
         assert_eq!(pack["description"], "operator description");
@@ -2939,6 +3022,28 @@ mod kb_ingest_tests {
         assert_eq!(pack["vector_kb_ids"], json!(["existing-vector-kb"]));
         assert_eq!(pack["runtime_asset"]["id"], "ev-repair");
         assert_eq!(packs.len(), 1, "the existing pack must not be duplicated");
+
+        if let Some(value) = previous_data_dir {
+            std::env::set_var("AGENTOS_DATA_DIR", value);
+        } else {
+            std::env::remove_var("AGENTOS_DATA_DIR");
+        }
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn corrupt_knowledge_pack_catalog_is_not_treated_as_empty() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("corrupt_packs_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let previous_data_dir = std::env::var_os("AGENTOS_DATA_DIR");
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let path = tmp.join("knowledge_packs.json");
+        std::fs::write(&path, b"{not-json").unwrap();
+
+        let error = load_knowledge_packs().expect_err("corrupt catalog");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{not-json");
 
         if let Some(value) = previous_data_dir {
             std::env::set_var("AGENTOS_DATA_DIR", value);

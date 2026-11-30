@@ -133,7 +133,7 @@ async fn isolation_contract_client_id_collision_at_load_disables_all_and_auth_is
     .unwrap();
     api_gov::save_api_keys(&[key_a, key_b, key_c]).unwrap();
 
-    let clients = api_gov::load_api_clients();
+    let clients = api_gov::load_api_clients().expect("api clients");
     let status_of = |tenant: &str| {
         clients
             .iter()
@@ -146,7 +146,7 @@ async fn isolation_contract_client_id_collision_at_load_disables_all_and_auth_is
     assert_eq!(status_of("tenant-b"), CLIENT_ID_CONFLICT_STATUS);
     assert_eq!(status_of("tenant-c"), "active");
 
-    let keys = api_gov::load_api_keys();
+    let keys = api_gov::load_api_keys().expect("api keys");
     for plaintext in [&plain_a, &plain_b] {
         assert!(matches!(
             api_gov::resolve_bearer_token(plaintext, &keys, &clients),
@@ -327,8 +327,8 @@ async fn snapshot(state: &super::AppState) -> (Value, Value, Value, Value) {
     (
         serde_json::to_value(&*state.api_clients.read().await).unwrap(),
         serde_json::to_value(&*state.api_keys.read().await).unwrap(),
-        serde_json::to_value(api_gov::load_api_clients()).unwrap(),
-        serde_json::to_value(api_gov::load_api_keys()).unwrap(),
+        serde_json::to_value(api_gov::load_api_clients().expect("api clients")).unwrap(),
+        serde_json::to_value(api_gov::load_api_keys().expect("api keys")).unwrap(),
     )
 }
 
@@ -499,7 +499,7 @@ fn isolation_contract_id_conflict_status_persists_across_save_and_reload() {
     api_gov::save_api_clients(&[client(SHARED, "tenant-a"), client(SHARED, "tenant-b")]).unwrap();
     api_gov::save_api_keys(&[key_a]).unwrap();
 
-    let loaded = api_gov::load_api_clients();
+    let loaded = api_gov::load_api_clients().expect("api clients");
     assert!(loaded.iter().all(|c| c.status == CLIENT_ID_CONFLICT_STATUS));
     api_gov::save_api_clients(&loaded).unwrap();
 
@@ -510,12 +510,12 @@ fn isolation_contract_id_conflict_status_persists_across_save_and_reload() {
         .filter(|c| c.tenant_id == "tenant-a")
         .collect();
     api_gov::save_api_clients(&only_a).unwrap();
-    let reloaded = api_gov::load_api_clients();
+    let reloaded = api_gov::load_api_clients().expect("api clients");
     assert_eq!(reloaded.len(), 1);
     assert_eq!(reloaded[0].status, CLIENT_ID_CONFLICT_STATUS);
     assert!(is_unauthorized(api_gov::resolve_bearer_token(
         &plain_a,
-        &api_gov::load_api_keys(),
+        &api_gov::load_api_keys().expect("api keys"),
         &reloaded
     )));
 }
