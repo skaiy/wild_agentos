@@ -113,29 +113,20 @@ fn installations_path() -> std::path::PathBuf {
     super::data_dir().join("market_installations.json")
 }
 
-fn load_packages() -> Vec<MarketPackage> {
-    std::fs::read_to_string(packages_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+fn load_packages() -> std::io::Result<Vec<MarketPackage>> {
+    crate::utils::atomic_file::read_json_catalog_or_empty(&packages_path())
 }
 
-fn load_installations() -> Vec<Installation> {
-    std::fs::read_to_string(installations_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+fn load_installations() -> std::io::Result<Vec<Installation>> {
+    crate::utils::atomic_file::read_json_catalog_or_empty(&installations_path())
 }
 
 fn save<T: Serialize>(path: std::path::PathBuf, value: &T) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(
-        path,
-        serde_json::to_string_pretty(value).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())
+    crate::utils::atomic_file::write_json_catalog(&path, value).map_err(|error| error.to_string())
+}
+
+fn catalog_error(catalog: &'static str, error: std::io::Error) -> axum::response::Response {
+    super::config::catalog_store_failure(catalog, &error).into_response()
 }
 
 /// Strict enough for published versions while avoiding a new dependency.
@@ -274,7 +265,10 @@ pub(crate) async fn publish_package_handler(
         }
     }
 
-    let mut packages = load_packages();
+    let mut packages = match load_packages() {
+        Ok(packages) => packages,
+        Err(error) => return catalog_error("market_packages", error),
+    };
     if has_published_version(&packages, &request.name, &request.version, claims) {
         return (StatusCode::CONFLICT, Json(json!({"error": "package version already exists; published versions are immutable"}))).into_response();
     }
@@ -375,7 +369,11 @@ pub(crate) async fn list_packages_handler(
         Ok(query) => query,
         Err(response) => return *response,
     };
-    let packages: Vec<_> = load_packages()
+    let packages = match load_packages() {
+        Ok(packages) => packages,
+        Err(error) => return catalog_error("market_packages", error),
+    };
+    let packages: Vec<_> = packages
         .into_iter()
         .filter(|package| {
             is_visible_to(package, claims)
@@ -394,7 +392,8 @@ fn select_visible_package(
     // #302: a version that exists but is not visible to the caller is
     // answered exactly like a missing one, so other tenants' private packages
     // cannot be enumerated.
-    load_packages()
+    let packages = load_packages().map_err(|error| catalog_error("market_packages", error))?;
+    packages
         .into_iter()
         .find(|package| {
             package.name == name && package.version == version && is_visible_to(package, claims)
@@ -431,7 +430,10 @@ pub(crate) async fn install_package_handler(
     // that registry has no tenant/project scope and would leak a private
     // package to other callers. The scoped installation record is the source
     // of truth for a future claims-aware package resolver.
-    let mut installations = load_installations();
+    let mut installations = match load_installations() {
+        Ok(installations) => installations,
+        Err(error) => return catalog_error("market_installations", error),
+    };
     if installations.iter().any(|entry| {
         entry.name == name
             && entry.tenant_id == claims.tenant_id()
@@ -485,7 +487,10 @@ pub(crate) async fn rollback_package_handler(
     if let Err(error) = identity.require_control_plane_da("market package writes") {
         return error.into_response();
     }
-    let mut installations = load_installations();
+    let mut installations = match load_installations() {
+        Ok(installations) => installations,
+        Err(error) => return catalog_error("market_installations", error),
+    };
     let Some(installation) = installations.iter_mut().find(|entry| {
         entry.name == name
             && entry.tenant_id == claims.tenant_id()
@@ -546,7 +551,10 @@ pub(crate) async fn upgrade_package_handler(
         Ok(package) => package,
         Err(response) => return response,
     };
-    let mut installations = load_installations();
+    let mut installations = match load_installations() {
+        Ok(installations) => installations,
+        Err(error) => return catalog_error("market_installations", error),
+    };
     let Some(installation) = installations.iter_mut().find(|entry| {
         entry.name == name
             && entry.tenant_id == claims.tenant_id()

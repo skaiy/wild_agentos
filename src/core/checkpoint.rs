@@ -97,6 +97,19 @@ pub struct CheckpointData {
     pub perception_anomaly_json: Option<String>,
 }
 
+/// Safety budget for one cold resume scan. Hitting it is a storage error,
+/// not a silently truncated "latest" checkpoint.
+const SESSION_CHECKPOINT_SCAN_BUDGET: usize = 10_000;
+
+fn session_checkpoint_iri(task_iri: &str) -> String {
+    let task_path = task_iri.strip_prefix("iri://").unwrap_or(task_iri);
+    format!(
+        "iri://checkpoint/{}/cp/{}",
+        task_path,
+        uuid::Uuid::new_v4().hyphenated()
+    )
+}
+
 pub struct CheckpointManager {
     l0: Option<Arc<L0Store>>,
     task_checkpoints: RwLock<HashMap<String, Vec<String>>>,
@@ -257,12 +270,7 @@ impl CheckpointManager {
         agent_state_json: &str,
         tags: &[String],
     ) -> Result<CheckpointData, CoreError> {
-        let seq = self.counter.fetch_add(1, Ordering::SeqCst);
-        let checkpoint_iri = format!(
-            "iri://checkpoint/{}/seq_{}",
-            task_iri.strip_prefix("iri://").unwrap_or(task_iri),
-            seq
-        );
+        let checkpoint_iri = session_checkpoint_iri(task_iri);
 
         let nodes: Vec<serde_json::Value> = serde_json::from_str(nodes_json).unwrap_or_default();
         let node_count = nodes.len() as i32;
@@ -330,12 +338,7 @@ impl CheckpointManager {
         action_tracker_json: Option<&str>,
         perception_anomaly_json: Option<&str>,
     ) -> Result<CheckpointData, CoreError> {
-        let seq = self.counter.fetch_add(1, Ordering::SeqCst);
-        let checkpoint_iri = format!(
-            "iri://checkpoint/{}/seq_{}",
-            task_iri.strip_prefix("iri://").unwrap_or(task_iri),
-            seq
-        );
+        let checkpoint_iri = session_checkpoint_iri(task_iri);
 
         let nodes: Vec<serde_json::Value> = serde_json::from_str(nodes_json).unwrap_or_default();
         let node_count = nodes.len() as i32;
@@ -428,8 +431,12 @@ impl CheckpointManager {
     }
 
     pub fn restore_latest(&self, task_iri: &str) -> Result<Option<CheckpointData>, CoreError> {
-        let list = self.list(task_iri, 1);
-        Ok(list.into_iter().next())
+        if self.task_checkpoints.read().contains_key(task_iri) {
+            return Ok(self.list(task_iri, 1).into_iter().next());
+        }
+        let mut results = self.session_checkpoints_from_store(task_iri)?;
+        results.sort_by_key(|checkpoint| std::cmp::Reverse(checkpoint.created_at));
+        Ok(results.into_iter().next())
     }
 
     /// Restore the latest checkpoint for a given task, parsing its phase label.
@@ -484,21 +491,49 @@ impl CheckpointManager {
                 return results;
             }
         }
-        // In-memory index miss → scan from L0 by IRI prefix (for cross-process recovery)
-        if let Some(ref l0) = self.l0 {
-            let stripped = task_iri.strip_prefix("iri://").unwrap_or(task_iri);
-            let prefix = format!("iri://checkpoint/{}/", stripped);
-            if let Ok(entries) = l0.scan_iri_prefix(&prefix, 100) {
-                let mut results: Vec<CheckpointData> = entries
-                    .iter()
-                    .filter_map(|e| serde_json::from_str(&e.content).ok())
-                    .collect();
+        // In-memory index miss → scan persisted session checkpoints. PDCA
+        // envelopes live under a different prefix and must not crowd this scan.
+        match self.session_checkpoints_from_store(task_iri) {
+            Ok(mut results) => {
                 results.sort_by_key(|checkpoint| std::cmp::Reverse(checkpoint.created_at));
-                results.truncate(limit as usize);
-                return results;
+                results.truncate(limit.max(0) as usize);
+                results
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "session checkpoint scan failed");
+                Vec::new()
             }
         }
-        Vec::new()
+    }
+
+    fn session_checkpoints_from_store(
+        &self,
+        task_iri: &str,
+    ) -> Result<Vec<CheckpointData>, CoreError> {
+        let Some(l0) = &self.l0 else {
+            return Ok(Vec::new());
+        };
+        let task_path = task_iri.strip_prefix("iri://").unwrap_or(task_iri);
+        let mut checkpoints = Vec::new();
+        for suffix in ["seq_", "cp/"] {
+            let prefix = format!("iri://checkpoint/{task_path}/{suffix}");
+            let entries = l0.scan_iri_prefix(&prefix, SESSION_CHECKPOINT_SCAN_BUDGET + 1)?;
+            if entries.len() > SESSION_CHECKPOINT_SCAN_BUDGET {
+                return Err(CoreError::StorageError {
+                    message: "session checkpoint history exceeded the scan budget; refusing a partial resume"
+                        .to_string(),
+                });
+            }
+            for entry in entries {
+                let checkpoint =
+                    serde_json::from_str(&entry.content).map_err(|_| CoreError::StorageError {
+                        message: "invalid session checkpoint; refusing a partial resume"
+                            .to_string(),
+                    })?;
+                checkpoints.push(checkpoint);
+            }
+        }
+        Ok(checkpoints)
     }
 
     pub fn delete(&self, checkpoint_iri: &str) -> Result<(), CoreError> {
@@ -858,6 +893,65 @@ mod tests {
         let list = mgr2.list("iri://task/abc-123", 10);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "finish_DA");
+    }
+
+    #[test]
+    fn restarted_manager_does_not_overwrite_an_existing_checkpoint() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let claims =
+            crate::isolation::IsolationClaims::from_verified("acme", "project-1", "agent-7")
+                .unwrap();
+        let l0 = Arc::new(L0Store::open_for_claims(dir.path(), &claims).unwrap());
+        let task = "iri://task/restart-checkpoint";
+        let first = CheckpointManager::with_persistence(l0.clone());
+        let original = first
+            .create(task, "finish_DA", "[]", r#"[{"role":"user"}]"#, "{}", &[])
+            .unwrap();
+
+        let restarted = CheckpointManager::with_persistence(l0.clone());
+        let later = restarted
+            .create(
+                task,
+                "start_CA",
+                "[]",
+                r#"[{"role":"assistant"}]"#,
+                "{}",
+                &[],
+            )
+            .unwrap();
+
+        assert_ne!(original.checkpoint_iri, later.checkpoint_iri);
+        let cold = CheckpointManager::with_persistence(l0);
+        let latest = cold.restore_latest(task).unwrap().unwrap();
+        assert_eq!(latest.name, "start_CA");
+        assert_eq!(
+            cold.restore(&original.checkpoint_iri).unwrap().name,
+            "finish_DA"
+        );
+        assert_eq!(cold.list(task, 10).len(), 2);
+    }
+
+    #[test]
+    fn pdca_envelopes_do_not_hide_a_session_checkpoint() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let claims =
+            crate::isolation::IsolationClaims::from_verified("acme", "project-1", "agent-7")
+                .unwrap();
+        let l0 = Arc::new(L0Store::open_for_claims(dir.path(), &claims).unwrap());
+        let task = "iri://task/pdca-and-session";
+        let manager = CheckpointManager::with_persistence(l0.clone());
+        for step in [PdcaStepKind::Plan, PdcaStepKind::Do, PdcaStepKind::Check] {
+            manager
+                .write_pdca_envelope(task, step, Some(&claims), &[])
+                .unwrap();
+        }
+        manager
+            .create(task, "finish_DA", "[]", "[]", "{}", &[])
+            .unwrap();
+
+        let cold = CheckpointManager::with_persistence(l0);
+        let latest = cold.restore_latest(task).unwrap().unwrap();
+        assert_eq!(latest.name, "finish_DA");
     }
 
     #[test]

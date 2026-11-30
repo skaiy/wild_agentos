@@ -503,7 +503,8 @@ async fn isolation_contract_global_registry_writes_require_platform_admin() {
     let state = test_state(dir.path());
     let seeded = state
         .prompts
-        .add_version(PromptVersion::new("seed", "t", "m", "0.0.1", ""));
+        .add_version(PromptVersion::new("seed", "t", "m", "0.0.1", ""))
+        .expect("seed prompt");
     let app = router(state.clone());
 
     let tenant_da = token("tenant-a", &["DA"], Some("project-a"));
