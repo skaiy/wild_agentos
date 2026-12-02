@@ -121,8 +121,8 @@ fn load_installations() -> std::io::Result<Vec<Installation>> {
     crate::utils::atomic_file::read_json_catalog_or_empty(&installations_path())
 }
 
-fn save<T: Serialize>(path: std::path::PathBuf, value: &T) -> Result<(), String> {
-    crate::utils::atomic_file::write_json_catalog(&path, value).map_err(|error| error.to_string())
+fn save<T: Serialize>(path: std::path::PathBuf, value: &T) -> std::io::Result<()> {
+    crate::utils::atomic_file::write_json_catalog(&path, value)
 }
 
 fn catalog_error(catalog: &'static str, error: std::io::Error) -> axum::response::Response {
@@ -342,18 +342,14 @@ pub(crate) async fn publish_package_handler(
         published_at: chrono::Utc::now().to_rfc3339(),
     };
     packages.push(package.clone());
-    match save(packages_path(), &packages) {
-        Ok(()) => (
-            StatusCode::CREATED,
-            Json(json!({"status": "ok", "package": package})),
-        )
-            .into_response(),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": error})),
-        )
-            .into_response(),
+    if let Err(error) = save(packages_path(), &packages) {
+        return catalog_error("market_packages", error);
     }
+    (
+        StatusCode::CREATED,
+        Json(json!({"status": "ok", "package": package})),
+    )
+        .into_response()
 }
 
 /// GET /api/v1/market/packages — list only packages visible to verified claims.
@@ -458,18 +454,14 @@ pub(crate) async fn install_package_handler(
         project_id: claims.project_id().into(),
         installed_at: chrono::Utc::now().to_rfc3339(),
     });
-    match save(installations_path(), &installations) {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(json!({"status": "ok", "installed": package})),
-        )
-            .into_response(),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": error})),
-        )
-            .into_response(),
+    if let Err(error) = save(installations_path(), &installations) {
+        return catalog_error("market_installations", error);
     }
+    (
+        StatusCode::OK,
+        Json(json!({"status": "ok", "installed": package})),
+    )
+        .into_response()
 }
 
 /// POST /api/v1/market/packages/:name/rollback — switch to a previously published visible version.
@@ -516,18 +508,14 @@ pub(crate) async fn rollback_package_handler(
     let current = std::mem::replace(&mut installation.version, previous_version);
     installation.previous_version = Some(current);
     installation.installed_at = chrono::Utc::now().to_rfc3339();
-    match save(installations_path(), &installations) {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(json!({"status": "ok", "rolled_back": package})),
-        )
-            .into_response(),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": error})),
-        )
-            .into_response(),
+    if let Err(error) = save(installations_path(), &installations) {
+        return catalog_error("market_installations", error);
     }
+    (
+        StatusCode::OK,
+        Json(json!({"status": "ok", "rolled_back": package})),
+    )
+        .into_response()
 }
 
 /// POST /api/v1/market/packages/:name/upgrade — select a newer visible version.
@@ -580,18 +568,14 @@ pub(crate) async fn upgrade_package_handler(
     installation.previous_version = Some(installation.version.clone());
     installation.version = package.version.clone();
     installation.installed_at = chrono::Utc::now().to_rfc3339();
-    match save(installations_path(), &installations) {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(json!({"status": "ok", "upgraded": package})),
-        )
-            .into_response(),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": error})),
-        )
-            .into_response(),
+    if let Err(error) = save(installations_path(), &installations) {
+        return catalog_error("market_installations", error);
     }
+    (
+        StatusCode::OK,
+        Json(json!({"status": "ok", "upgraded": package})),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -687,5 +671,164 @@ mod tests {
         assert_eq!(selected.version, "1.0.0");
         std::env::remove_var("AGENTOS_DATA_DIR");
         let _ = std::fs::remove_dir_all(temporary);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_persist_failure_does_not_return_os_error_text() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use axum::{body::Body, routing::post, Router};
+        use tower::ServiceExt;
+
+        let _guard = super::super::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let temporary = tempfile::tempdir().unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", temporary.path());
+        save(
+            packages_path(),
+            &vec![MarketPackage {
+                name: "logic".into(),
+                version: "1.0.0".into(),
+                description: String::new(),
+                input_schema: json!({}),
+                output_schema: json!({}),
+                side_effect_level: SideEffectLevel::None,
+                visibility: PackageVisibility::Private,
+                publisher_tenant_id: "tenant-a".into(),
+                publisher_project_id: "project-a".into(),
+                functions: vec![],
+                skills: vec![],
+                published_at: String::new(),
+            }],
+        )
+        .unwrap();
+        let state = market_state(temporary.path());
+        let router = Router::new()
+            .route(
+                "/api/v1/market/packages/:name/install",
+                post(install_package_handler),
+            )
+            .with_state(state);
+        std::fs::set_permissions(temporary.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore_mode = RestoreMode(temporary.path());
+
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/market/packages/logic/install")
+                    .header("content-type", "application/json")
+                    .header("authorization", da_bearer())
+                    .body(Body::from(json!({"version": "1.0.0"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        drop(_restore_mode);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "catalog_store_failed");
+        assert_eq!(body["catalog"], "market_installations");
+        let rendered = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!rendered.contains(temporary.path().to_str().unwrap()));
+        let lowered = rendered.to_ascii_lowercase();
+        assert!(!lowered.contains("os error"));
+        assert!(!lowered.contains("permission denied"));
+        assert!(
+            !temporary.path().join("market_installations.json").exists(),
+            "a failed install persist must not create the installation catalog"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+    }
+
+    #[cfg(unix)]
+    fn market_state(tmp: &std::path::Path) -> Arc<AppState> {
+        use crate::core::core_types::{CoreConfig, SemanticCore};
+        use crate::tools::prompt_registry::PromptRegistry;
+
+        let l0 = tmp.join("l0");
+        std::fs::create_dir_all(&l0).unwrap();
+        let core = Arc::new(
+            SemanticCore::new(CoreConfig {
+                max_node_size: 1024,
+                max_projection_size: 2048,
+                l0_storage_path: l0.to_str().unwrap().to_string(),
+                event_buffer_size: 10,
+                enable_metrics: false,
+                eviction_config: None,
+            })
+            .unwrap(),
+        );
+        let gateway = Arc::new(
+            crate::gateway::UnifiedGateway::new(&crate::config::GatewaySettings {
+                base_url: "http://localhost".into(),
+                api_key: String::new(),
+                default_model: "test-model".into(),
+                timeout_seconds: 30,
+                max_retries: 1,
+                retry_base_ms: 500,
+                use_responses_api: false,
+                model_mapping: std::collections::HashMap::new(),
+            })
+            .unwrap(),
+        );
+        Arc::new(AppState {
+            core,
+            gateway,
+            kg_store: Arc::new(oxigraph::store::Store::new().unwrap()),
+            config_info: Arc::new(tokio::sync::RwLock::new(json!({}))),
+            agents_info: json!({ "count": 0, "agents": [] }),
+            mcp_servers: Arc::new(tokio::sync::RwLock::new(vec![])),
+            user_agents: Arc::new(tokio::sync::RwLock::new(vec![])),
+            prompts: Arc::new(PromptRegistry::new()),
+            kb_categories: Arc::new(tokio::sync::RwLock::new(vec![])),
+            knowledge_bases: Arc::new(tokio::sync::RwLock::new(vec![])),
+            knowledge_packs: Arc::new(tokio::sync::RwLock::new(vec![])),
+            vector_store: Arc::new(arc_swap::ArcSwapOption::empty()),
+            blob_store: None,
+            task_executor: None,
+            batch_manager: None,
+            api_clients: Arc::new(tokio::sync::RwLock::new(vec![])),
+            api_keys: Arc::new(tokio::sync::RwLock::new(vec![])),
+            api_usage: Arc::new(super::super::api_gov::ApiUsageState::default()),
+            online_corpus_jobs: Arc::new(tokio::sync::RwLock::new(vec![])),
+            online_corpus_queue_capacity: 10,
+            invocations: crate::api::http::invocations::InvocationsRuntime::unavailable(),
+            shutdown: tokio_util::sync::CancellationToken::new(),
+        })
+    }
+
+    #[cfg(unix)]
+    fn da_bearer() -> String {
+        let token = jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &super::super::iam::JwtClaims {
+                sub: "operator".into(),
+                tenant_id: "tenant-a".into(),
+                project_id: Some("project-a".into()),
+                roles: vec!["DA".into()],
+                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            },
+            &jsonwebtoken::EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+        )
+        .unwrap();
+        format!("Bearer {token}")
+    }
+
+    #[cfg(unix)]
+    struct RestoreMode<'a>(&'a std::path::Path);
+
+    #[cfg(unix)]
+    impl Drop for RestoreMode<'_> {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o755));
+        }
     }
 }

@@ -3032,6 +3032,31 @@ mod kb_ingest_tests {
     }
 
     #[test]
+    fn empty_knowledge_pack_catalog_is_not_reseeded() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("empty_packs_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let previous_data_dir = std::env::var_os("AGENTOS_DATA_DIR");
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let path = tmp.join("knowledge_packs.json");
+        std::fs::write(&path, b"[]").unwrap();
+
+        let packs = load_knowledge_packs().expect("empty catalog");
+        assert!(packs.is_empty(), "a legal empty catalog must stay empty");
+        assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+        let again = load_knowledge_packs().expect("second load");
+        assert!(again.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+
+        if let Some(value) = previous_data_dir {
+            std::env::set_var("AGENTOS_DATA_DIR", value);
+        } else {
+            std::env::remove_var("AGENTOS_DATA_DIR");
+        }
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
     fn corrupt_knowledge_pack_catalog_is_not_treated_as_empty() {
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("corrupt_packs_{}", uuid::Uuid::new_v4()));

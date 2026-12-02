@@ -180,7 +180,7 @@ pub(crate) async fn tick_online_corpus_watchers(
             }
             Err(error) => {
                 report.invalid += 1;
-                tracing::warn!(watcher_id = %registration.id, error, "online corpus watcher enqueue rejected");
+                tracing::warn!(watcher_id = %registration.id, error = %error, "online corpus watcher enqueue rejected");
             }
         }
     }

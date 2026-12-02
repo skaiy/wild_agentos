@@ -204,9 +204,24 @@ fn online_corpus_jobs_path() -> PathBuf {
     super::data_dir().join("online_corpus_jobs.json")
 }
 
-fn save_online_corpus_jobs(jobs: &[OnlineCorpusJob]) -> Result<(), String> {
+fn save_online_corpus_jobs(jobs: &[OnlineCorpusJob]) -> std::io::Result<()> {
     crate::utils::atomic_file::write_json_catalog(&online_corpus_jobs_path(), jobs)
-        .map_err(|error| error.to_string())
+}
+
+#[derive(Debug)]
+pub(crate) enum EnqueueOnlineCorpusJobError {
+    /// Caller-facing validation or idempotency text. This is not an OS error.
+    Rejected(String),
+    Store(std::io::Error),
+}
+
+impl std::fmt::Display for EnqueueOnlineCorpusJobError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected(message) => formatter.write_str(message),
+            Self::Store(error) => write!(formatter, "{error}"),
+        }
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -349,8 +364,8 @@ pub(crate) async fn enqueue_online_corpus_job(
     store: &OnlineCorpusJobStore,
     claims: &IsolationClaims,
     request: CreateOnlineCorpusJobRequest,
-) -> Result<EnqueuedOnlineCorpusJob, String> {
-    validate_create_request(&request)?;
+) -> Result<EnqueuedOnlineCorpusJob, EnqueueOnlineCorpusJobError> {
+    validate_create_request(&request).map_err(EnqueueOnlineCorpusJobError::Rejected)?;
     let mut jobs = store.write().await;
     if let Some(key) = request.idempotency_key.as_deref() {
         if let Some(existing) = jobs
@@ -363,9 +378,9 @@ pub(crate) async fn enqueue_online_corpus_job(
                     reused: true,
                 });
             }
-            return Err(
+            return Err(EnqueueOnlineCorpusJobError::Rejected(
                 "idempotency_key is already bound to another source in this scope".to_string(),
-            );
+            ));
         }
     }
 
@@ -406,7 +421,7 @@ pub(crate) async fn enqueue_online_corpus_job(
     };
     let mut next = jobs.clone();
     next.push(job.clone());
-    save_online_corpus_jobs(&next)?;
+    save_online_corpus_jobs(&next).map_err(EnqueueOnlineCorpusJobError::Store)?;
     *jobs = next;
     Ok(EnqueuedOnlineCorpusJob { job, reused: false })
 }
@@ -476,17 +491,24 @@ pub(crate) async fn create_online_corpus_job_handler(
         Ok(enqueued) => {
             (StatusCode::CREATED, Json(public_job(&enqueued.job, false))).into_response()
         }
-        Err(error) if error.contains("idempotency_key is already bound") => {
+        Err(EnqueueOnlineCorpusJobError::Rejected(error))
+            if error.contains("idempotency_key is already bound") =>
+        {
             (StatusCode::CONFLICT, Json(json!({"error": error}))).into_response()
         }
-        Err(error) if error.contains("required") || error.contains("exceeds") => {
+        Err(EnqueueOnlineCorpusJobError::Rejected(error))
+            if error.contains("required") || error.contains("exceeds") =>
+        {
             (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response()
         }
-        Err(error) => (
+        Err(EnqueueOnlineCorpusJobError::Rejected(error)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": format!("persist online corpus job: {error}")})),
+            Json(json!({"error": error})),
         )
             .into_response(),
+        Err(EnqueueOnlineCorpusJobError::Store(error)) => {
+            super::config::catalog_store_failure("online_corpus_jobs", &error).into_response()
+        }
     }
 }
 
@@ -561,11 +583,9 @@ pub(crate) async fn cancel_online_corpus_job_handler(
             Json(json!({"error": "online corpus job is already terminal or cannot be cancelled"})),
         )
             .into_response(),
-        Err(JobTransitionError::Persistence(error)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": format!("persist online corpus job: {error}")})),
-        )
-            .into_response(),
+        Err(JobTransitionError::Persistence(error)) => {
+            super::config::catalog_store_failure("online_corpus_jobs", &error).into_response()
+        }
     }
 }
 
@@ -888,20 +908,31 @@ fn job_transition_response(error: JobTransitionError) -> Response {
             Json(json!({"error": "online corpus job cannot transition to requested state"})),
         )
             .into_response(),
-        JobTransitionError::Persistence(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": format!("persist online corpus job: {error}")})),
-        )
-            .into_response(),
+        JobTransitionError::Persistence(error) => {
+            super::config::catalog_store_failure("online_corpus_jobs", &error).into_response()
+        }
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum JobTransitionError {
     NotFound,
     IllegalTransition,
-    Persistence(String),
+    Persistence(std::io::Error),
 }
+
+impl PartialEq for JobTransitionError {
+    fn eq(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::NotFound, Self::NotFound)
+                | (Self::IllegalTransition, Self::IllegalTransition)
+                | (Self::Persistence(_), Self::Persistence(_))
+        )
+    }
+}
+
+impl Eq for JobTransitionError {}
 
 /// Claims-scoped transition entry point for later runner and review code.
 ///
@@ -1684,5 +1715,56 @@ mod tests {
         std::env::remove_var("AGENTOS_KG_GLINKER_COMMAND");
         std::env::remove_var("AGENTOS_AUTH_STRICT");
         std::env::remove_var("AGENTOS_DATA_DIR");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn persist_failure_response_does_not_include_os_error_text() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _lock = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", temp.path());
+        let state = test_state();
+        let router = router(state.clone());
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore = scopeguard_mode(temp.path());
+
+        let (status, body) = request(
+            &router,
+            "POST",
+            "/api/v1/online-corpus-jobs",
+            json!({"source": {"id": "docs", "version": "v1"}}),
+            Some(&token("tenant-a", "project-a")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["error"], "catalog_store_failed");
+        assert_eq!(body["catalog"], "online_corpus_jobs");
+        let rendered = body.to_string();
+        assert!(!rendered.contains(temp.path().to_str().unwrap()));
+        let lowered = rendered.to_ascii_lowercase();
+        assert!(!lowered.contains("os error"));
+        assert!(!lowered.contains("permission denied"));
+        assert!(
+            state.online_corpus_jobs.read().await.is_empty(),
+            "a failed persist must not publish the job in memory"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+    }
+
+    #[cfg(unix)]
+    fn scopeguard_mode(path: &std::path::Path) -> impl Drop + '_ {
+        struct Restore<'a>(&'a std::path::Path);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+        Restore(path)
     }
 }
