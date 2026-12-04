@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -101,13 +101,79 @@ pub struct CheckpointData {
 /// not a silently truncated "latest" checkpoint.
 const SESSION_CHECKPOINT_SCAN_BUDGET: usize = 10_000;
 
+/// Percent-encode `value` as one IRI path segment.
+///
+/// Unreserved characters stay literal. `/` and every other byte are escaped
+/// so a task id cannot introduce extra IRI segments.
+fn encode_iri_path_segment(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char);
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+fn raw_task_path(task_iri: &str) -> &str {
+    task_iri.strip_prefix("iri://").unwrap_or(task_iri)
+}
+
 fn session_checkpoint_iri(task_iri: &str) -> String {
-    let task_path = task_iri.strip_prefix("iri://").unwrap_or(task_iri);
     format!(
         "iri://checkpoint/{}/cp/{}",
-        task_path,
+        encode_iri_path_segment(raw_task_path(task_iri)),
         uuid::Uuid::new_v4().hyphenated()
     )
+}
+
+/// Prefixes that hold session checkpoints for `task_iri`.
+///
+/// New records use one escaped task segment (`iri://checkpoint/{task}/cp/{uuid}`).
+/// Older records used the raw task path, first as `seq_{n}` and later as
+/// `cp/{uuid}`. All of those prefixes are scanned together.
+fn session_checkpoint_scan_prefixes(task_iri: &str) -> Vec<String> {
+    let raw = raw_task_path(task_iri);
+    let encoded = encode_iri_path_segment(raw);
+    let mut prefixes = Vec::with_capacity(3);
+    let mut push = |prefix: String| {
+        if !prefixes.iter().any(|existing| existing == &prefix) {
+            prefixes.push(prefix);
+        }
+    };
+    push(format!("iri://checkpoint/{encoded}/cp/"));
+    push(format!("iri://checkpoint/{raw}/cp/"));
+    push(format!("iri://checkpoint/{raw}/seq_"));
+    prefixes
+}
+
+/// A `cp/{uuid}` record is the successor of `seq_{n}`. The last two segments
+/// decide the form so a task id that itself contains `cp` or `seq_` does not.
+fn is_cp_form_checkpoint(iri: &str) -> bool {
+    let mut segments = iri.rsplit('/');
+    let last = segments.next();
+    let previous = segments.next();
+    previous == Some("cp") && last.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
+/// Newest `created_at` wins. On a tie, `cp/{uuid}` wins over `seq_`, then the
+/// IRI string breaks any remaining tie.
+fn session_checkpoint_rank(checkpoint: &CheckpointData) -> (DateTime<Utc>, u8, String) {
+    let form = u8::from(is_cp_form_checkpoint(&checkpoint.checkpoint_iri));
+    (
+        checkpoint.created_at,
+        form,
+        checkpoint.checkpoint_iri.clone(),
+    )
+}
+
+fn decode_session_checkpoint(content: &str) -> Result<CheckpointData, CoreError> {
+    serde_json::from_str(content).map_err(|_| CoreError::StorageError {
+        message: "invalid session checkpoint; refusing a partial resume".to_string(),
+    })
 }
 
 pub struct CheckpointManager {
@@ -430,12 +496,19 @@ impl CheckpointManager {
         })
     }
 
+    /// Latest session checkpoint for `task_iri`.
+    ///
+    /// The in-memory IRI index is not consulted. A read failure, a record that
+    /// does not deserialize, or a history over [`SESSION_CHECKPOINT_SCAN_BUDGET`]
+    /// is a store error. It is not an empty success.
+    ///
+    /// When legacy `seq_` records and `cp/{uuid}` records both exist, the
+    /// greater `created_at` wins. Equal timestamps prefer `cp/{uuid}`.
     pub fn restore_latest(&self, task_iri: &str) -> Result<Option<CheckpointData>, CoreError> {
-        if self.task_checkpoints.read().contains_key(task_iri) {
-            return Ok(self.list(task_iri, 1).into_iter().next());
-        }
         let mut results = self.session_checkpoints_from_store(task_iri)?;
-        results.sort_by_key(|checkpoint| std::cmp::Reverse(checkpoint.created_at));
+        results.sort_by(|left, right| {
+            session_checkpoint_rank(right).cmp(&session_checkpoint_rank(left))
+        });
         Ok(results.into_iter().next())
     }
 
@@ -468,42 +541,37 @@ impl CheckpointManager {
         }))
     }
 
-    pub fn list(&self, task_iri: &str, limit: i32) -> Vec<CheckpointData> {
-        // Try in-memory index first (valid within the same process)
+    /// Session checkpoints for `task_iri`, newest first.
+    ///
+    /// A read failure, a record that does not deserialize, or a history over
+    /// the scan budget is returned as an error. It is not an empty list.
+    pub fn list(&self, task_iri: &str, limit: i32) -> Result<Vec<CheckpointData>, CoreError> {
+        // In-memory index first (this process). Missing rows are skipped;
+        // a failed read or a record that does not deserialize is not.
         {
             let task_cps = self.task_checkpoints.read();
             if let Some(cp_iris) = task_cps.get(task_iri) {
-                let mut results: Vec<CheckpointData> = cp_iris
-                    .iter()
-                    .rev()
-                    .filter_map(|iri| {
-                        if let Some(ref l0) = self.l0 {
-                            l0.retrieve(iri)
-                                .ok()
-                                .flatten()
-                                .and_then(|e| serde_json::from_str(&e.content).ok())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                results.truncate(limit as usize);
-                return results;
-            }
-        }
-        // In-memory index miss → scan persisted session checkpoints. PDCA
-        // envelopes live under a different prefix and must not crowd this scan.
-        match self.session_checkpoints_from_store(task_iri) {
-            Ok(mut results) => {
-                results.sort_by_key(|checkpoint| std::cmp::Reverse(checkpoint.created_at));
+                let Some(l0) = &self.l0 else {
+                    return Ok(Vec::new());
+                };
+                let mut results = Vec::new();
+                for iri in cp_iris.iter().rev() {
+                    if let Some(entry) = l0.retrieve(iri)? {
+                        results.push(decode_session_checkpoint(&entry.content)?);
+                    }
+                }
                 results.truncate(limit.max(0) as usize);
-                results
-            }
-            Err(error) => {
-                tracing::error!(error = %error, "session checkpoint scan failed");
-                Vec::new()
+                return Ok(results);
             }
         }
+        // Index miss → scan persisted session checkpoints. PDCA envelopes live
+        // under a different prefix and must not crowd this scan.
+        let mut results = self.session_checkpoints_from_store(task_iri)?;
+        results.sort_by(|left, right| {
+            session_checkpoint_rank(right).cmp(&session_checkpoint_rank(left))
+        });
+        results.truncate(limit.max(0) as usize);
+        Ok(results)
     }
 
     fn session_checkpoints_from_store(
@@ -513,10 +581,9 @@ impl CheckpointManager {
         let Some(l0) = &self.l0 else {
             return Ok(Vec::new());
         };
-        let task_path = task_iri.strip_prefix("iri://").unwrap_or(task_iri);
         let mut checkpoints = Vec::new();
-        for suffix in ["seq_", "cp/"] {
-            let prefix = format!("iri://checkpoint/{task_path}/{suffix}");
+        let mut seen = HashSet::new();
+        for prefix in session_checkpoint_scan_prefixes(task_iri) {
             let entries = l0.scan_iri_prefix(&prefix, SESSION_CHECKPOINT_SCAN_BUDGET + 1)?;
             if entries.len() > SESSION_CHECKPOINT_SCAN_BUDGET {
                 return Err(CoreError::StorageError {
@@ -525,12 +592,13 @@ impl CheckpointManager {
                 });
             }
             for entry in entries {
-                let checkpoint =
-                    serde_json::from_str(&entry.content).map_err(|_| CoreError::StorageError {
-                        message: "invalid session checkpoint; refusing a partial resume"
-                            .to_string(),
-                    })?;
-                checkpoints.push(checkpoint);
+                if !seen.insert(entry.iri.clone()) {
+                    continue;
+                }
+                let checkpoint = decode_session_checkpoint(&entry.content)?;
+                if checkpoint.task_iri == task_iri {
+                    checkpoints.push(checkpoint);
+                }
             }
         }
         Ok(checkpoints)
@@ -684,7 +752,7 @@ mod tests {
     #[test]
     fn test_list_empty() {
         let manager = CheckpointManager::new();
-        let list = manager.list("iri://task/nonexistent", 10);
+        let list = manager.list("iri://task/nonexistent", 10).unwrap();
         assert!(list.is_empty());
     }
 
@@ -890,7 +958,7 @@ mod tests {
         assert_eq!(cp.unwrap().task_iri, "iri://task/abc-123");
 
         // list must also find it
-        let list = mgr2.list("iri://task/abc-123", 10);
+        let list = mgr2.list("iri://task/abc-123", 10).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "finish_DA");
     }
@@ -928,7 +996,7 @@ mod tests {
             cold.restore(&original.checkpoint_iri).unwrap().name,
             "finish_DA"
         );
-        assert_eq!(cold.list(task, 10).len(), 2);
+        assert_eq!(cold.list(task, 10).unwrap().len(), 2);
     }
 
     #[test]
@@ -952,6 +1020,189 @@ mod tests {
         let cold = CheckpointManager::with_persistence(l0);
         let latest = cold.restore_latest(task).unwrap().unwrap();
         assert_eq!(latest.name, "finish_DA");
+    }
+
+    #[test]
+    fn session_checkpoint_task_segment_is_a_single_escaped_path_segment() {
+        let manager = CheckpointManager::new();
+        let checkpoint = manager
+            .create(
+                "iri://task/team/job?x#y z",
+                "finish_DA",
+                "[]",
+                "[]",
+                "{}",
+                &[],
+            )
+            .unwrap();
+        let rest = checkpoint
+            .checkpoint_iri
+            .strip_prefix("iri://checkpoint/")
+            .unwrap();
+        let mut parts = rest.split('/');
+        let task_segment = parts.next().unwrap();
+        assert_eq!(parts.next(), Some("cp"));
+        let id = parts.next().unwrap();
+        assert!(uuid::Uuid::parse_str(id).is_ok());
+        assert!(parts.next().is_none());
+        assert!(!task_segment.contains('/'));
+        assert!(task_segment.contains("%2F"));
+        assert!(task_segment.contains("%3F"));
+        assert!(task_segment.contains("%23"));
+        assert!(task_segment.contains("%20"));
+    }
+
+    fn checkpoint_record(
+        iri: &str,
+        task: &str,
+        name: &str,
+        created_at: DateTime<Utc>,
+    ) -> CheckpointData {
+        CheckpointData {
+            checkpoint_iri: iri.to_string(),
+            task_iri: task.to_string(),
+            name: name.to_string(),
+            node_count: 0,
+            total_size_bytes: 0,
+            created_at,
+            tags: Vec::new(),
+            nodes_json: "[]".to_string(),
+            session_messages_json: "[]".to_string(),
+            agent_state_json: "{}".to_string(),
+            current_role: None,
+            five_w2h_json: None,
+            prev_summary: None,
+            cycle_state_json: None,
+            completed_nodes_json: None,
+            pending_approvals_json: None,
+            supplement_json: None,
+            tool_error_json: None,
+            action_tracker_json: None,
+            perception_anomaly_json: None,
+        }
+    }
+
+    fn open_persisted(dir: &std::path::Path) -> (Arc<L0Store>, CheckpointManager) {
+        let claims =
+            crate::isolation::IsolationClaims::from_verified("acme", "project-1", "agent-7")
+                .unwrap();
+        let l0 = Arc::new(L0Store::open_for_claims(dir, &claims).unwrap());
+        let manager = CheckpointManager::with_persistence(l0.clone());
+        (l0, manager)
+    }
+
+    /// Legacy `seq_` and `cp/{uuid}` are both eligible. The later `created_at`
+    /// wins; equal timestamps prefer `cp/{uuid}`.
+    #[test]
+    fn restore_latest_prefers_newer_record_across_seq_and_cp_forms() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (l0, manager) = open_persisted(dir.path());
+        let task = "iri://task/mixed-history";
+        let older = Utc::now() - chrono::Duration::seconds(30);
+        let newer = older + chrono::Duration::seconds(10);
+        let raw = raw_task_path(task);
+        let seq_iri = format!("iri://checkpoint/{raw}/seq_0");
+        let legacy_cp_iri = format!(
+            "iri://checkpoint/{raw}/cp/{}",
+            uuid::Uuid::new_v4().hyphenated()
+        );
+        l0.store(
+            &seq_iri,
+            &serde_json::to_string(&checkpoint_record(&seq_iri, task, "seq-older", older)).unwrap(),
+        )
+        .unwrap();
+        l0.store(
+            &legacy_cp_iri,
+            &serde_json::to_string(&checkpoint_record(&legacy_cp_iri, task, "cp-newer", newer))
+                .unwrap(),
+        )
+        .unwrap();
+
+        let latest = manager.restore_latest(task).unwrap().unwrap();
+        assert_eq!(latest.name, "cp-newer");
+
+        let even_newer = newer + chrono::Duration::seconds(10);
+        l0.store(
+            &seq_iri,
+            &serde_json::to_string(&checkpoint_record(&seq_iri, task, "seq-newest", even_newer))
+                .unwrap(),
+        )
+        .unwrap();
+        let latest = manager.restore_latest(task).unwrap().unwrap();
+        assert_eq!(
+            latest.name, "seq-newest",
+            "a later seq_ record still wins over an older cp record"
+        );
+
+        l0.store(
+            &legacy_cp_iri,
+            &serde_json::to_string(&checkpoint_record(
+                &legacy_cp_iri,
+                task,
+                "cp-tied",
+                even_newer,
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let latest = manager.restore_latest(task).unwrap().unwrap();
+        assert_eq!(
+            latest.name, "cp-tied",
+            "equal created_at prefers the cp/{{uuid}} record"
+        );
+    }
+
+    #[test]
+    fn restore_latest_errors_when_a_session_record_does_not_deserialize() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (l0, manager) = open_persisted(dir.path());
+        let task = "iri://task/corrupt-checkpoint";
+        let written = manager
+            .create(task, "finish_DA", "[]", "[]", "{}", &[])
+            .unwrap();
+        l0.store(&written.checkpoint_iri, "not-json").unwrap();
+
+        let restore_error = manager.restore_latest(task).unwrap_err();
+        assert!(matches!(restore_error, CoreError::StorageError { .. }));
+        assert!(restore_error
+            .to_string()
+            .contains("invalid session checkpoint"));
+        let list_error = manager.list(task, 10).unwrap_err();
+        assert!(matches!(list_error, CoreError::StorageError { .. }));
+
+        let cold = CheckpointManager::with_persistence(l0);
+        assert!(matches!(
+            cold.restore_latest(task),
+            Err(CoreError::StorageError { .. })
+        ));
+        assert!(matches!(
+            cold.list(task, 10),
+            Err(CoreError::StorageError { .. })
+        ));
+    }
+
+    #[test]
+    fn restore_latest_errors_when_session_history_exceeds_the_scan_budget() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (l0, manager) = open_persisted(dir.path());
+        let task = "iri://task/over-budget";
+        manager
+            .create(task, "finish_DA", "[]", "[]", "{}", &[])
+            .unwrap();
+        let raw = raw_task_path(task);
+        for index in 0..=SESSION_CHECKPOINT_SCAN_BUDGET {
+            l0.store(&format!("iri://checkpoint/{raw}/seq_{index}"), "x")
+                .unwrap();
+        }
+
+        let restore_error = manager.restore_latest(task).unwrap_err();
+        assert!(matches!(restore_error, CoreError::StorageError { .. }));
+        assert!(restore_error.to_string().contains("scan budget"));
+        let cold = CheckpointManager::with_persistence(l0);
+        assert!(matches!(
+            cold.list(task, 10),
+            Err(CoreError::StorageError { .. })
+        ));
     }
 
     #[test]

@@ -938,8 +938,16 @@ pub(crate) async fn delete_skill_handler(
         )
             .into_response();
     }
+    // Disk first. An I/O error must not be reported as a successful delete,
+    // and must not be treated as "the skill was not on disk" after memory
+    // has already been updated.
+    let removed_disk = match delete_user_skill(&q.iri) {
+        Ok(removed) => removed,
+        Err(error) => {
+            return super::config::catalog_store_failure("skills", &error).into_response();
+        }
+    };
     let removed_mem = state.core.skills.remove_skill(&q.iri);
-    let removed_disk = delete_user_skill(&q.iri).unwrap_or(false);
     if !removed_mem && !removed_disk {
         return (
             StatusCode::NOT_FOUND,
@@ -2382,6 +2390,63 @@ version: \"2.0.0\"\n\
 
         let resp = router.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// Catalog I/O failure after a skill is registered must not be reported as
+    /// a successful delete, and must not drop the in-memory skill.
+    #[tokio::test]
+    async fn delete_skill_catalog_io_failure_is_not_success() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("skill_delete_io_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+
+        let state = make_state(&tmp);
+        let skill = sample_skill();
+        state.core.skills.register_skill(skill.clone());
+        save_user_skill(&skill).unwrap();
+        let catalog = tmp.join("skills.json");
+        std::fs::remove_file(&catalog).unwrap();
+        std::fs::create_dir(&catalog).unwrap();
+
+        let router = Router::new()
+            .route(
+                "/api/v1/skills",
+                axum::routing::delete(delete_skill_handler),
+            )
+            .with_state(state.clone());
+        let _auth = platform_admin_env();
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/skills?iri=skill://test/hello")
+                    .header("authorization", platform_admin_bearer())
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "catalog_store_failed");
+        assert_eq!(body["catalog"], "skills");
+        let rendered = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!rendered.contains(tmp.to_str().unwrap()));
+        let lowered = rendered.to_ascii_lowercase();
+        assert!(!lowered.contains("os error"));
+        assert!(!lowered.contains("permission denied"));
+        assert!(
+            state.core.skills.get_skill("skill://test/hello").is_some(),
+            "memory must stay unchanged when the catalog cannot be updated"
+        );
+        assert!(catalog.is_dir());
 
         std::env::remove_var("AGENTOS_DATA_DIR");
         let _ = std::fs::remove_dir_all(tmp);

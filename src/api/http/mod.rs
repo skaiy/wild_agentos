@@ -1064,6 +1064,44 @@ mod tests {
     }
 
     #[test]
+    fn require_catalog_refuses_start_when_a_catalog_is_unreadable() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let previous = std::env::var_os("AGENTOS_DATA_DIR");
+        std::env::set_var("AGENTOS_DATA_DIR", temp.path());
+        let catalog = temp.path().join("skills.json");
+        std::fs::create_dir(&catalog).unwrap();
+
+        let loaded = skills::load_user_skills();
+        assert!(loaded.is_err(), "a directory is not a readable catalog");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _skills: Vec<crate::tools::skill_registry::SkillMeta> =
+                require_catalog("skills", loaded);
+        }));
+
+        if let Some(value) = previous {
+            std::env::set_var("AGENTOS_DATA_DIR", value);
+        } else {
+            std::env::remove_var("AGENTOS_DATA_DIR");
+        }
+
+        let message = panicked.expect_err("unreadable catalog must refuse startup");
+        let text = message
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| message.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            text.contains("refusing to start"),
+            "panic must refuse process start, got {text}"
+        );
+        assert!(text.contains("skills"));
+        assert!(text.contains("unreadable"));
+    }
+
+    #[test]
     fn secure_vector_data_root_returns_a_clear_error_for_an_invalid_root() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("data-file");

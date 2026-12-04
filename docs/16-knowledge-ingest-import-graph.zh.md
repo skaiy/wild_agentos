@@ -85,7 +85,8 @@ export AUTHORIZATION='Authorization: Bearer <verified-jwt>'
 当前 `main` 还提供位于 `/api/v1/online-corpus-jobs` 的 claims-scoped online corpus
 job，包括 list/create、单 job read、cancel、run 和 `/observability` endpoint。
 watcher 默认开启，并将工作送入同一条受治理的 job 路径；entity-resolution suggestion
-必须审批，绝不 auto-merge。详见
+必须审批，绝不 auto-merge。任务目录写入失败时返回 `500`，正文为
+`error: catalog_store_failed`，不包含文件系统路径、errno 或操作系统错误原文。详见
 [本体知识工程流水线](21-ontology-knowledge-engineering-pipeline.zh.md)。
 
 ---
