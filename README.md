@@ -206,6 +206,8 @@ production HS256 configuration.
   fictional showcase pack, SHACL, and pack-level CI gate
 - [Invocations API](docs/29-invocations-api.md) — durable runs, usage/cost, and
   agent-definition pinning (partial; see status in doc)
+- [Client audit events](docs/32-client-audit-events.md) — access-layer ingest
+  and claims-scoped query of client login, session, upload, and review events
 - [Outbound A2A adapter](docs/19-a2a-outbound.md)
 - [Private-deployment benchmark](docs/19-private-deploy-benchmark.md)
 - [Design detail](docs/13-DESIGN_DETAIL.md)
