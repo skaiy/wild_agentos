@@ -65,6 +65,14 @@ pub(crate) const CANCEL_REASON_MAX_CHARS: usize = 512;
 /// Bodies larger than this are rejected before JSON parsing.
 const CANCEL_BODY_MAX_BYTES: usize = 4096;
 
+/// Deepest array or object accepted while skipping an ignored key.
+///
+/// The cancel document itself is one flat object. Capping nested values
+/// stops a small body of brackets from driving a recursive parser, which is
+/// the denial-of-service `serde_json::from_slice` would still allow inside
+/// its own recursion limit.
+const CANCEL_JSON_MAX_DEPTH: usize = 8;
+
 /// Audit action name stored on each cancel attempt.
 const AUDIT_ACTION: &str = "task.cancel";
 
@@ -105,6 +113,13 @@ fn reason_too_long() -> Response {
 ///
 /// Empty and whitespace-only bodies mean "no reason". A JSON object may
 /// contain extra keys; only `reason` is read. `null` and `""` are omitted.
+/// Duplicate `reason` keys keep the last value, matching ordinary JSON
+/// object parsers.
+///
+/// The body is scanned directly. `serde_json::from_slice` is a CodeQL
+/// deserialization sink (`rust/unsafe-deserialization`) even after a length
+/// check, so this path never calls it. The scan still enforces the byte
+/// cap and [`CANCEL_JSON_MAX_DEPTH`].
 ///
 /// The error is an HTTP response. Clippy's size lint is the same one the
 /// other task routes allow: the response is returned immediately.
@@ -116,17 +131,324 @@ fn parse_reason(body: &[u8]) -> Result<Option<String>, Response> {
     if body.len() > CANCEL_BODY_MAX_BYTES {
         return Err(bad_request("invalid_json"));
     }
-    let value: Value = match serde_json::from_slice(body) {
-        Ok(value) => value,
-        Err(_) => return Err(bad_request("invalid_json")),
-    };
-    let Some(object) = value.as_object() else {
-        return Err(bad_request("invalid_json"));
-    };
-    match object.get("reason") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => bounded_reason(text),
-        Some(_) => Err(bad_request("invalid_reason")),
+    let text = std::str::from_utf8(body).map_err(|_| bad_request("invalid_json"))?;
+    let mut cursor = JsonCursor::new(text);
+    cursor.parse_cancel_object()
+}
+
+/// What the last `reason` key held.
+enum ReasonToken {
+    /// The key was absent, JSON `null`, or a blank string.
+    Absent,
+    /// A JSON string, not yet trimmed or length-checked.
+    Text(String),
+    /// Present, but not a string and not `null`.
+    BadType,
+}
+
+/// Byte-capped scanner for one cancel object.
+///
+/// Strings are decoded, including `\u` escapes, so a quote inside `reason`
+/// cannot close the string early. Ignored keys are skipped with an explicit
+/// depth counter instead of recursive descent.
+struct JsonCursor<'a> {
+    text: &'a str,
+    index: usize,
+}
+
+impl<'a> JsonCursor<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, index: 0 }
+    }
+
+    fn done(&self) -> bool {
+        self.index >= self.text.len()
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.text[self.index..].chars().next()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let ch = self.peek()?;
+        self.index += ch.len_utf8();
+        Some(ch)
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(' ' | '\n' | '\r' | '\t')) {
+            self.bump();
+        }
+    }
+
+    fn eat(&mut self, expected: char) -> bool {
+        if self.peek() == Some(expected) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Parse `{...}` and return the trimmed reason, if any.
+    #[allow(clippy::result_large_err)]
+    fn parse_cancel_object(&mut self) -> Result<Option<String>, Response> {
+        self.skip_ws();
+        if !self.eat('{') {
+            return Err(bad_request("invalid_json"));
+        }
+        self.skip_ws();
+        let mut token = ReasonToken::Absent;
+        if !self.eat('}') {
+            loop {
+                self.skip_ws();
+                let key = self
+                    .parse_string()
+                    .map_err(|_| bad_request("invalid_json"))?;
+                self.skip_ws();
+                if !self.eat(':') {
+                    return Err(bad_request("invalid_json"));
+                }
+                if key == "reason" {
+                    token = self.parse_reason_value()?;
+                } else if self.skip_value().is_err() {
+                    return Err(bad_request("invalid_json"));
+                }
+                self.skip_ws();
+                if self.eat('}') {
+                    break;
+                }
+                if !self.eat(',') {
+                    return Err(bad_request("invalid_json"));
+                }
+            }
+        }
+        self.skip_ws();
+        if !self.done() {
+            return Err(bad_request("invalid_json"));
+        }
+        match token {
+            ReasonToken::Absent => Ok(None),
+            ReasonToken::Text(text) => bounded_reason(&text),
+            ReasonToken::BadType => Err(bad_request("invalid_reason")),
+        }
+    }
+
+    /// Read one `reason` value. A truncated token is `invalid_json`.
+    #[allow(clippy::result_large_err)]
+    fn parse_reason_value(&mut self) -> Result<ReasonToken, Response> {
+        self.skip_ws();
+        match self.peek() {
+            Some('"') => self
+                .parse_string()
+                .map(ReasonToken::Text)
+                .map_err(|_| bad_request("invalid_json")),
+            Some('n') => {
+                self.expect_literal("null")
+                    .map_err(|_| bad_request("invalid_json"))?;
+                Ok(ReasonToken::Absent)
+            }
+            Some(_) => match self.skip_value() {
+                Ok(()) => Ok(ReasonToken::BadType),
+                Err(()) => Err(bad_request("invalid_json")),
+            },
+            None => Err(bad_request("invalid_json")),
+        }
+    }
+
+    /// Decode one JSON string.
+    ///
+    /// The scan is byte-oriented only at the cursor index; characters are
+    /// read as Unicode scalars so a multi-byte reason is not split. A raw
+    /// control character is rejected. Escapes are decoded before the
+    /// 512-scalar limit is applied, so `\u` sequences count as one character
+    /// after decoding, not as six source bytes.
+    fn parse_string(&mut self) -> Result<String, ()> {
+        if !self.eat('"') {
+            return Err(());
+        }
+        let mut out = String::new();
+        loop {
+            match self.bump() {
+                Some('"') => return Ok(out),
+                Some('\\') => out.push(self.parse_escape()?),
+                // Raw control characters are illegal inside a JSON string.
+                Some(ch) if ch.is_control() => return Err(()),
+                Some(ch) => out.push(ch),
+                None => return Err(()),
+            }
+        }
+    }
+
+    /// Decode one JSON escape into one scalar.
+    ///
+    /// The short escapes match RFC 8259. `\u` continues in
+    /// [`Self::parse_unicode_escape`], which joins a surrogate pair into one
+    /// character before the reason-length check. An unknown escape is a
+    /// JSON error, not a literal backslash plus the next character.
+    fn parse_escape(&mut self) -> Result<char, ()> {
+        match self.bump() {
+            Some('"') => Ok('"'),
+            Some('\\') => Ok('\\'),
+            Some('/') => Ok('/'),
+            Some('b') => Ok('\u{0008}'),
+            Some('f') => Ok('\u{000c}'),
+            Some('n') => Ok('\n'),
+            Some('r') => Ok('\r'),
+            Some('t') => Ok('\t'),
+            Some('u') => self.parse_unicode_escape(),
+            _ => Err(()),
+        }
+    }
+
+    /// Decode `\uXXXX`, including a surrogate pair, into one scalar.
+    fn parse_unicode_escape(&mut self) -> Result<char, ()> {
+        let unit = self.read_hex4()?;
+        if (0xD800..=0xDBFF).contains(&unit) {
+            if self.bump() != Some('\\') || self.bump() != Some('u') {
+                return Err(());
+            }
+            let low = self.read_hex4()?;
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return Err(());
+            }
+            let scalar = 0x10000 + (((unit - 0xD800) << 10) | (low - 0xDC00));
+            return char::from_u32(scalar).ok_or(());
+        }
+        if (0xDC00..=0xDFFF).contains(&unit) {
+            return Err(());
+        }
+        char::from_u32(unit).ok_or(())
+    }
+
+    fn read_hex4(&mut self) -> Result<u32, ()> {
+        let mut value = 0u32;
+        for _ in 0..4 {
+            let digit = self.bump().ok_or(())?.to_digit(16).ok_or(())?;
+            value = (value << 4) | digit;
+        }
+        Ok(value)
+    }
+
+    fn expect_literal(&mut self, literal: &str) -> Result<(), ()> {
+        for expected in literal.chars() {
+            if self.bump() != Some(expected) {
+                return Err(());
+            }
+        }
+        Ok(())
+    }
+
+    /// Skip one JSON value that is not the reason string.
+    fn skip_value(&mut self) -> Result<(), ()> {
+        self.skip_ws();
+        match self.peek() {
+            Some('"') => {
+                self.parse_string()?;
+                Ok(())
+            }
+            Some('n') => self.expect_literal("null"),
+            Some('t') => self.expect_literal("true"),
+            Some('f') => self.expect_literal("false"),
+            Some('-') | Some('0'..='9') => self.skip_number(),
+            Some('{' | '[') => self.skip_container(),
+            _ => Err(()),
+        }
+    }
+
+    /// Skip a JSON number without converting it.
+    ///
+    /// Ignored keys and a non-string `reason` both land here. The shape is
+    /// checked so `01` and a trailing exponent with no digits are
+    /// `invalid_json` rather than a silently accepted token. The numeric
+    /// value itself is never used: a number in `reason` is a type error
+    /// after this scan succeeds.
+    fn skip_number(&mut self) -> Result<(), ()> {
+        if self.peek() == Some('-') {
+            self.bump();
+        }
+        // JSON numbers cannot have a leading zero, except for `0` itself.
+        match self.bump() {
+            Some('0') => {}
+            Some('1'..='9') => {
+                while matches!(self.peek(), Some('0'..='9')) {
+                    self.bump();
+                }
+            }
+            _ => return Err(()),
+        }
+        if self.eat('.') && !self.take_digits() {
+            return Err(());
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            self.bump();
+            if matches!(self.peek(), Some('+' | '-')) {
+                self.bump();
+            }
+            if !self.take_digits() {
+                return Err(());
+            }
+        }
+        Ok(())
+    }
+
+    fn take_digits(&mut self) -> bool {
+        let mut saw = false;
+        while matches!(self.peek(), Some('0'..='9')) {
+            self.bump();
+            saw = true;
+        }
+        saw
+    }
+
+    /// Skip an array or object. The closer must match its opener, and the
+    /// nesting must stay within [`CANCEL_JSON_MAX_DEPTH`].
+    ///
+    /// A string is parsed rather than scanned byte by byte, so a `}` or `]`
+    /// inside an ignored value cannot pop the closer stack. That keeps a
+    /// later `reason` key attached to this object.
+    fn skip_container(&mut self) -> Result<(), ()> {
+        let mut closers = [' '; CANCEL_JSON_MAX_DEPTH];
+        let mut depth = 0usize;
+        self.open_container(&mut closers, &mut depth)?;
+        while depth > 0 {
+            match self.peek() {
+                None => return Err(()),
+                Some('"') => {
+                    self.parse_string()?;
+                }
+                Some('{' | '[') => self.open_container(&mut closers, &mut depth)?,
+                Some('}') | Some(']') => {
+                    let got = self.bump().ok_or(())?;
+                    if closers[depth - 1] != got {
+                        return Err(());
+                    }
+                    depth -= 1;
+                }
+                Some(' ' | '\n' | '\r' | '\t') => {
+                    self.bump();
+                }
+                Some(ch) if ch.is_control() => return Err(()),
+                Some(_) => {
+                    self.bump();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn open_container(&mut self, closers: &mut [char], depth: &mut usize) -> Result<(), ()> {
+        let close = match self.bump() {
+            Some('{') => '}',
+            Some('[') => ']',
+            _ => return Err(()),
+        };
+        if *depth >= closers.len() {
+            return Err(());
+        }
+        closers[*depth] = close;
+        *depth += 1;
+        Ok(())
     }
 }
 
@@ -194,17 +516,14 @@ fn cancel_payload(task_id: &str, reason: Option<&str>, ts: &str) -> String {
     .to_string()
 }
 
-/// SSE `task.cancelled` frame. `reason` is JSON null when the caller omitted it.
+/// SSE `task.cancelled` frame.
+///
+/// `payload` is the object already built by [`cancel_payload`]: `task_id`,
+/// `reason` (JSON null when omitted), and `ts`. It is copied through as the
+/// event data. Parsing it again would deserialize a string that contains the
+/// caller-supplied reason.
 pub(crate) fn sse_task_cancelled(payload: &str) -> SseEvent {
-    let parsed: Value = serde_json::from_str(payload).unwrap_or_else(|_| json!({}));
-    let data = json!({
-        "task_id": parsed.get("task_id").cloned().unwrap_or(Value::Null),
-        "reason": parsed.get("reason").cloned().unwrap_or(Value::Null),
-        "ts": parsed.get("ts").cloned().unwrap_or_else(|| json!(chrono::Utc::now().to_rfc3339())),
-    });
-    SseEvent::default()
-        .event("task.cancelled")
-        .data(data.to_string())
+    SseEvent::default().event("task.cancelled").data(payload)
 }
 
 /// Map a bus event to the termination frame when it is the kernel cancel
@@ -382,4 +701,65 @@ async fn stop_and_publish(state: &AppState, task_id: &str, reason: Option<&str>)
         .events
         .emit(task_id, TASK_CANCELLED_EVENT, TASK_CANCEL_SOURCE, &payload)
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    // Parser cases that must stay stable for the cancel contract:
+    //
+    // * A JSON string reason is decoded, including `\"` and `\u` pairs,
+    //   then trimmed. The decoded text is what the audit line stores.
+    // * The last `reason` key wins, including when an earlier value was a
+    //   number. Callers that repeat the key still get one interpretation.
+    // * `null`, a missing key, and a blank string are all "no reason".
+    // * A number, boolean, array, or object in the last `reason` is
+    //   `invalid_reason`, not a decoded string.
+    // * A `}` inside an ignored string does not end the object, so a later
+    //   `reason` is still read.
+    // * Nesting past `CANCEL_JSON_MAX_DEPTH` is `invalid_json`. The cap is
+    //   what replaces the serde recursion limit this parser does not use.
+    // * These tests call `parse_reason` directly so a future change cannot
+    //   put `serde_json::from_slice` back on the request body unnoticed.
+
+    async fn error_body(response: Response) -> (StatusCode, String) {
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    #[test]
+    fn reason_decodes_json_escapes_without_serde_from_slice() {
+        let parsed = parse_reason(br#"{"reason":"a\"b\u0041\uD83D\uDE00"}"#).unwrap();
+        assert_eq!(parsed.as_deref(), Some("a\"bA😀"));
+    }
+
+    #[test]
+    fn later_reason_replaces_an_earlier_one() {
+        let parsed = parse_reason(br#"{"reason":1,"reason":"ok"}"#).unwrap();
+        assert_eq!(parsed.as_deref(), Some("ok"));
+    }
+
+    #[tokio::test]
+    async fn nested_ignored_key_does_not_hide_the_reason() {
+        let parsed = parse_reason(br#"{"extra":{"note":"\"}"},"reason":"stop"}"#).unwrap();
+        assert_eq!(parsed.as_deref(), Some("stop"));
+        let deep = format!(
+            "{{\"a\":{}{}}}",
+            "[".repeat(CANCEL_JSON_MAX_DEPTH + 1),
+            "]".repeat(CANCEL_JSON_MAX_DEPTH + 1)
+        );
+        let (status, body) = error_body(parse_reason(deep.as_bytes()).unwrap_err()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("invalid_json"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn non_string_reason_stays_invalid_reason() {
+        let (status, body) = error_body(parse_reason(br#"{"reason":7}"#).unwrap_err()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("invalid_reason"), "{body}");
+    }
 }

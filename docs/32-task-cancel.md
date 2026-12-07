@@ -22,7 +22,7 @@ task that does not exist.
 | HTTP | Body | When |
 | --- | --- | --- |
 | 200 | `{"task_id","status"}` | The write was applied, or the task was already terminal |
-| 400 | `{"error":"invalid_json"}` | The body is not a JSON object, or it is larger than 4096 bytes |
+| 400 | `{"error":"invalid_json"}` | The body is not a JSON object, is larger than 4096 bytes, or nests an array or object deeper than 8 levels |
 | 400 | `{"error":"invalid_reason"}` | `reason` is present and is not a string |
 | 400 | `{"error":"reason_too_long","max_chars":512}` | `reason` is longer than 512 Unicode scalar values after trimming |
 | 401 | `{"error":"verified isolation claims are required"}` | The token is missing or has no verified claims |
@@ -40,7 +40,8 @@ Content-Type: application/json
 ```
 
 `reason` is optional. An empty body, `{}`, `null`, `""`, and whitespace are
-all "no reason". Extra JSON keys are ignored.
+all "no reason". Extra JSON keys are ignored. A value nested deeper than 8
+arrays or objects is `invalid_json`.
 
 ## Response
 

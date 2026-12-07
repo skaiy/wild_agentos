@@ -17,7 +17,7 @@ JSON 正文或查询字符串里的 `tenant_id`、`project_id` 会被忽略。�
 | HTTP | 正文 | 何时 |
 | --- | --- | --- |
 | 200 | `{"task_id","status"}` | 本次写入生效，或任务已经处于终态 |
-| 400 | `{"error":"invalid_json"}` | 正文不是 JSON 对象，或超过 4096 字节 |
+| 400 | `{"error":"invalid_json"}` | 正文不是 JSON 对象、超过 4096 字节，或数组/对象嵌套超过 8 层 |
 | 400 | `{"error":"invalid_reason"}` | `reason` 存在但不是字符串 |
 | 400 | `{"error":"reason_too_long","max_chars":512}` | 去掉首尾空白后，`reason` 超过 512 个 Unicode 标量 |
 | 401 | `{"error":"verified isolation claims are required"}` | 没有令牌，或令牌没有已验证声明 |
@@ -34,7 +34,7 @@ Content-Type: application/json
 {"reason":"operator stop"}
 ```
 
-`reason` 可选。空正文、`{}`、`null`、`""` 和纯空白都表示不提供原因。多余的 JSON 字段会被忽略。
+`reason` 可选。空正文、`{}`、`null`、`""` 和纯空白都表示不提供原因。多余的 JSON 字段会被忽略。嵌套超过 8 层数组或对象的值是 `invalid_json`。
 
 ## 响应
 
