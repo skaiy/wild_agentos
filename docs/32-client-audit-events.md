@@ -60,7 +60,7 @@ The set is closed. Any other `type` is rejected on that array element only.
 | `hitl_approve` | A human approved a pending review |
 | `hitl_reject` | A human rejected a pending review |
 | `app_upgrade_forced` | The client was required to upgrade |
-| `client_version_published` | A client version was published |
+| `app_version_released` | A client version was published. Other spellings, including `client_version_published`, are `unknown_type` |
 
 ## 4. Ingest body
 
@@ -70,7 +70,7 @@ The set is closed. Any other `type` is rejected on that array element only.
 [
   {
     "type": "upload",
-    "account_id": "account-1",
+    "subject": "account-1",
     "device_id": "device-1",
     "session_id": "session-1",
     "ts": 1733500000,
@@ -86,7 +86,7 @@ The set is closed. Any other `type` is rejected on that array element only.
 | Field | Rule |
 | --- | --- |
 | `type` | Required string. One of the types in §3 |
-| `account_id` | Proxied account. `subject` is an alias. Either may also appear as a top-level key of `attrs`. If more than one non-empty value is present they must be equal. The service token `sub` is not used as the account |
+| `subject` | Proxied account. This is the field the access layer sends. `account_id` is an accepted alias. Either may also appear as a top-level key of `attrs`. If more than one non-empty value is present they must be equal. The service token `sub` is not used as the account. The stored row and the query record use `account_id` |
 | `device_id` | Required identifier |
 | `session_id` | Required identifier. Version-publish events still send one (the publish id is fine) |
 | `ts` | Required. Unix seconds, Unix milliseconds (integer `>= 1000000000000`), a decimal string of either, or RFC 3339. Stored as Unix seconds. Window: 7 days in the past through 5 minutes in the future, relative to server time |

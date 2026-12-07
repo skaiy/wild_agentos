@@ -52,7 +52,7 @@
 | `hitl_approve` | 人工复核通过 |
 | `hitl_reject` | 人工复核拒绝 |
 | `app_upgrade_forced` | 客户端被要求强制升级 |
-| `client_version_published` | 发布了一个客户端版本 |
+| `app_version_released` | 发布了一个客户端版本。其他写法，包括 `client_version_published`，都是 `unknown_type` |
 
 ## 4. 写入请求体
 
@@ -62,7 +62,7 @@
 [
   {
     "type": "upload",
-    "account_id": "account-1",
+    "subject": "account-1",
     "device_id": "device-1",
     "session_id": "session-1",
     "ts": 1733500000,
@@ -78,7 +78,7 @@
 | 字段 | 规则 |
 | --- | --- |
 | `type` | 必填字符串，取第 3 节中的一个类型 |
-| `account_id` | 被代理账号。`subject` 是别名。二者也可以出现在 `attrs` 的顶层。出现多个非空值时必须相等。服务令牌的 `sub` 不会被当成账号 |
+| `subject` | 被代理账号。接入层发送的是这个字段。`account_id` 是可接受的别名。二者也可以出现在 `attrs` 的顶层。出现多个非空值时必须相等。服务令牌的 `sub` 不会被当成账号。落库行和查询记录使用 `account_id` |
 | `device_id` | 必填标识 |
 | `session_id` | 必填标识。版本发布事件也要带一个（可以用发布 id） |
 | `ts` | 必填。Unix 秒、Unix 毫秒（整数 `>= 1000000000000`）、二者的十进制字符串，或 RFC 3339。落库为 Unix 秒。窗口：相对服务器时间，过去 7 天到未来 5 分钟 |

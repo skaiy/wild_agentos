@@ -156,7 +156,7 @@ const ERR_INVALID_QUERY: &str = "invalid_query";
 // is the usual object key for the thing that was approved.
 // `hitl_reject` — a person rejected a pending review. Same object keys.
 // `app_upgrade_forced` — the client was told it must upgrade before continuing.
-// `client_version_published` — a client build was published. `version` in
+// `app_version_released` — a client build was published. `version` in
 // `attrs` is the build label the query filters on. `device_id` and
 // `session_id` are still required; a publish id may be used for either.
 //
@@ -270,7 +270,7 @@ const EVENT_TYPES: &[&str] = &[
     "hitl_approve",
     "hitl_reject",
     "app_upgrade_forced",
-    "client_version_published",
+    "app_version_released",
 ];
 
 /// One stored client event. Every field defaults so a short older line
@@ -1172,7 +1172,9 @@ fn accepted_result(index: usize, id: &str) -> Value {
 // nested api_key. The secret value must be absent from the response.
 // A batch of MAX_BATCH+1 is 400 and still creates no file.
 // `unknown_type_is_per_item_and_siblings_still_store` keeps the neighbors
-// of an unknown type, including client_version_published, and checks that
+// of an unknown type. `client_version_published` is that unknown type:
+// the closed set uses `app_version_released`. The published row is sent
+// with `subject` and no `account_id`. The test also checks that
 // api_audit.jsonl was not created.
 // `timestamp_window_attr_size_and_loose_reads` rejects ts=1 and an attrs
 // object over 8192 bytes, accepts a millisecond timestamp stored as
@@ -1678,17 +1680,21 @@ mod tests {
         let app = router();
         let now = unix_now();
         let writer = service_token("tenant-a", "project-a");
+        // Access-layer shape: `subject`, not `account_id`, and the version
+        // type the stub sends. `client_version_published` is not that type.
+        let mut published = event(
+            "app_version_released",
+            "account-1",
+            "device-1",
+            "session-1",
+            now,
+            json!({"version": "1.2.3"}),
+        );
+        published.as_object_mut().unwrap().remove("account_id");
+        published["subject"] = json!("account-1");
         let batch = json!([
             event(
                 "login",
-                "account-1",
-                "device-1",
-                "session-1",
-                now,
-                json!({})
-            ),
-            event(
-                "not-a-type",
                 "account-1",
                 "device-1",
                 "session-1",
@@ -1701,8 +1707,9 @@ mod tests {
                 "device-1",
                 "session-1",
                 now,
-                json!({"version": "1.2.3"})
+                json!({})
             ),
+            published,
         ]);
         let (status, body) = send(
             &app,
@@ -1729,7 +1736,8 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(found["count"], 1);
-        assert_eq!(found["records"][0]["type"], "client_version_published");
+        assert_eq!(found["records"][0]["type"], "app_version_released");
+        assert_eq!(found["records"][0]["account_id"], "account-1");
         // The API audit log is a different file and stays untouched.
         // `tests` is nested in this module, so the sibling module is reached
         // through the crate path rather than `super::api_gov`.
