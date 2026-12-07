@@ -1,6 +1,6 @@
-# 32. Task cancel
+# 33. Task cancel
 
-> *A Chinese version is available in [32-task-cancel.zh.md](32-task-cancel.zh.md).*
+> *A Chinese version is available in [33-task-cancel.zh.md](33-task-cancel.zh.md).*
 
 `POST /api/v1/tasks/{task_id}/cancel` stops one task. `task_id` is the task
 IRI already returned as `id`, `iri`, and `task_iri` (for example

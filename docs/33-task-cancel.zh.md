@@ -1,6 +1,6 @@
-# 32. 任务取消
+# 33. 任务取消
 
-> *英文版见 [32-task-cancel.md](32-task-cancel.md)。*
+> *英文版见 [33-task-cancel.md](33-task-cancel.md)。*
 
 `POST /api/v1/tasks/{task_id}/cancel` 停止一个任务。`task_id` 就是任务列表里的
 `id` / `iri` / `task_iri`（形如 `iri://task_{uuid}`）。路径段的百分号编码方式与
