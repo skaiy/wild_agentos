@@ -138,15 +138,23 @@ HTTP `200` 表示批次已处理，不表示每个元素都落库。请读 `resu
 
 ## 6. 敏感键
 
-落库前，`attrs` 中每一层的键（直到深度上限）先做 Unicode NFKC，再做小写。这一步不先删掉非 ASCII，因此全角或兼容形式不能绕过检查。折叠后的键按“非字母数字”切成段。
+落库前，`attrs` 中每一层的键（直到深度上限）先做 Unicode NFKC。这一步保留大小写，因此全角或兼容形式不能绕过检查，驼峰边界也还在。然后在这些位置切段：非字母数字、小写到大写的边界、缩写边界（`JWTToken` 分成 `jwt` 和 `token`）、字母与数字的边界（`password1`）。切完再把每段小写。
 
-针等于某一段，或等于连续几段拼起来的结果时命中（`api` + `key` 得到 `apikey`，所以 `api_key` 命中）。针不能只是更长一段的前缀：`pinned` 不是 `pin`，`tokens` 不是 `token`。
+长度不少于 5 的词，在去掉分隔符后拼起来的小写串里做子串匹配。驼峰、帕斯卡、蛇形、短横线、全大写和直接拼接都会命中。`credential` 也会命中 `credentials`。`api` + `key` 和 `private` + `key` 会命中，因为拼接时丢掉了分隔符。单独的 `key` 不命中，所以 `keyboard` 和 `user_key` 保留。
 
-针列表：
+短词只在某一整段与它相等时命中。`pin`、`otp`、`pwd`、`jwt` 不会命中更长的一段：`pinned`、`spinner`、`option` 保留。
 
-`apikey`、`token`、`password`、`authorization`、`secret`、`credential`、`privatekey`、`accesskey`、`bearer`、`cookie`、`jwt`、`passwd`、`pwd`、`otp`、`pin`
+`tokenizer_version` 会被拒绝。拼起来是 `tokenizerversion`，其中含有长词 `token`。同一规则也会拒绝 `tokens`。
 
-会命中的例子：`api_key`、`access_token`、`user_pin`、`session-cookie`，以及全角的 `password`。不会命中的例子：`pinned`、`tokens`。值不会写入日志、响应或服务器日志。响应里的 `field` 是去掉控制字符后的键名，最长 64 个字符。
+长词：
+
+`apikey`、`token`、`password`、`authorization`、`secret`、`credential`、`privatekey`、`accesskey`、`bearer`、`cookie`、`passwd`
+
+短词：
+
+`jwt`、`pwd`、`otp`、`pin`
+
+会命中的例子：`accessToken`、`refreshToken`、`authToken`、`bearerToken`、`jwtToken`、`clientSecret`、`userPassword`、`newPassword`、`password1`、`passwords`、`apiKey`、`privateKey`、`secretKey`、`sessionCookie`、`api_key`、`user_pin`，以及全角的 `password`。不会命中的例子：`pinned`、`spinner`、`option`、`keyboard`。值不会写入日志、响应或服务器日志。响应里的 `field` 是去掉控制字符后的键名，最长 64 个字符。
 
 客户端审计是拒绝该条，而不是脱敏后保存。护栏审计用的是更短的子串列表；本接口不跟那份列表逐字相同。
 

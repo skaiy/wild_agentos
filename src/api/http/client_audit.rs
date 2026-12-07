@@ -40,11 +40,12 @@
 //!
 //! # Sensitive keys
 //!
-//! A key is NFKC-folded and lowercased, then split into alphanumeric
-//! segments. A credential needle that equals one segment, or several
-//! adjacent segments joined (`api` + `key`), rejects that item. A longer
-//! segment such as `pinned` does not match `pin`. The value is not stored
-//! and is not copied into the error body.
+//! A key is NFKC-folded, then split on separators, camelCase boundaries,
+//! and letter/digit boundaries. Segments are lowercased after the split.
+//! A long credential word matches as a substring of the joined segments.
+//! A short word (`pin`, `otp`, `pwd`, `jwt`) matches only a whole segment,
+//! so `pinned` is kept. The value is not stored and is not copied into
+//! the error body.
 //!
 //! # Query
 //!
@@ -212,17 +213,24 @@ const ERR_INVALID_QUERY: &str = "invalid_query";
 // server clock at accept time and is not taken from the client.
 //
 // Sensitive-key rule:
-// walk `attrs` iteratively. For each object key, apply Unicode NFKC and
-// then Unicode lowercase. Do not strip non-ASCII before that, or a
-// full-width or compatibility form could skip the needles. Split the
-// folded key into segments on every character that is not alphanumeric.
-// A needle matches when it equals one segment, or the concatenation of
-// consecutive segments (`api` + `key` is `apikey`). It does not match a
-// prefix of a longer segment, so `pinned` is not `pin` and `tokens` is
-// not `token`. Needles: `apikey`, `token`, `password`, `authorization`,
-// `secret`, `credential`, `privatekey`, `accesskey`, `bearer`, `cookie`,
-// `jwt`, `passwd`, `pwd`, `otp`, `pin`.
-// The value is never copied into the response or the tracing fields.
+// walk `attrs` iteratively. For each object key, apply Unicode NFKC
+// before any case fold, so full-width letters become ASCII while
+// camelCase is still visible. Split on non-alphanumeric characters, on
+// a lowercase-to-uppercase boundary, on an acronym run (`JWTToken`
+// becomes `jwt` and `token`), and on a letter/digit boundary. Lowercase
+// each segment after the split. Join the segments with nothing between
+// them. A long needle (5 characters or more) matches when it is a
+// substring of that joined key, so camelCase, snake_case, kebab-case,
+// SCREAMING_SNAKE, and concatenated spellings all hit. Long needles:
+// `apikey`, `token`, `password`, `authorization`, `secret`, `credential`,
+// `privatekey`, `accesskey`, `bearer`, `cookie`, `passwd`. `credential`
+// therefore also matches `credentials`. `api` + `key` and `private` +
+// `key` match because the join removes the separator. A lone `key` does
+// not match. Short needles `jwt`, `pwd`, `otp`, and `pin` match only
+// when a whole segment equals them, so `pinned`, `spinner`, and `option`
+// are kept. `tokenizer_version` is rejected: the joined key contains
+// `token`. The value is never copied into the response or the tracing
+// fields.
 // `field` in the result is the original key with controls removed,
 // truncated to 64 characters. Nested arrays are walked. Depth is the
 // number of container steps from the `attrs` object itself.
@@ -396,9 +404,12 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Credential needles. `apikey`, `privatekey`, and `accesskey` are the
-/// joined form of a two-segment name (`api_key`, `private_key`).
-const SENSITIVE_NEEDLES: &[&str] = &[
+/// Long credential words. Each one is at least five characters.
+///
+/// These match as a substring of the key after separators are removed and
+/// segments are lowercased. `key` is intentionally absent: it matches only
+/// as part of `apikey` or `privatekey`.
+const LONG_SENSITIVE_NEEDLES: &[&str] = &[
     "apikey",
     "token",
     "password",
@@ -409,62 +420,85 @@ const SENSITIVE_NEEDLES: &[&str] = &[
     "accesskey",
     "bearer",
     "cookie",
-    "jwt",
     "passwd",
-    "pwd",
-    "otp",
-    "pin",
 ];
+
+/// Short credential words. Each one matches a whole segment and nothing else.
+///
+/// A substring check would reject `pinned` (`pin`), `spinner` (`pin`), and
+/// `option` (`otp`). Those names stay.
+const SHORT_SENSITIVE_NEEDLES: &[&str] = &["jwt", "pwd", "otp", "pin"];
 
 /// True when `key` names a credential.
 ///
-/// The key is NFKC-folded and lowercased first, so full-width letters and
-/// compatibility forms hit the same needles as ASCII. Segments are maximal
-/// alphanumeric runs. A needle matches a single segment or several
-/// adjacent segments joined together. A longer segment that merely starts
-/// with a needle (`pinned`, `tokens`) does not match.
+/// NFKC runs first and does not lowercase. Full-width letters become ASCII
+/// with their case intact, so a later camelCase split still sees the
+/// boundary. Segments are then lowercased. Long needles search the joined
+/// segments. Short needles compare one segment at a time.
 fn is_sensitive_field(key: &str) -> bool {
-    let folded: String = key.nfkc().collect::<String>().to_lowercase();
-    let mut compact = String::new();
-    // Byte offsets in `compact` where a segment starts, plus the end.
-    let mut bounds = vec![0usize];
-    let mut in_segment = false;
-    for character in folded.chars() {
-        if character.is_alphanumeric() {
-            compact.push(character);
-            in_segment = true;
-        } else if in_segment {
-            bounds.push(compact.len());
-            in_segment = false;
-        }
-    }
-    if in_segment {
-        bounds.push(compact.len());
-    }
-    SENSITIVE_NEEDLES
+    let folded: String = key.nfkc().collect();
+    let segments = credential_segments(&folded);
+    if segments
         .iter()
-        .any(|needle| needle_covers_segments(&compact, &bounds, needle))
+        .any(|segment| SHORT_SENSITIVE_NEEDLES.contains(&segment.as_str()))
+    {
+        return true;
+    }
+    let compact = segments.join("");
+    LONG_SENSITIVE_NEEDLES
+        .iter()
+        .any(|needle| compact.contains(needle))
 }
 
-/// `bounds` are the segment edges inside `compact`, including both ends.
+/// Segments of an NFKC key, already lowercased.
 ///
-/// Offsets are bytes. They stay on char boundaries because each segment
-/// is built by pushing whole chars. Needles are ASCII, so a slice that
-/// contains a non-ASCII character cannot equal one.
-///
-/// Adjacent segments are checked as one slice of `compact`. Separators
-/// were not copied into `compact`, which is why `api` + `key` equals
-/// `apikey` without putting the underscore back.
-///
-/// A needle shorter than a segment fails this check. `pin` does not
-/// cover `pinned`, and `token` does not cover `tokens`.
-fn needle_covers_segments(compact: &str, bounds: &[usize], needle: &str) -> bool {
-    let edges = bounds.len();
-    if edges < 2 {
-        return false;
+/// A new segment starts after a non-alphanumeric character, after a
+/// lowercase letter when the next letter is uppercase (`accessToken`),
+/// before the last capital of an acronym when a lowercase letter follows
+/// (`JWTToken` -> `jwt`, `token`), and between a letter and a digit
+/// (`password1`). Case is read before the segment is lowercased.
+fn credential_segments(folded: &str) -> Vec<String> {
+    let chars: Vec<char> = folded.chars().collect();
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    for index in 0..chars.len() {
+        let character = chars[index];
+        if !character.is_alphanumeric() {
+            push_credential_segment(&mut segments, &mut current);
+            continue;
+        }
+        if !current.is_empty()
+            && segment_boundary(chars[index - 1], character, chars.get(index + 1).copied())
+        {
+            push_credential_segment(&mut segments, &mut current);
+        }
+        current.push(character);
     }
-    (0..edges - 1)
-        .any(|start| ((start + 1)..edges).any(|end| compact[bounds[start]..bounds[end]] == *needle))
+    push_credential_segment(&mut segments, &mut current);
+    segments
+}
+
+/// True when `current` starts a new segment after `previous`.
+///
+/// `previous` is alphanumeric. The caller does not ask this about a
+/// separator. `next` is used only for the acronym rule.
+fn segment_boundary(previous: char, current: char, next: Option<char>) -> bool {
+    let letter_digit = (previous.is_alphabetic() && current.is_numeric())
+        || (previous.is_numeric() && current.is_alphabetic());
+    let camel = previous.is_lowercase() && current.is_uppercase();
+    // `JWTToken`: the second `T` is uppercase and the following `o` is
+    // lowercase, so the break sits before that `T`, leaving `JWT` intact.
+    let acronym =
+        previous.is_uppercase() && current.is_uppercase() && next.is_some_and(char::is_lowercase);
+    letter_digit || camel || acronym
+}
+
+/// Lowercase `current` into `segments` when it holds at least one character.
+fn push_credential_segment(segments: &mut Vec<String>, current: &mut String) {
+    if current.is_empty() {
+        return;
+    }
+    segments.push(std::mem::take(current).to_lowercase());
 }
 
 /// A key name safe to echo. Control characters are dropped and the rest is
@@ -1509,8 +1543,12 @@ mod tests {
     // The same-tenant other-project read is already covered above and
     // stays in its own test so this file does not depend on order.
     // A forged header must not appear in the stored row or the query page.
-    // `sensitive_needles_match_segments_after_nfkc` checks `pinned` and
-    // full-width `pinned` are kept, and full-width `password` is not.
+    // `sensitive_needles_match_segments_after_nfkc` is the table for the
+    // credential-key rule. CamelCase, PascalCase, snake, kebab, screaming,
+    // concatenated, and full-width forms of the long words are rejected.
+    // `pin`, `otp`, `pwd`, and `jwt` reject only as a whole segment.
+    // `pinned`, `spinner`, `option`, and `keyboard` stay. `tokenizer_version`
+    // is rejected because the joined key contains `token`.
     use std::{io::Write, path::Path, sync::MutexGuard};
 
     use axum::{
@@ -1908,12 +1946,20 @@ mod tests {
             now,
             json!({"profile": {"api_key": "rejected-secret-value"}}),
         );
+        let camel = event(
+            "login",
+            "account-1",
+            "device-1",
+            "session-1",
+            now,
+            json!({"accessToken": "camel-secret-value"}),
+        );
         let (status, body) = send(
             &app,
             "POST",
             "/api/v1/audit/client-events",
             Some(&writer),
-            Some(json!([foreign, other_project, sensitive])),
+            Some(json!([foreign, other_project, sensitive, camel])),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
@@ -1921,8 +1967,11 @@ mod tests {
         assert_eq!(body["results"][1]["error"], ERR_CROSS_TENANT);
         assert_eq!(body["results"][2]["error"], ERR_SENSITIVE_ATTR);
         assert_eq!(body["results"][2]["field"], "api_key");
+        assert_eq!(body["results"][3]["error"], ERR_SENSITIVE_ATTR);
+        assert_eq!(body["results"][3]["field"], "accessToken");
         let encoded = body.to_string();
         assert!(!encoded.contains("rejected-secret-value"));
+        assert!(!encoded.contains("camel-secret-value"));
         assert!(!events_path().exists());
 
         let mut huge = Vec::new();
@@ -2150,32 +2199,205 @@ mod tests {
         shutdown.cancel();
     }
 
+    /// `(key, rejected)`. `rejected` is true when the item must not be stored.
+    ///
+    /// Long words are listed in camelCase, PascalCase, snake_case, kebab-case,
+    /// SCREAMING_SNAKE, and concatenated form. Short words are listed as a
+    /// whole segment and, just below, inside a longer word that must be kept.
+    //
+    // Why each group is in the table:
+    // - `accessToken` and `refreshToken` are the camelCase names that the
+    //   previous segment check stored in clear text. Pascal, snake, kebab,
+    //   screaming, and concatenated spellings of the same words sit beside
+    //   them so a later edit cannot special-case one separator.
+    // - `clientSecret`, `userPassword`, `apiKey`, `privateKey`,
+    //   `sessionCookie`, `userPasswd`, `proxyAuthorization`, `userCredential`,
+    //   `authBearer`, and `accessKey` are the same six spellings for every
+    //   other long needle. `password1` and `passwords` prove the letter/digit
+    //   split and the substring rule, not only an exact segment.
+    // - `credentials` is the plural of `credential`. The long needle is a
+    //   substring, so the extra `s` still rejects the key.
+    // - `JWTToken` is the acronym case: the break is before the last capital
+    //   when a lowercase letter follows, and `token` is then a segment.
+    // - `sessionToken` is the `session` + `token` pair from the rule.
+    // - `authToken`, `bearerToken`, `secretKey`, `newPassword`, and
+    //   `jwtToken` are the extra camelCase names. `sessionCookie` is
+    //   already in the six-spelling group. `jwtToken` splits into `jwt`
+    //   and `token`, so both the short segment and the long substring hit.
+    // - `tokens` and `tokenizer_version` are rejected on purpose. `token` is
+    //   five characters, so it matches inside the joined lowercase key.
+    //   That is the documented choice for the ambiguous name.
+    // - `pin`, `otp`, `pwd`, and `jwt` reject as a whole segment (`user_pin`,
+    //   `myPin`, `otpCode`, `userPwd`, `userJwt`) and not as a prefix.
+    // - `pinned`, `spinner`, `option`, and `keyboard` are the false-positive
+    //   names the short-word rule exists to keep. `user_key` and `keys` stay
+    //   because a bare `key` is not a needle.
+    const SENSITIVE_KEY_CASES: &[(&str, bool)] = &[
+        ("accessToken", true),
+        ("AccessToken", true),
+        ("access_token", true),
+        ("access-token", true),
+        ("ACCESS_TOKEN", true),
+        ("accesstoken", true),
+        ("refreshToken", true),
+        ("RefreshToken", true),
+        ("refresh_token", true),
+        ("refresh-token", true),
+        ("REFRESH_TOKEN", true),
+        ("refreshtoken", true),
+        ("JWTToken", true),
+        ("clientSecret", true),
+        ("ClientSecret", true),
+        ("client_secret", true),
+        ("client-secret", true),
+        ("CLIENT_SECRET", true),
+        ("clientsecret", true),
+        ("userPassword", true),
+        ("UserPassword", true),
+        ("user_password", true),
+        ("user-password", true),
+        ("USER_PASSWORD", true),
+        ("userpassword", true),
+        ("password1", true),
+        ("passwords", true),
+        ("apiKey", true),
+        ("ApiKey", true),
+        ("APIKey", true),
+        ("api_key", true),
+        ("api-key", true),
+        ("API_KEY", true),
+        ("apikey", true),
+        ("privateKey", true),
+        ("PrivateKey", true),
+        ("private_key", true),
+        ("private-key", true),
+        ("PRIVATE_KEY", true),
+        ("privatekey", true),
+        ("sessionCookie", true),
+        ("SessionCookie", true),
+        ("session_cookie", true),
+        ("session-cookie", true),
+        ("SESSION_COOKIE", true),
+        ("sessioncookie", true),
+        ("authToken", true),
+        ("bearerToken", true),
+        ("secretKey", true),
+        ("newPassword", true),
+        ("jwtToken", true),
+        ("userPasswd", true),
+        ("UserPasswd", true),
+        ("user_passwd", true),
+        ("user-passwd", true),
+        ("USER_PASSWD", true),
+        ("userpasswd", true),
+        ("proxyAuthorization", true),
+        ("ProxyAuthorization", true),
+        ("proxy_authorization", true),
+        ("proxy-authorization", true),
+        ("PROXY_AUTHORIZATION", true),
+        ("proxyauthorization", true),
+        ("userCredential", true),
+        ("UserCredential", true),
+        ("user_credential", true),
+        ("user-credential", true),
+        ("USER_CREDENTIAL", true),
+        ("usercredential", true),
+        ("credentials", true),
+        ("authBearer", true),
+        ("AuthBearer", true),
+        ("auth_bearer", true),
+        ("auth-bearer", true),
+        ("AUTH_BEARER", true),
+        ("authbearer", true),
+        ("accessKey", true),
+        ("AccessKey", true),
+        ("access_key", true),
+        ("access-key", true),
+        ("ACCESS_KEY", true),
+        ("accesskey", true),
+        ("sessionToken", true),
+        ("session_token", true),
+        // `token` is a long substring, so a word that contains it is rejected.
+        ("tokens", true),
+        ("tokenizer_version", true),
+        ("pin", true),
+        ("user_pin", true),
+        ("user-pin", true),
+        ("USER_PIN", true),
+        ("myPin", true),
+        ("otp", true),
+        ("otp_code", true),
+        ("otpCode", true),
+        ("OTP", true),
+        ("pwd", true),
+        ("user_pwd", true),
+        ("userPwd", true),
+        ("PWD", true),
+        ("jwt", true),
+        ("user_jwt", true),
+        ("userJwt", true),
+        ("JWT", true),
+        ("cookie", true),
+        ("token", true),
+        ("secret", true),
+        ("password", true),
+        ("authorization", true),
+        ("bearer", true),
+        ("passwd", true),
+        // Short needles do not match inside a longer segment.
+        ("pinned", false),
+        ("spinner", false),
+        ("option", false),
+        ("keyboard", false),
+        ("mapping", false),
+        ("user_key", false),
+        ("keys", false),
+    ];
+
     #[test]
     fn sensitive_needles_match_segments_after_nfkc() {
-        // A longer segment that only starts with a needle is kept.
-        assert!(!is_sensitive_field("pinned"));
-        assert!(!is_sensitive_field("tokens"));
-        assert!(!is_sensitive_field("mapping"));
-        // The needle itself, or a joined run of segments, is rejected.
-        assert!(is_sensitive_field("pin"));
-        assert!(is_sensitive_field("user_pin"));
-        assert!(is_sensitive_field("api_key"));
-        assert!(is_sensitive_field("access_token"));
-        assert!(is_sensitive_field("cookie"));
-        assert!(is_sensitive_field("session-cookie"));
-        assert!(is_sensitive_field("jwt"));
-        assert!(is_sensitive_field("passwd"));
-        assert!(is_sensitive_field("pwd"));
-        assert!(is_sensitive_field("otp_code"));
-        // Full-width letters NFKC-fold to ASCII, then match as segments.
-        // `pinned` in full-width stays one segment and is not `pin`.
-        assert!(is_sensitive_field(
-            "\u{ff50}\u{ff41}\u{ff53}\u{ff53}\u{ff57}\u{ff4f}\u{ff52}\u{ff44}"
-        ));
-        assert!(!is_sensitive_field(
-            "\u{ff50}\u{ff49}\u{ff4e}\u{ff4e}\u{ff45}\u{ff44}"
-        ));
-        assert!(is_sensitive_field("\u{ff50}\u{ff57}\u{ff44}"));
+        for (key, rejected) in SENSITIVE_KEY_CASES {
+            assert_eq!(is_sensitive_field(key), *rejected, "{key}");
+        }
+        // Full-width letters NFKC-fold to ASCII, then follow the same rule.
+        // A full-width camelCase boundary is still a boundary after NFKC.
+        for word in [
+            "token",
+            "secret",
+            "password",
+            "passwd",
+            "apikey",
+            "authorization",
+            "credential",
+            "cookie",
+            "privatekey",
+            "bearer",
+            "accesskey",
+            "pin",
+            "otp",
+            "pwd",
+            "jwt",
+        ] {
+            assert!(
+                is_sensitive_field(&fullwidth_ascii(word)),
+                "full-width {word}"
+            );
+        }
+        assert!(is_sensitive_field(&fullwidth_ascii("accessToken")));
+        assert!(!is_sensitive_field(&fullwidth_ascii("pinned")));
+        assert!(!is_sensitive_field(&fullwidth_ascii("spinner")));
+        assert!(!is_sensitive_field(&fullwidth_ascii("option")));
+        assert!(!is_sensitive_field(&fullwidth_ascii("keyboard")));
+    }
+
+    /// Map ASCII letters and digits to their full-width forms.
+    fn fullwidth_ascii(text: &str) -> String {
+        text.chars()
+            .map(|character| match character {
+                '!'..='~' => char::from_u32(u32::from(character) + 0xFEE0).unwrap_or(character),
+                other => other,
+            })
+            .collect()
     }
 
     #[tokio::test]
@@ -2833,5 +3055,157 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{found}");
         assert_eq!(found["count"], MAX_LIMIT);
+    }
+
+    // `camel_access_token_is_rejected_and_not_stored` posts one login whose
+    // attrs are exactly `{"accessToken":"x"}`. The batch response is 200,
+    // the item is `sensitive_attr`, the field name is echoed, the value is
+    // not, and the jsonl file is not created.
+    // `query_limit_zero_is_empty_and_nine_returns_nine` stores twelve rows.
+    // `limit=0` is an empty page (count 0), not the default of 200.
+    // `limit=9` returns nine rows, because nine is below both the default
+    // and the cap of 1000.
+    // `body_of_exactly_one_mib_is_accepted` pads a valid batch with trailing
+    // spaces until the body length is 1048576. The comparison is `>`, so
+    // that length is stored. One byte more is the existing 413 test.
+    // The spaces sit after the JSON array, which `serde_json` accepts.
+    // The stored account is `account-exact`, so the query proves the
+    // handler passed the size check and then wrote the event.
+    // None of these three tests change a status code, an error name, or
+    // a field. They pin the camelCase rejection, the page sizes 0 and 9,
+    // and the inclusive 1 MiB body cap already written in the docs.
+    // `secretKey` matches because `secret` is the long substring, not
+    // because a bare `key` is a needle. `keyboard` stays allowed.
+    // `authToken` and `bearerToken` match on `token` and `bearer`.
+    // `newPassword` matches on `password`. `jwtToken` matches on both.
+    // The value `x` is absent from the response and from the log file.
+    #[tokio::test]
+    async fn camel_access_token_is_rejected_and_not_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let writer = service_token("tenant-a", "project-a");
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([event(
+                "login",
+                "account-1",
+                "device-1",
+                "session-1",
+                unix_now(),
+                json!({"accessToken": "x"})
+            )])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["results"][0]["status"], "rejected");
+        assert_eq!(body["results"][0]["error"], ERR_SENSITIVE_ATTR);
+        assert_eq!(body["results"][0]["field"], "accessToken");
+        assert!(!body.to_string().contains("\"x\""));
+        assert!(!events_path().exists());
+    }
+
+    #[tokio::test]
+    async fn query_limit_zero_is_empty_and_nine_returns_nine() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let now = unix_now();
+        let writer = service_token("tenant-a", "project-a");
+        let reader = reader_token("tenant-a", "project-a");
+        let mut batch = Vec::new();
+        for index in 0..12 {
+            batch.push(event(
+                "logout",
+                &format!("account-{index}"),
+                "device-1",
+                "session-1",
+                now,
+                json!({}),
+            ));
+        }
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(Value::Array(batch)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(accepted_ids(&body).len(), 12);
+
+        // `limit=0` is a page of nothing, not a parse error and not the default.
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?limit=0",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 0);
+        assert_eq!(found["records"].as_array().unwrap().len(), 0);
+
+        // Nine is under the default of 200, so the handler returns nine rows.
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?limit=9",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 9);
+        assert_eq!(found["records"].as_array().unwrap().len(), 9);
+    }
+
+    #[tokio::test]
+    async fn body_of_exactly_one_mib_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let writer = service_token("tenant-a", "project-a");
+        let reader = reader_token("tenant-a", "project-a");
+        let payload = serde_json::to_vec(&json!([event(
+            "login",
+            "account-exact",
+            "device-1",
+            "session-1",
+            unix_now(),
+            json!({})
+        )]))
+        .unwrap();
+        assert!(payload.len() < MAX_BODY_BYTES);
+        // Trailing spaces are valid JSON. They make the body length equal
+        // the cap without changing the event. One more byte is 413.
+        let mut exact = payload;
+        exact.resize(MAX_BODY_BYTES, b' ');
+        assert_eq!(exact.len(), MAX_BODY_BYTES);
+        let (status, body) = send_bytes(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(exact),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["results"][0]["status"], "accepted", "{body}");
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?account_id=account-exact",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 1);
     }
 }

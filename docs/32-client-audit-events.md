@@ -146,15 +146,23 @@ HTTP `200` means the batch was processed. It does not mean every element was sto
 
 ## 6. Sensitive keys
 
-Before an item is stored, every key in `attrs` (any depth, up to the depth limit) is normalized with Unicode NFKC and then lowercased. Non-ASCII characters are kept through that step, so a full-width or compatibility form cannot skip the check. The folded key is split into segments on every character that is not alphanumeric.
+Before an item is stored, every key in `attrs` (any depth, up to the depth limit) is normalized with Unicode NFKC. Case is kept through that step, so a full-width or compatibility form cannot skip the check and a camelCase boundary is still visible. The key is then split into segments on every non-alphanumeric character, on a lowercase-to-uppercase boundary, on an acronym boundary (`JWTToken` becomes `jwt` and `token`), and on a letter/digit boundary (`password1`). Each segment is lowercased after the split.
 
-A needle matches when it equals one segment, or the concatenation of consecutive segments (`api` + `key` is `apikey`, so `api_key` matches). It does not match a prefix of a longer segment: `pinned` is not `pin`, and `tokens` is not `token`.
+A long needle (5 characters or more) matches when it occurs anywhere in the segments joined with the separators removed. CamelCase, PascalCase, snake_case, kebab-case, SCREAMING_SNAKE, and concatenated spellings all match. `credential` also matches `credentials`. `api` + `key` and `private` + `key` match because the join drops the separator. A bare `key` does not match, so `keyboard` and `user_key` are kept.
 
-Needles:
+A short needle matches only when one whole segment is equal to it. `pin`, `otp`, `pwd`, and `jwt` do not match inside a longer segment: `pinned`, `spinner`, and `option` are kept.
 
-`apikey`, `token`, `password`, `authorization`, `secret`, `credential`, `privatekey`, `accesskey`, `bearer`, `cookie`, `jwt`, `passwd`, `pwd`, `otp`, `pin`
+`tokenizer_version` is rejected. The joined key is `tokenizerversion`, which contains the long needle `token`. The same rule rejects `tokens`.
 
-Examples that match: `api_key`, `access_token`, `user_pin`, `session-cookie`, and the full-width spelling of `password`. Examples that do not match: `pinned`, `tokens`. The value is not written to the log, the response, or the server log. The response `field` is the key name with control characters removed, truncated to 64 characters.
+Long needles:
+
+`apikey`, `token`, `password`, `authorization`, `secret`, `credential`, `privatekey`, `accesskey`, `bearer`, `cookie`, `passwd`
+
+Short needles:
+
+`jwt`, `pwd`, `otp`, `pin`
+
+Examples that match: `accessToken`, `refreshToken`, `authToken`, `bearerToken`, `jwtToken`, `clientSecret`, `userPassword`, `newPassword`, `password1`, `passwords`, `apiKey`, `privateKey`, `secretKey`, `sessionCookie`, `api_key`, `user_pin`, and the full-width spelling of `password`. Examples that do not match: `pinned`, `spinner`, `option`, `keyboard`. The value is not written to the log, the response, or the server log. The response `field` is the key name with control characters removed, truncated to 64 characters.
 
 Client audit rejects the item instead of storing a redacted copy. The guard audit redactor uses a shorter substring list; this endpoint does not.
 
