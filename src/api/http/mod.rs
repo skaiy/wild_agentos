@@ -575,7 +575,11 @@ pub fn build_router(
             get(list_tasks_handler).post(create_task_handler),
         )
         .route("/api/v1/tasks/:task_iri", get(get_task_handler))
-        .route("/api/v1/tasks/:task_id/cancel", post(cancel_task_handler))
+        .route(
+            "/api/v1/tasks/:task_id/cancel",
+            post(cancel_task_handler)
+                .layer(DefaultBodyLimit::max(task_cancel::CANCEL_BODY_MAX_BYTES)),
+        )
         .route("/api/v1/tasks/stream", post(stream_task_handler))
         .route("/api/v1/tasks/trends", get(list_task_trends_handler))
         // ── v0.6 online corpus orchestration metadata (no runner or production writes) ──

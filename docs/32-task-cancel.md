@@ -19,14 +19,24 @@ tenant and the project come only from that token's isolation claims.
 A task outside the caller's tenant and project gets the same `404` body as a
 task that does not exist.
 
+Cancel is also limited to the task's stored `user_id` or a control-plane DA.
+Task creation stores `user_id` from the verified JWT subject. The DA check is
+the existing `require_control_plane_da` gate used for task control events: the
+`DA` role plus an explicitly verified tenant and project. A task with no
+`user_id` can be cancelled only by that control-plane DA. Any other caller in
+the same project receives the same `404` body, including when the task is
+already terminal. Those calls do not change the task, do not publish
+`task.cancelled`, and do not append an audit line.
+
 | HTTP | Body | When |
 | --- | --- | --- |
-| 200 | `{"task_id","status"}` | The write was applied, or the task was already terminal |
-| 400 | `{"error":"invalid_json"}` | The body is not a JSON object, is larger than 4096 bytes, or nests an array or object deeper than 8 levels |
-| 400 | `{"error":"invalid_reason"}` | `reason` is present and is not a string |
+| 200 | `{"task_id","status"}` | The caller may cancel, and the write was applied or the task was already terminal |
+| 400 | `{"error":"invalid_json"}` | The body is not one JSON object. This includes a leading BOM, trailing junk, a bad escape, a lone surrogate, and a value nested deeper than 8 arrays or objects |
+| 400 | `{"error":"invalid_reason"}` | `reason` is a complete JSON value other than a string or `null` (boolean, number, array, or object) within the depth cap |
 | 400 | `{"error":"reason_too_long","max_chars":512}` | `reason` is longer than 512 Unicode scalar values after trimming |
 | 401 | `{"error":"verified isolation claims are required"}` | The token is missing or has no verified claims |
-| 404 | `{"error":"task not found"}` | The task is missing or outside the caller's tenant and project |
+| 404 | `{"error":"task not found"}` | The task is missing, outside the caller's tenant and project, or the caller is neither the stored `user_id` nor a control-plane DA |
+| 413 | framework payload-too-large | The body is larger than 4096 bytes. The route rejects it before the handler, so the body is not `{"error":"invalid_json"}` |
 | 500 | `{"error":"failed to cancel task"}` | The store read or the terminal write failed |
 
 ## Request
@@ -40,8 +50,20 @@ Content-Type: application/json
 ```
 
 `reason` is optional. An empty body, `{}`, `null`, `""`, and whitespace are
-all "no reason". Extra JSON keys are ignored. A value nested deeper than 8
-arrays or objects is `invalid_json`.
+all "no reason". Extra JSON keys are ignored. Every ignored value is still
+validated as JSON: strings (escapes and surrogate pairs), numbers,
+`true` / `false` / `null`, and nested arrays or objects. A key is compared
+after its escapes are decoded, so an escaped spelling of `reason` is the
+reason field. A value nested deeper than 8 arrays or objects, a leading BOM,
+or trailing junk after the object is `invalid_json`. Unescaped characters
+U+0000–U+001F inside a string are rejected. U+007F–U+009F are allowed.
+
+A `reason` whose value is valid JSON but not a string or `null` is
+`invalid_reason`. If that value is itself invalid JSON, or it nests past 8
+levels, the response is `invalid_json`.
+
+The length check runs before whitespace is treated as an empty body. A body
+over 4096 bytes is `413` from the route limit.
 
 ## Response
 
@@ -52,8 +74,9 @@ arrays or objects is `invalid_json`.
 `status` is the string stored on the task. A live task becomes `cancelled`
 and read-only. A task that is already terminal (`completed`, `failed`,
 `success`, `succeeded`, `cancelled`, `canceled`, or any read-only archive)
-keeps that stored status and still returns `200`. Calling cancel again does
-not change the status and does not publish another stream event.
+keeps that stored status and still returns `200`, but only when the caller
+may cancel. Calling cancel again does not change the status and does not
+publish another stream event.
 
 The status vocabulary is unchanged. `cancelled` was already a terminal
 status. List and status readers return the stored string, including a status
@@ -75,7 +98,8 @@ The cancel that wins the terminal write does four things:
 4. It publishes one bus event and appends one audit line.
 
 A cancel that finds an already terminal task does not stop a run and does not
-publish the stream event. It still appends an audit line.
+publish the stream event. It still appends an audit line when the caller may
+cancel. A caller who may not cancel receives `404` and no audit line.
 
 ## Stream termination
 
@@ -101,7 +125,7 @@ normal `done` tail.
 
 ## Audit
 
-Each call appends one JSON line to the existing API audit log
+Each allowed call appends one JSON line to the existing API audit log
 (`data/api_audit.jsonl` via `append_audit`). The helper's signature is
 unchanged.
 

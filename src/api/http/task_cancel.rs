@@ -20,15 +20,28 @@
 //! * `200 {"task_id","status"}` when the write is applied or the stored
 //!   status was already terminal. `status` is copied, not rewritten to
 //!   `cancelled`, so a completed task stays `completed`.
-//! * `400 invalid_json` for a non-object body or a body over 4096 bytes.
-//! * `400 invalid_reason` when `reason` is present and is not a string.
+//! * `413` when the route body limit rejects more than 4096 bytes, before
+//!   this handler runs. The bytes are the framework's payload-too-large
+//!   response, not `{"error":"invalid_json"}`.
+//! * `400 invalid_json` when the body is not one JSON object: a leading
+//!   BOM, trailing junk, a bad escape, a lone surrogate, or a value nested
+//!   deeper than 8 arrays or objects. A buffer that still reaches the
+//!   parser above 4096 bytes is the same error, and that check runs before
+//!   whitespace is treated as an empty body.
+//! * `400 invalid_reason` when `reason` is a complete JSON value other than
+//!   a string or `null` (boolean, number, array, or object) inside the
+//!   depth cap. A `reason` value that is not valid JSON, or that is nested
+//!   past 8 levels, is `invalid_json` rather than `invalid_reason`.
 //! * `400 reason_too_long` with `max_chars: 512` when the trimmed reason
 //!   exceeds 512 Unicode scalar values.
 //! * `401` when the caller has no verified isolation claims. This is decided
 //!   before the body is parsed.
-//! * `404 {"error":"task not found"}` for a missing task and for a task
-//!   outside the caller's tenant and project. The bytes are the same, so
-//!   the route is not an existence oracle.
+//! * `404 {"error":"task not found"}` for a missing task, a task outside
+//!   the caller's tenant and project, and a task the caller may not cancel.
+//!   Cancel is limited to the task's stored `user_id` (the JWT subject that
+//!   created it) or a caller who passes the existing control-plane DA check.
+//!   The 404 bytes match, including for an already terminal task, so the
+//!   route is not an existence oracle. Those calls do not write an audit line.
 //! * `500 {"error":"failed to cancel task"}` with no store detail.
 //!
 //! Stream contract: one SSE event named `task.cancelled` whose `data` is
@@ -37,7 +50,8 @@
 //! events cannot use that source (`external:http:…`), so a stream will not
 //! treat a client event as cancellation.
 //!
-//! Audit contract: one JSON line per call, including the idempotent call.
+//! Audit contract: one JSON line per allowed call, including the idempotent
+//! call from a caller who may cancel. A 404 does not append a line.
 //! Fields are `ts`, `action` (`task.cancel`), `sub`, `tenant_id`,
 //! `project_id`, `task_id`, `reason`, and `result` (`cancelled` or
 //! `already_<status>`). Query parameters are not added; a later client-event
@@ -62,15 +76,16 @@ use crate::core::event_bus::{Event as BusEvent, TASK_CANCELLED_EVENT, TASK_CANCE
 /// Longest accepted `reason`, counted in Unicode scalar values.
 pub(crate) const CANCEL_REASON_MAX_CHARS: usize = 512;
 
-/// Bodies larger than this are rejected before JSON parsing.
-const CANCEL_BODY_MAX_BYTES: usize = 4096;
+/// Bodies larger than this are refused by the route's `DefaultBodyLimit`
+/// (`413`) and, if a buffer still reaches the parser, by [`parse_reason`].
+pub(crate) const CANCEL_BODY_MAX_BYTES: usize = 4096;
 
-/// Deepest array or object accepted while skipping an ignored key.
+/// Deepest array or object accepted inside one JSON value.
 ///
-/// The cancel document itself is one flat object. Capping nested values
-/// stops a small body of brackets from driving a recursive parser, which is
-/// the denial-of-service `serde_json::from_slice` would still allow inside
-/// its own recursion limit.
+/// The 4096-byte limit already bounds how much text can arrive. This cap is
+/// defense in depth: a nested value past it is `invalid_json`, so the scan
+/// does not walk an arbitrarily deep tree. It does not claim that a body of
+/// this size would exhaust a general-purpose parser.
 const CANCEL_JSON_MAX_DEPTH: usize = 8;
 
 /// Audit action name stored on each cancel attempt.
@@ -125,13 +140,20 @@ fn reason_too_long() -> Response {
 /// other task routes allow: the response is returned immediately.
 #[allow(clippy::result_large_err)]
 fn parse_reason(body: &[u8]) -> Result<Option<String>, Response> {
-    if body.iter().all(|byte| byte.is_ascii_whitespace()) {
-        return Ok(None);
-    }
+    // Size before the whitespace shortcut, so a large blank body is not
+    // accepted as "no reason".
     if body.len() > CANCEL_BODY_MAX_BYTES {
         return Err(bad_request("invalid_json"));
     }
+    if body.iter().all(|byte| byte.is_ascii_whitespace()) {
+        return Ok(None);
+    }
     let text = std::str::from_utf8(body).map_err(|_| bad_request("invalid_json"))?;
+    // RFC 8259 does not treat a leading BOM as whitespace. Reject it here
+    // so a later skip cannot hide it in front of `{`.
+    if text.starts_with('\u{feff}') {
+        return Err(bad_request("invalid_json"));
+    }
     let mut cursor = JsonCursor::new(text);
     cursor.parse_cancel_object()
 }
@@ -259,10 +281,10 @@ impl<'a> JsonCursor<'a> {
     /// Decode one JSON string.
     ///
     /// The scan is byte-oriented only at the cursor index; characters are
-    /// read as Unicode scalars so a multi-byte reason is not split. A raw
-    /// control character is rejected. Escapes are decoded before the
-    /// 512-scalar limit is applied, so `\u` sequences count as one character
-    /// after decoding, not as six source bytes.
+    /// read as Unicode scalars so a multi-byte reason is not split. An
+    /// unescaped U+0000–U+001F is rejected, matching RFC 8259. U+007F–U+009F
+    /// are allowed. Escapes are decoded before the 512-scalar limit, so
+    /// `\u` sequences count as one character after decoding.
     fn parse_string(&mut self) -> Result<String, ()> {
         if !self.eat('"') {
             return Err(());
@@ -272,8 +294,9 @@ impl<'a> JsonCursor<'a> {
             match self.bump() {
                 Some('"') => return Ok(out),
                 Some('\\') => out.push(self.parse_escape()?),
-                // Raw control characters are illegal inside a JSON string.
-                Some(ch) if ch.is_control() => return Err(()),
+                // RFC 8259 forbids only U+0000–U+001F inside a string when
+                // they are not escaped. U+007F and the C1 controls stay.
+                Some(ch) if ch <= '\u{001F}' => return Err(()),
                 Some(ch) => out.push(ch),
                 None => return Err(()),
             }
@@ -339,8 +362,17 @@ impl<'a> JsonCursor<'a> {
         Ok(())
     }
 
-    /// Skip one JSON value that is not the reason string.
+    /// Skip one JSON value that is not kept as the reason string.
+    ///
+    /// The first array or object in that value is depth 1. Strings, numbers,
+    /// and the three literals are checked with the same rules as `reason`.
     fn skip_value(&mut self) -> Result<(), ()> {
+        self.skip_value_at(1)
+    }
+
+    /// Skip a value whose enclosing container, if this value is itself a
+    /// container, sits at `depth`.
+    fn skip_value_at(&mut self, depth: usize) -> Result<(), ()> {
         self.skip_ws();
         match self.peek() {
             Some('"') => {
@@ -351,7 +383,8 @@ impl<'a> JsonCursor<'a> {
             Some('t') => self.expect_literal("true"),
             Some('f') => self.expect_literal("false"),
             Some('-') | Some('0'..='9') => self.skip_number(),
-            Some('{' | '[') => self.skip_container(),
+            Some('{') => self.skip_object(depth),
+            Some('[') => self.skip_array(depth),
             _ => Err(()),
         }
     }
@@ -401,54 +434,61 @@ impl<'a> JsonCursor<'a> {
         saw
     }
 
-    /// Skip an array or object. The closer must match its opener, and the
-    /// nesting must stay within [`CANCEL_JSON_MAX_DEPTH`].
-    ///
-    /// A string is parsed rather than scanned byte by byte, so a `}` or `]`
-    /// inside an ignored value cannot pop the closer stack. That keeps a
-    /// later `reason` key attached to this object.
-    fn skip_container(&mut self) -> Result<(), ()> {
-        let mut closers = [' '; CANCEL_JSON_MAX_DEPTH];
-        let mut depth = 0usize;
-        self.open_container(&mut closers, &mut depth)?;
-        while depth > 0 {
-            match self.peek() {
-                None => return Err(()),
-                Some('"') => {
-                    self.parse_string()?;
-                }
-                Some('{' | '[') => self.open_container(&mut closers, &mut depth)?,
-                Some('}') | Some(']') => {
-                    let got = self.bump().ok_or(())?;
-                    if closers[depth - 1] != got {
-                        return Err(());
-                    }
-                    depth -= 1;
-                }
-                Some(' ' | '\n' | '\r' | '\t') => {
-                    self.bump();
-                }
-                Some(ch) if ch.is_control() => return Err(()),
-                Some(_) => {
-                    self.bump();
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn open_container(&mut self, closers: &mut [char], depth: &mut usize) -> Result<(), ()> {
-        let close = match self.bump() {
-            Some('{') => '}',
-            Some('[') => ']',
-            _ => return Err(()),
-        };
-        if *depth >= closers.len() {
+    /// Skip one object. Keys are decoded strings, so an escape in a key is
+    /// either a real character or `invalid_json`. Members must be values.
+    fn skip_object(&mut self, depth: usize) -> Result<(), ()> {
+        if depth > CANCEL_JSON_MAX_DEPTH {
             return Err(());
         }
-        closers[*depth] = close;
-        *depth += 1;
-        Ok(())
+        if !self.eat('{') {
+            return Err(());
+        }
+        self.skip_ws();
+        if self.eat('}') {
+            return Ok(());
+        }
+        loop {
+            self.skip_ws();
+            self.parse_string()?;
+            self.skip_ws();
+            if !self.eat(':') {
+                return Err(());
+            }
+            // A member value sits one level under this object.
+            self.skip_value_at(depth + 1)?;
+            self.skip_ws();
+            if self.eat('}') {
+                return Ok(());
+            }
+            if !self.eat(',') {
+                return Err(());
+            }
+        }
+    }
+
+    /// Skip one array. Every element is a value, and a trailing comma is
+    /// not a value, so it is rejected.
+    fn skip_array(&mut self, depth: usize) -> Result<(), ()> {
+        if depth > CANCEL_JSON_MAX_DEPTH {
+            return Err(());
+        }
+        if !self.eat('[') {
+            return Err(());
+        }
+        self.skip_ws();
+        if self.eat(']') {
+            return Ok(());
+        }
+        loop {
+            self.skip_value_at(depth + 1)?;
+            self.skip_ws();
+            if self.eat(']') {
+                return Ok(());
+            }
+            if !self.eat(',') {
+                return Err(());
+            }
+        }
     }
 }
 
@@ -588,6 +628,28 @@ pub(crate) fn chat_watch_for_tenant(
     })
 }
 
+/// Whether this caller may cancel the task document.
+///
+/// The owner is the stored `user_id`, which task creation sets from the
+/// verified subject. A missing or empty `user_id` is not treated as "anyone
+/// in the project". The other allowed caller is the existing control-plane
+/// DA check used for task control events: the `DA` role and an explicitly
+/// verified tenant and project. Everyone else is refused with the same 404
+/// as a missing task, and the caller must not write an audit line.
+fn caller_may_cancel(task_json: &str, identity: &UserIdentity, actor_id: &str) -> bool {
+    let Ok(task) = serde_json::from_str::<Value>(task_json) else {
+        return false;
+    };
+    let owner = task
+        .get("user_id")
+        .and_then(Value::as_str)
+        .is_some_and(|user_id| !user_id.is_empty() && user_id == actor_id);
+    if owner {
+        return true;
+    }
+    identity.require_control_plane_da("task cancel").is_ok()
+}
+
 fn is_task_type(doc: &Value) -> bool {
     match doc.get("@type") {
         Some(Value::String(kind)) => kind == "Task",
@@ -605,11 +667,12 @@ fn is_task_type(doc: &Value) -> bool {
 ///
 /// 1. Claims, or 401. The body is not consulted for identity.
 /// 2. Body parse, or 400. Extra keys, including a posted tenant, are ignored.
-/// 3. Read the task and reject anything outside the claims with 404.
+/// 3. Read the task. Missing, outside the claims, or not owned by this
+///    subject and not a control-plane DA: 404, with no audit line.
 /// 4. Terminal write under the same lock completion uses.
 /// 5. If this call won, stop the run and publish `TASK_CANCELLED`.
-/// 6. Append the audit line either way. An audit I/O error does not change
-///    the HTTP status, because the task transition has already committed.
+/// 6. Append the audit line only after the caller was allowed. An audit
+///    I/O error does not change the HTTP status.
 pub(crate) async fn cancel_task_handler(
     State(state): State<Arc<AppState>>,
     identity: UserIdentity,
@@ -630,7 +693,9 @@ pub(crate) async fn cancel_task_handler(
     // re-reads the document under that lock so a completion that lands in
     // between cannot be overwritten. Body and query never supply the scope.
     match state.core.blackboard.read_node(&task_id) {
-        Ok(Some(node)) if task_is_in_scope(&node.json_ld, claims) => {}
+        Ok(Some(node))
+            if task_is_in_scope(&node.json_ld, claims)
+                && caller_may_cancel(&node.json_ld, &identity, claims.actor_id()) => {}
         Ok(_) => return not_found(),
         Err(error) => {
             tracing::warn!(task_id = %task_id, "failed to read task before cancel: {error}");
@@ -723,6 +788,28 @@ mod tests {
     //   what replaces the serde recursion limit this parser does not use.
     // * These tests call `parse_reason` directly so a future change cannot
     //   put `serde_json::from_slice` back on the request body unnoticed.
+    //
+    // Length and shape cases locked here:
+    //
+    // * 512 Unicode scalars are accepted. 513 are `reason_too_long`.
+    //   A two-byte scalar such as `é` counts as one character.
+    // * Whitespace longer than 4096 bytes is `invalid_json`, not "no reason".
+    //   The size check runs before that shortcut. The HTTP route itself
+    //   answers 413 before this function sees the bytes.
+    // * Eight nested arrays, eight nested objects, and eight mixed
+    //   containers are accepted. Nine of any of those are `invalid_json`.
+    // * `{"x":[@!],"reason":"r"}` is `invalid_json`. Bracket matching is
+    //   not enough; `@` is not a JSON value.
+    // * A key is decoded before it is compared, so `re\u0061son` is `reason`.
+    //   A quote escaped inside another key does not end that key.
+    // * A lone surrogate, an unknown escape, a top-level non-object, trailing
+    //   junk, a leading BOM, and an unescaped U+0001 are `invalid_json`.
+    // * U+007F inside a string is kept. RFC 8259 only forbids U+0000–U+001F.
+    // * `null`, `""`, and a blank string are no reason. `true`, `false`, a
+    //   number, an object, and an array are `invalid_reason` when the value
+    //   itself is valid JSON inside the depth cap.
+    // * A `reason` array nested nine deep is `invalid_json`, not
+    //   `invalid_reason`, because the value never finished parsing.
 
     async fn error_body(response: Response) -> (StatusCode, String) {
         let status = response.status();
@@ -761,5 +848,119 @@ mod tests {
         let (status, body) = error_body(parse_reason(br#"{"reason":7}"#).unwrap_err()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(body.contains("invalid_reason"), "{body}");
+        for raw in [
+            br#"{"reason":true}"#.as_slice(),
+            br#"{"reason":false}"#,
+            br#"{"reason":{}}"#,
+            br#"{"reason":[]}"#,
+            br#"{"reason":{"n":1}}"#,
+        ] {
+            let (status, body) = error_body(parse_reason(raw).unwrap_err()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(body.contains("invalid_reason"), "{body}");
+        }
+        assert!(parse_reason(br#"{"reason":null}"#).unwrap().is_none());
+        assert!(parse_reason(br#"{"reason":""}"#).unwrap().is_none());
+        assert!(parse_reason(br#"{"reason":"  "}"#).unwrap().is_none());
+        assert!(parse_reason(b"").unwrap().is_none());
+        assert!(parse_reason(b" \n\t").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn reason_length_counts_scalars_and_rejects_bad_json() {
+        let ok = "é".repeat(CANCEL_REASON_MAX_CHARS);
+        let parsed = parse_reason(format!(r#"{{"reason":"{ok}"}}"#).as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.chars().count(), CANCEL_REASON_MAX_CHARS);
+        let long = "é".repeat(CANCEL_REASON_MAX_CHARS + 1);
+        let (status, body) =
+            error_body(parse_reason(format!(r#"{{"reason":"{long}"}}"#).as_bytes()).unwrap_err())
+                .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("reason_too_long"), "{body}");
+
+        let spaces = vec![b' '; CANCEL_BODY_MAX_BYTES + 1];
+        let (status, body) = error_body(parse_reason(&spaces).unwrap_err()).await;
+        assert!(body.contains("invalid_json"), "{body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Depth is counted on arrays and objects inside a value. Eight
+        // levels still leave the sibling `reason` readable. Nine do not.
+        let eight = format!("{}0{}", "[".repeat(8), "]".repeat(8));
+        let parsed = parse_reason(format!(r#"{{"x":{eight},"reason":"ok"}}"#).as_bytes()).unwrap();
+        assert_eq!(parsed.as_deref(), Some("ok"));
+        let nine = format!("{}0{}", "[".repeat(9), "]".repeat(9));
+        let (status, body) = error_body(
+            parse_reason(format!(r#"{{"x":{nine},"reason":"ok"}}"#).as_bytes()).unwrap_err(),
+        )
+        .await;
+        assert!(body.contains("invalid_json"), "{body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let mut objects = "0".to_string();
+        for _ in 0..8 {
+            objects = format!(r#"{{"a":{objects}}}"#);
+        }
+        let parsed =
+            parse_reason(format!(r#"{{"x":{objects},"reason":"ok"}}"#).as_bytes()).unwrap();
+        assert_eq!(parsed.as_deref(), Some("ok"));
+        objects = format!(r#"{{"a":{objects}}}"#);
+        let (status, body) = error_body(
+            parse_reason(format!(r#"{{"x":{objects},"reason":"ok"}}"#).as_bytes()).unwrap_err(),
+        )
+        .await;
+        assert!(body.contains("invalid_json"), "{body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let mut mixed = "1".to_string();
+        for level in 0..8 {
+            mixed = if level % 2 == 0 {
+                format!("[{mixed}]")
+            } else {
+                format!(r#"{{"k":{mixed}}}"#)
+            };
+        }
+        let parsed = parse_reason(format!(r#"{{"x":{mixed},"reason":"ok"}}"#).as_bytes()).unwrap();
+        assert_eq!(parsed.as_deref(), Some("ok"));
+        mixed = format!("[{mixed}]");
+        let (status, body) =
+            error_body(parse_reason(format!(r#"{{"x":{mixed}}}"#).as_bytes()).unwrap_err()).await;
+        assert!(body.contains("invalid_json"), "{body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, body) =
+            error_body(parse_reason(br#"{"x":[@!],"reason":"r"}"#).unwrap_err()).await;
+        assert!(body.contains("invalid_json"), "{body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let parsed = parse_reason(br#"{"re\u0061son":"stop"}"#).unwrap();
+        assert_eq!(parsed.as_deref(), Some("stop"));
+        let parsed = parse_reason(br#"{"a\"b":1,"reason":"ok"}"#).unwrap();
+        assert_eq!(parsed.as_deref(), Some("ok"));
+        for raw in [
+            br#"{"reason":"\uD800"}"#.as_slice(),
+            br#"{"\uD800":1}"#,
+            br#"{"reason":"\q"}"#,
+            br#"[]"#,
+            br#"null"#,
+            br#""x""#,
+            br#"{"reason":"x"} true"#,
+            b"\xEF\xBB\xBF{\"reason\":\"x\"}",
+            b"{\"reason\":\"\x01\"}",
+        ] {
+            let (status, body) = error_body(parse_reason(raw).unwrap_err()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(body.contains("invalid_json"), "{raw:?} {body}");
+        }
+        // U+007F is not an RFC 8259 control character.
+        let parsed = parse_reason(b"{\"reason\":\"a\x7fb\"}").unwrap();
+        assert_eq!(parsed.as_deref(), Some("a\u{007f}b"));
+        // A reason container past the depth cap is invalid JSON, not a type error.
+        let deep_reason = format!(r#"{{"reason":{}0{}}}"#, "[".repeat(9), "]".repeat(9));
+        let (status, body) = error_body(parse_reason(deep_reason.as_bytes()).unwrap_err()).await;
+        assert!(body.contains("invalid_json"), "{body}");
+        assert!(!body.contains("invalid_reason"), "{body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }

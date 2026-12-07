@@ -2354,7 +2354,11 @@ mod tests {
         Router::new()
             .route(
                 "/api/v1/tasks/:task_id/cancel",
-                post(crate::api::http::task_cancel::cancel_task_handler),
+                post(crate::api::http::task_cancel::cancel_task_handler).layer(
+                    axum::extract::DefaultBodyLimit::max(
+                        crate::api::http::task_cancel::CANCEL_BODY_MAX_BYTES,
+                    ),
+                ),
             )
             .route("/api/v1/tasks/stream", post(stream_task_handler))
             .route("/api/v1/tasks", get(list_tasks_handler))
@@ -2374,7 +2378,7 @@ mod tests {
         let claims = IsolationClaims::from_verified(tenant, project, "actor").unwrap();
         state
             .core
-            .init_task_with_claims(input, None, None, Some("actor"), None, &claims)
+            .init_task_with_claims(input, None, None, Some("test-user"), None, &claims)
             .await
             .unwrap()
     }
@@ -2704,5 +2708,171 @@ mod tests {
         assert!(
             crate::api::http::task_cancel::sse_if_cancel_for(&external, "iri://task_x").is_none()
         );
+    }
+
+    async fn post_raw(
+        router: &Router,
+        uri: &str,
+        token: &str,
+        body: String,
+    ) -> axum::response::Response {
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn jwt_as(sub: &str, tenant_id: &str, project_id: &str, roles: &[&str]) -> String {
+        encode(
+            &Header::default(),
+            &JwtClaims {
+                sub: sub.into(),
+                tenant_id: tenant_id.into(),
+                project_id: Some(project_id.into()),
+                roles: roles.iter().map(|role| (*role).to_string()).collect(),
+                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            },
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+        )
+        .unwrap()
+    }
+
+    // Access cases for cancel, all compared as response bytes:
+    //
+    // * A different subject in the same tenant and project, with no DA
+    //   role, gets the same 404 as a missing id. The task stays pending,
+    //   the bus stays quiet, and the audit file gains no line.
+    // * The stored `user_id` (the JWT subject `test-user`) may cancel.
+    // * A different subject with the existing `DA` role and an explicit
+    //   project may cancel a task it does not own.
+    // * That non-owner, asked to cancel an already terminal task, gets
+    //   404 again. The stored status stays `completed` and no audit line
+    //   is added for the refusal.
+    // * The same subject in another project of the same tenant is 404,
+    //   matching the missing-id body. Scope is still tenant plus project.
+    #[tokio::test]
+    async fn cancel_rejects_same_project_non_owner_and_allows_da() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let audit = AuditDir::new();
+        let state = test_state();
+        let router = cancel_router(state.clone());
+        let owner = jwt("tenant-a", "project-a");
+        let other = jwt_as("other-user", "tenant-a", "project-a", &[]);
+        let admin = jwt_as("admin-user", "tenant-a", "project-a", &["DA"]);
+        let other_project = jwt("tenant-a", "project-b");
+        let running = owned_task(&state, "tenant-a", "project-a", "still-running").await;
+        let mut rx = state.core.events.subscribe();
+        let missing = post_json(
+            &router,
+            &cancel_uri("iri://task_missing"),
+            Some(&other),
+            json!({}),
+        )
+        .await;
+        let denied = post_json(&router, &cancel_uri(&running), Some(&other), json!({})).await;
+        let missing_body = to_bytes(missing.into_body(), usize::MAX).await.unwrap();
+        let denied_status = denied.status();
+        let denied_body = to_bytes(denied.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(denied_status, StatusCode::NOT_FOUND);
+        assert_eq!(missing_body, denied_body);
+        let cross_project = post_json(
+            &router,
+            &cancel_uri(&running),
+            Some(&other_project),
+            json!({}),
+        )
+        .await;
+        let cross_status = cross_project.status();
+        let cross_body = to_bytes(cross_project.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(cross_status, StatusCode::NOT_FOUND);
+        assert_eq!(missing_body, cross_body);
+        let stored = state.core.read_node(&running).await.unwrap().unwrap();
+        let doc: Value = serde_json::from_str(&stored.json_ld).unwrap();
+        assert_eq!(doc["status"], "pending");
+        assert!(rx.try_recv().is_err(), "a refused cancel must not publish");
+        assert!(audit.lines().is_empty(), "a refused cancel must not audit");
+
+        let (status, body) =
+            response_json(post_json(&router, &cancel_uri(&running), Some(&owner), json!({})).await)
+                .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "cancelled");
+
+        let second = owned_task(&state, "tenant-a", "project-a", "admin-stops").await;
+        let (status, body) =
+            response_json(post_json(&router, &cancel_uri(&second), Some(&admin), json!({})).await)
+                .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "cancelled");
+
+        let finished = owned_task(&state, "tenant-a", "project-a", "already-done").await;
+        state
+            .core
+            .blackboard
+            .archive_completed_task(&finished)
+            .expect("archive");
+        let before = audit.lines().len();
+        let terminal = post_json(&router, &cancel_uri(&finished), Some(&other), json!({})).await;
+        let terminal_status = terminal.status();
+        let terminal_body = to_bytes(terminal.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(terminal_status, StatusCode::NOT_FOUND);
+        assert_eq!(missing_body, terminal_body);
+        let stored = state.core.read_node(&finished).await.unwrap().unwrap();
+        let doc: Value = serde_json::from_str(&stored.json_ld).unwrap();
+        assert_eq!(doc["status"], "completed");
+        assert_eq!(
+            audit.lines().len(),
+            before,
+            "terminal refusal writes no audit"
+        );
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    // The route limit is 4096 bytes. A valid object of that size is 200.
+    // One extra byte is 413 from the framework, before the handler parses.
+    // The pad lives in an ignored string so `reason` stays within 512 scalars.
+    #[tokio::test]
+    async fn cancel_body_limit_accepts_4096_and_rejects_4097() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let _audit = AuditDir::new();
+        let state = test_state();
+        let router = cancel_router(state.clone());
+        let token = jwt("tenant-a", "project-a");
+        let task = owned_task(&state, "tenant-a", "project-a", "sized").await;
+        // The pad string's closing quote is the first byte of `suffix`.
+        let prefix = "{\"pad\":\"";
+        let suffix = "\",\"reason\":\"ok\"}";
+        let pad = 4096 - prefix.len() - suffix.len();
+        let accepted = format!("{prefix}{}{suffix}", "p".repeat(pad));
+        assert_eq!(accepted.len(), 4096);
+        serde_json::from_str::<Value>(&accepted).expect("4096-byte body is JSON");
+        let response = post_raw(&router, &cancel_uri(&task), &token, accepted).await;
+        let (status, body) = response_json(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "cancelled");
+        let rejected = format!("{prefix}{}{suffix}", "p".repeat(pad + 1));
+        assert_eq!(rejected.len(), 4097);
+        let response = post_raw(&router, &cancel_uri(&task), &token, rejected).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
     }
 }
