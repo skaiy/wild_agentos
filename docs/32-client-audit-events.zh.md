@@ -132,19 +132,23 @@ HTTP `200` 表示批次已处理，不表示每个元素都落库。请读 `resu
 | `ts_out_of_window` | `ts` 超出第 4 节的窗口 |
 | `attrs_invalid` | `attrs` 存在但不是对象 |
 | `attrs_too_large` | `attrs` 的紧凑 JSON 大于 8192 字节 |
-| `attrs_too_deep` | `attrs` 嵌套超过 8 层 |
+| `attrs_too_deep` | `attrs` 嵌套超过 8 层。一层指对象或数组。第八层容器里的值仍算 8 层 |
 | `sensitive_attr` | 键名像凭据。见第 6 节 |
 | `cross_tenant` | `tenant_id` 或 `project_id` 与令牌不一致 |
 
 ## 6. 敏感键
 
-落库前，`attrs` 中每一层的键（直到深度上限）都会被收成小写字母和数字。收成的字符串若包含下列任一片段，该条被拒绝：
+落库前，`attrs` 中每一层的键（直到深度上限）先做 Unicode NFKC，再做小写。这一步不先删掉非 ASCII，因此全角或兼容形式不能绕过检查。折叠后的键按“非字母数字”切成段。
 
-`apikey`、`token`、`password`、`authorization`、`secret`、`credential`、`privatekey`、`accesskey`、`bearer`
+针等于某一段，或等于连续几段拼起来的结果时命中（`api` + `key` 得到 `apikey`，所以 `api_key` 命中）。针不能只是更长一段的前缀：`pinned` 不是 `pin`，`tokens` 不是 `token`。
 
-会命中的例子：`api_key`、`access_token`、`password`。值不会写入日志、响应或服务器日志。响应里的 `field` 是去掉控制字符后的键名，最长 64 个字符。
+针列表：
 
-针列表与护栏审计的脱敏列表相同。客户端审计是拒绝该条，而不是脱敏后保存。
+`apikey`、`token`、`password`、`authorization`、`secret`、`credential`、`privatekey`、`accesskey`、`bearer`、`cookie`、`jwt`、`passwd`、`pwd`、`otp`、`pin`
+
+会命中的例子：`api_key`、`access_token`、`user_pin`、`session-cookie`，以及全角的 `password`。不会命中的例子：`pinned`、`tokens`。值不会写入日志、响应或服务器日志。响应里的 `field` 是去掉控制字符后的键名，最长 64 个字符。
+
+客户端审计是拒绝该条，而不是脱敏后保存。护栏审计用的是更短的子串列表；本接口不跟那份列表逐字相同。
 
 ## 7. 查询参数
 
@@ -194,5 +198,7 @@ HTTP `200` 表示批次已处理，不表示每个元素都落库。请读 `resu
 ## 8. 存储与旧行
 
 事件追加到 `AGENTOS_DATA_DIR`（默认 `data`）下的 `data/client_audit_events.jsonl`。在 Unix 上文件以 `0600` 创建。文件不存在时结果为空。不是合法 JSON 的行，或缺少 `id`、`type`、`account_id`、`tenant_id`、`project_id` 的行会被跳过。行上多出来的 JSON 字段会被忽略。因此半行或更早的行不会让查询失败。
+
+追加失败时，文件会截回这次正文写入之前的长度，整批返回 `500 store_failed`（这些 id 不算已接受）。若文件末尾还不是换行，下一次追加会先写一个换行，避免残尾和下一条事件拼成一行。残尾本身仍然被跳过。
 
 API 审计文件和护栏审计日志不会被修改。

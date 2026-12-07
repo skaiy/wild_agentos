@@ -140,19 +140,23 @@ HTTP `200` means the batch was processed. It does not mean every element was sto
 | `ts_out_of_window` | `ts` is outside the window in §4 |
 | `attrs_invalid` | `attrs` is present and is not an object |
 | `attrs_too_large` | Compact JSON of `attrs` is larger than 8192 bytes |
-| `attrs_too_deep` | `attrs` is nested more than 8 levels |
+| `attrs_too_deep` | `attrs` is nested more than 8 levels. A level is an object or an array. A value inside the eighth container is still 8 levels |
 | `sensitive_attr` | A key looks like a credential. See §6 |
 | `cross_tenant` | `tenant_id` or `project_id` does not match the token |
 
 ## 6. Sensitive keys
 
-Before an item is stored, every key in `attrs` (any depth, up to the depth limit) is reduced to lowercase alphanumeric characters. The item is rejected when that form contains any of:
+Before an item is stored, every key in `attrs` (any depth, up to the depth limit) is normalized with Unicode NFKC and then lowercased. Non-ASCII characters are kept through that step, so a full-width or compatibility form cannot skip the check. The folded key is split into segments on every character that is not alphanumeric.
 
-`apikey`, `token`, `password`, `authorization`, `secret`, `credential`, `privatekey`, `accesskey`, `bearer`
+A needle matches when it equals one segment, or the concatenation of consecutive segments (`api` + `key` is `apikey`, so `api_key` matches). It does not match a prefix of a longer segment: `pinned` is not `pin`, and `tokens` is not `token`.
 
-Examples that match: `api_key`, `access_token`, `password`. The value is not written to the log, the response, or the server log. The response `field` is the key name with control characters removed, truncated to 64 characters.
+Needles:
 
-This is the same needle list as the guard audit redactor. Client audit rejects the item instead of storing a redacted copy.
+`apikey`, `token`, `password`, `authorization`, `secret`, `credential`, `privatekey`, `accesskey`, `bearer`, `cookie`, `jwt`, `passwd`, `pwd`, `otp`, `pin`
+
+Examples that match: `api_key`, `access_token`, `user_pin`, `session-cookie`, and the full-width spelling of `password`. Examples that do not match: `pinned`, `tokens`. The value is not written to the log, the response, or the server log. The response `field` is the key name with control characters removed, truncated to 64 characters.
+
+Client audit rejects the item instead of storing a redacted copy. The guard audit redactor uses a shorter substring list; this endpoint does not.
 
 ## 7. Query parameters
 
@@ -202,5 +206,7 @@ Rows are ordered by `ts` descending, then `received_at` descending, then `id` de
 ## 8. Storage and old rows
 
 Events are appended to `data/client_audit_events.jsonl` under `AGENTOS_DATA_DIR` (default `data`). The file is created mode `0600` on Unix. A missing file is an empty result. A line that is not valid JSON, or that does not contain `id`, `type`, `account_id`, `tenant_id`, and `project_id`, is skipped. Extra JSON fields on a line are ignored. That keeps a partial or pre-existing line from failing the query.
+
+A failed append is truncated back to the length from before that payload, and the batch is `500 store_failed` (those ids are not accepted). If the file does not already end in a newline, the next append writes one first, so a torn tail cannot merge with the next event. The torn tail itself stays skipped.
 
 The API audit file and the guard audit log are not modified.

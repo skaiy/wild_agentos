@@ -40,10 +40,11 @@
 //!
 //! # Sensitive keys
 //!
-//! A key whose alphanumeric characters contain a credential needle
-//! (`password`, `token`, `secret`, and the same list the guard audit uses)
-//! rejects that item. The value is not stored and is not copied into the
-//! error body.
+//! A key is NFKC-folded and lowercased, then split into alphanumeric
+//! segments. A credential needle that equals one segment, or several
+//! adjacent segments joined (`api` + `key`), rejects that item. A longer
+//! segment such as `pinned` does not match `pin`. The value is not stored
+//! and is not copied into the error body.
 //!
 //! # Query
 //!
@@ -59,7 +60,7 @@
 
 use std::{
     fs::OpenOptions,
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -73,6 +74,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 use super::{
     iam::{AuthMethod, UserIdentity},
@@ -210,10 +212,16 @@ const ERR_INVALID_QUERY: &str = "invalid_query";
 // server clock at accept time and is not taken from the client.
 //
 // Sensitive-key rule:
-// walk `attrs` iteratively. For each object key, drop every character
-// that is not ASCII alphanumeric and lowercase the rest. If that string
-// contains `apikey`, `token`, `password`, `authorization`, `secret`,
-// `credential`, `privatekey`, `accesskey`, or `bearer`, reject the item.
+// walk `attrs` iteratively. For each object key, apply Unicode NFKC and
+// then Unicode lowercase. Do not strip non-ASCII before that, or a
+// full-width or compatibility form could skip the needles. Split the
+// folded key into segments on every character that is not alphanumeric.
+// A needle matches when it equals one segment, or the concatenation of
+// consecutive segments (`api` + `key` is `apikey`). It does not match a
+// prefix of a longer segment, so `pinned` is not `pin` and `tokens` is
+// not `token`. Needles: `apikey`, `token`, `password`, `authorization`,
+// `secret`, `credential`, `privatekey`, `accesskey`, `bearer`, `cookie`,
+// `jwt`, `passwd`, `pwd`, `otp`, `pin`.
 // The value is never copied into the response or the tracing fields.
 // `field` in the result is the original key with controls removed,
 // truncated to 64 characters. Nested arrays are walked. Depth is the
@@ -388,28 +396,75 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Same needle list as the guard-audit redactor, after stripping
-/// non-alphanumeric characters. Substring match is deliberate: `api_key`
-/// and `access_token` both have to be caught.
+/// Credential needles. `apikey`, `privatekey`, and `accesskey` are the
+/// joined form of a two-segment name (`api_key`, `private_key`).
+const SENSITIVE_NEEDLES: &[&str] = &[
+    "apikey",
+    "token",
+    "password",
+    "authorization",
+    "secret",
+    "credential",
+    "privatekey",
+    "accesskey",
+    "bearer",
+    "cookie",
+    "jwt",
+    "passwd",
+    "pwd",
+    "otp",
+    "pin",
+];
+
+/// True when `key` names a credential.
+///
+/// The key is NFKC-folded and lowercased first, so full-width letters and
+/// compatibility forms hit the same needles as ASCII. Segments are maximal
+/// alphanumeric runs. A needle matches a single segment or several
+/// adjacent segments joined together. A longer segment that merely starts
+/// with a needle (`pinned`, `tokens`) does not match.
 fn is_sensitive_field(key: &str) -> bool {
-    let normalized: String = key
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .map(|character| character.to_ascii_lowercase())
-        .collect();
-    [
-        "apikey",
-        "token",
-        "password",
-        "authorization",
-        "secret",
-        "credential",
-        "privatekey",
-        "accesskey",
-        "bearer",
-    ]
-    .iter()
-    .any(|needle| normalized.contains(needle))
+    let folded: String = key.nfkc().collect::<String>().to_lowercase();
+    let mut compact = String::new();
+    // Byte offsets in `compact` where a segment starts, plus the end.
+    let mut bounds = vec![0usize];
+    let mut in_segment = false;
+    for character in folded.chars() {
+        if character.is_alphanumeric() {
+            compact.push(character);
+            in_segment = true;
+        } else if in_segment {
+            bounds.push(compact.len());
+            in_segment = false;
+        }
+    }
+    if in_segment {
+        bounds.push(compact.len());
+    }
+    SENSITIVE_NEEDLES
+        .iter()
+        .any(|needle| needle_covers_segments(&compact, &bounds, needle))
+}
+
+/// `bounds` are the segment edges inside `compact`, including both ends.
+///
+/// Offsets are bytes. They stay on char boundaries because each segment
+/// is built by pushing whole chars. Needles are ASCII, so a slice that
+/// contains a non-ASCII character cannot equal one.
+///
+/// Adjacent segments are checked as one slice of `compact`. Separators
+/// were not copied into `compact`, which is why `api` + `key` equals
+/// `apikey` without putting the underscore back.
+///
+/// A needle shorter than a segment fails this check. `pin` does not
+/// cover `pinned`, and `token` does not cover `tokens`.
+fn needle_covers_segments(compact: &str, bounds: &[usize], needle: &str) -> bool {
+    let edges = bounds.len();
+    if edges < 2 {
+        return false;
+    }
+    (0..edges - 1)
+        .any(|start| ((start + 1)..edges).any(|end| compact[bounds[start]..bounds[end]] == *needle))
 }
 
 /// A key name safe to echo. Control characters are dropped and the rest is
@@ -808,24 +863,30 @@ fn inspect_attrs(attrs: &Map<String, Value>) -> Result<(), ItemError> {
     }
     let mut stack = vec![(&value, 0u8)];
     while let Some((node, depth)) = stack.pop() {
-        if depth > MAX_ATTR_DEPTH {
-            return Err(ItemError::code(ERR_ATTRS_TOO_DEEP));
-        }
-        match node {
+        // Depth counts containers only. A string or number inside the
+        // eighth object is still inside that object, not a ninth level.
+        let children: Vec<&Value> = match node {
             Value::Object(map) => {
-                for (key, child) in map {
+                if depth > MAX_ATTR_DEPTH {
+                    return Err(ItemError::code(ERR_ATTRS_TOO_DEEP));
+                }
+                for key in map.keys() {
                     if is_sensitive_field(key) {
                         return Err(ItemError::field(ERR_SENSITIVE_ATTR, display_field(key)));
                     }
-                    stack.push((child, depth.saturating_add(1)));
                 }
+                map.values().collect()
             }
             Value::Array(items) => {
-                for child in items {
-                    stack.push((child, depth.saturating_add(1)));
+                if depth > MAX_ATTR_DEPTH {
+                    return Err(ItemError::code(ERR_ATTRS_TOO_DEEP));
                 }
+                items.iter().collect()
             }
-            _ => {}
+            _ => continue,
+        };
+        for child in children {
+            stack.push((child, depth.saturating_add(1)));
         }
     }
     Ok(())
@@ -886,9 +947,11 @@ fn object_attr(attrs: &Map<String, Value>, key: &str) -> Option<String> {
 /// Appends every accepted row or none of the response claims success.
 ///
 /// The handler has already decided which items are valid. This function
-/// does not re-check them. If the write fails, the caller returns 500 and
-/// does not report those ids as accepted, even when a partial write may
-/// have reached the disk. Callers retry the batch; duplicates are possible.
+/// does not re-check them. If the write or the file sync fails, the file
+/// is truncated back to its pre-write length and the caller returns 500.
+/// Those ids are not reported as accepted. A later batch can append
+/// without gluing onto a torn line. Retries of a failed batch can still
+/// duplicate a batch that actually reached disk and then lost the sync.
 ///
 /// The lock is taken here, not in the handler, so a rejected-only batch
 /// does not wait on the file. A query takes the same lock and therefore
@@ -897,6 +960,30 @@ fn store_accepted(records: &[ClientAuditRecord]) -> std::io::Result<()> {
     with_client_audit_lock(|| append_records(records))
 }
 
+/// One-shot cap for the next payload write. `usize::MAX` disables it.
+///
+/// The cap is swapped out when the write runs, so a test cannot leave it
+/// armed for a later batch. Production builds do not read it.
+#[cfg(test)]
+static APPEND_FAIL_AFTER: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+// Append protocol, in order:
+// 1. Encode every accepted row, each already ending in `\n`.
+// 2. Open the log read/write so the last byte can be inspected.
+// 3. If that byte is not `\n`, write one and sync it. This closes a torn
+//    tail left by a crash. The tail becomes its own line and is skipped
+//    on read. It is not glued to the payload.
+// 4. Remember that length. It is the checkpoint.
+// 5. Write the payload and sync it.
+// 6. On any error in step 5, `set_len` back to the checkpoint and sync
+//    that length. The caller then returns 500 and does not report the
+//    payload ids as accepted.
+// 7. On any error in step 3, restore the length from before step 3.
+// A directory sync after a successful payload sync is best-effort. It
+// must not discard a payload that is already durable in the file.
+// The test build can stop step 5 after a few bytes. That path exists
+// so the rollback is exercised. Production writes the whole buffer.
 fn append_records(records: &[ClientAuditRecord]) -> std::io::Result<()> {
     if records.is_empty() {
         return Ok(());
@@ -914,17 +1001,24 @@ fn append_records(records: &[ClientAuditRecord]) -> std::io::Result<()> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    // Owner-read only. The file holds account identifiers.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    let mut file = open_events_file(&path)?;
+    let original_len = file.metadata()?.len();
+    // A torn tail (no trailing newline) is closed before the checkpoint.
+    // Keeping that newline on a later failure stops the next batch from
+    // concatenating onto the torn bytes.
+    let checkpoint = match close_torn_tail(&mut file, original_len) {
+        Ok(len) => len,
+        Err(error) => {
+            restore_len(&mut file, original_len)?;
+            return Err(error);
+        }
+    };
+    if let Err(error) = write_payload(&mut file, &buffer) {
+        restore_len(&mut file, checkpoint)?;
+        return Err(error);
     }
-    let mut file = options.open(&path)?;
-    file.write_all(&buffer)?;
-    file.sync_all()?;
+    // The directory entry is durability for the name, not for the line.
+    // A failure here must not roll back a payload that already synced.
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
         if let Ok(dir) = std::fs::File::open(parent) {
@@ -932,6 +1026,69 @@ fn append_records(records: &[ClientAuditRecord]) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn open_events_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = OpenOptions::new();
+    // Read is required to inspect the last byte. Write without append so
+    // a rollback `set_len` cannot race an `O_APPEND` write.
+    options.read(true).write(true).create(true);
+    // Owner-read only. The file holds account identifiers.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// If the file is non-empty and does not end in `\n`, append one.
+///
+/// Returns the length that a failed payload write must restore. That
+/// length includes the repair newline, so the torn tail stays a line of
+/// its own and is skipped on read instead of merging with the next event.
+fn close_torn_tail(file: &mut std::fs::File, original_len: u64) -> std::io::Result<u64> {
+    if original_len == 0 {
+        return Ok(0);
+    }
+    file.seek(SeekFrom::Start(original_len - 1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    file.seek(SeekFrom::Start(original_len))?;
+    if last[0] == b'\n' {
+        return Ok(original_len);
+    }
+    file.write_all(b"\n")?;
+    file.sync_all()?;
+    Ok(original_len + 1)
+}
+
+fn write_payload(file: &mut std::fs::File, buffer: &[u8]) -> std::io::Result<()> {
+    #[cfg(test)]
+    {
+        let limit = APPEND_FAIL_AFTER.swap(usize::MAX, std::sync::atomic::Ordering::SeqCst);
+        if limit < buffer.len() {
+            // Land a partial line, then fail, so the caller must truncate.
+            if limit > 0 {
+                file.write_all(&buffer[..limit])?;
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "client audit append stopped early",
+            ));
+        }
+    }
+    file.write_all(buffer)?;
+    file.sync_all()
+}
+
+/// Puts the file back to `len` and syncs that length.
+///
+/// The sync is part of the rollback. A crash after `set_len` but before
+/// this sync could otherwise resurrect the partial line.
+fn restore_len(file: &mut std::fs::File, len: u64) -> std::io::Result<()> {
+    file.set_len(len)?;
+    file.sync_all()
 }
 
 /// Reads the log. A missing file is an empty audit. Invalid JSON and rows
@@ -1247,6 +1404,113 @@ mod tests {
     // writer. That keeps the write scope from becoming a read scope.
     // The real-router test cancels the shutdown token so the watcher
     // spawned by `build_router` does not outlive the assertion.
+    //
+    // Durability tests:
+    // `failed_partial_write_then_success_keeps_every_valid_line` arms a
+    // one-shot short write. The file bytes after the 500 must equal the
+    // bytes after the first accept. A torn suffix with no newline is then
+    // planted by hand. The next accept must keep both accepted ids, and
+    // every readable line in the file must be one of those ids.
+    // `same_tenant_other_project_reads_nothing` writes in project-a and
+    // reads as project-b of the same tenant. The page is empty.
+    // `empty_device_and_session_are_rejected` sends `""` for those fields.
+    // `deep_attrs_and_oversized_body_are_rejected` nests nine objects and
+    // then sends a body one byte over the 1 MiB cap. The 413 is the
+    // handler's `payload_too_large`, after the bearer has been accepted.
+    // `batch_and_attr_boundaries_are_exact` accepts 100 events and 8192
+    // attr bytes, and rejects 101 events and 8193 attr bytes.
+    // `depth_eight_is_stored_and_nine_is_rejected` counts container steps
+    // from the attrs object. A leaf inside the eighth container is stored.
+    // `identity_header_does_not_choose_the_tenant` sends `X-Identity`.
+    // Alone it is 401. Next to a bearer it is ignored, and the stored
+    // tenant is the token tenant.
+    // `query_bounds_aliases_and_page_size` rejects `from` > `to`, honors
+    // `start`/`end`, and pages at 200 by default and 1000 at most.
+    //
+    // Boundary notes, so a later change cannot quietly move a limit:
+    // - A batch of exactly 100 is stored. A batch of 101 is a request
+    //   error and does not append. The earlier 100 rows stay readable.
+    // - Attrs size is the compact JSON length of the attrs object alone.
+    //   8192 bytes is stored. 8193 is `attrs_too_large` and is not stored.
+    // - Depth counts objects and arrays. The attrs object is depth 0.
+    //   A string inside the object at depth 8 is still depth 8. The
+    //   object at depth 9 is `attrs_too_deep`.
+    // - One byte over 1 MiB is 413 `payload_too_large` with `limit_bytes`.
+    //   Auth already succeeded, so the status comes from this handler.
+    // - A missing `device_id` or `session_id` is the same per-item
+    //   `field_required` as an empty string. Nothing is written.
+    // - `X-Identity` without a bearer is 401. The same header beside a
+    //   bearer is ignored: `tenant_id` and `project_id` stay the token's.
+    // - `from` greater than `to` is 400 `invalid_query` before a read.
+    //   `start` and `end` select the same window as `from` and `to`.
+    // - No `limit` returns 200. `limit=1000` and `limit=1001` both
+    //   return 1000 when more than 1000 rows exist.
+    // - A reader in another project of the same tenant sees no rows.
+    //   That case lives in `same_tenant_other_project_reads_nothing`.
+    //
+    // How the page-size fixture is built:
+    // Two timed rows are written first, so the alias assertion has a
+    // known `account-new` hit. The loop then fills until the file holds
+    // `MAX_LIMIT + 1` readable rows (1001). Each POST stays inside the
+    // batch cap of 100. The extra row is what makes a clamped page
+    // distinguishable from "return everything".
+    //
+    // What each query in that test is allowed to prove:
+    // - `from` after `to` never reaches the store. The status is 400 and
+    //   the code is `invalid_query`, matching the bilingual docs.
+    // - `start`/`end` are aliases, not a second clock. The inclusive
+    //   window that keeps `account-new` and drops `account-old` is the
+    //   same window `from`/`to` would use.
+    // - Omitting `limit` is the default of 200, not "no limit".
+    // - `limit=1000` is the largest page. `limit=1001` is clamped to
+    //   that same page, so both responses have count 1000.
+    //
+    // How the attr-size fixture is built:
+    // `{"blob":""}` is measured, then the string is filled so the compact
+    // encoding lands on the requested length. `x` does not escape, so
+    // one added character is one added byte. The assertion re-encodes
+    // and compares with 8192 or 8193 before the request is sent.
+    //
+    // How depth is counted in the fixture:
+    // `nested_containers(8)` wraps `{"leaf":"x"}` eight times. The leaf
+    // object is the eighth container under the attrs object. Its string
+    // is not a further container, so the item is accepted and queryable.
+    // `nested_containers(9)` puts that object one step past the budget.
+    // The sibling is rejected with `attrs_too_deep` and is absent from
+    // the query page. The accepted sibling is still stored.
+    //
+    // How the identity header is built:
+    // The value is standard base64 of a JSON object whose `tenant_id` is
+    // `tenant-evil`. Non-strict mode would accept that header as a
+    // caller when no bearer is present. This handler still returns 401
+    // because the caller is not a verified JWT, and it writes no file.
+    // When the bearer is present, the extractor keeps the JWT and never
+    // reads the header. The stored `tenant_id` is `tenant-a`, the stored
+    // `project_id` is `project-a`, and `service_id` is the token subject.
+    //
+    // Device and session checks share one request of four items:
+    // empty device, empty session, omitted device, omitted session.
+    // Each result is `field_required` and names that field. A batch that
+    // is entirely rejected does not create the jsonl file.
+    //
+    // The batch of 100 uses a distinct account per row so a later query
+    // can count stored lines. The rejected batch of 101 uses the
+    // `extra-` account prefix. A query for the page must not contain
+    // that prefix, which shows the 400 wrote nothing.
+    //
+    // The oversized body is `MAX_BODY_BYTES + 1` raw bytes, not a parsed
+    // JSON value. The handler compares that length before `serde_json`
+    // runs, and the JSON body carries `limit_bytes` 1048576. A framework
+    // limit would not use that error name.
+    //
+    // None of these tests change a status code, an error name, a scope,
+    // or a field. They pin the numbers already published in the docs:
+    // batch 100, attrs 8192, depth 8, body 1 MiB, page 200, page max 1000.
+    // The same-tenant other-project read is already covered above and
+    // stays in its own test so this file does not depend on order.
+    // A forged header must not appear in the stored row or the query page.
+    // `sensitive_needles_match_segments_after_nfkc` checks `pinned` and
+    // full-width `pinned` are kept, and full-width `password` is not.
     use std::{io::Write, path::Path, sync::MutexGuard};
 
     use axum::{
@@ -1255,6 +1519,7 @@ mod tests {
         routing::get,
         Router,
     };
+    use base64::Engine;
     use jsonwebtoken::{encode, EncodingKey, Header};
     use serde::Serialize;
     use serde_json::{json, Value};
@@ -1381,12 +1646,23 @@ mod tests {
         bearer: Option<&str>,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        let bytes = body.map(|value| serde_json::to_vec(&value).unwrap());
+        send_bytes(router, method, uri, bearer, bytes).await
+    }
+
+    async fn send_bytes(
+        router: &Router,
+        method: &str,
+        uri: &str,
+        bearer: Option<&str>,
+        body: Option<Vec<u8>>,
+    ) -> (StatusCode, Value) {
         let mut builder = Request::builder().method(method).uri(uri);
         if let Some(bearer) = bearer {
             builder = builder.header("authorization", format!("Bearer {bearer}"));
         }
         let request_body = match body {
-            Some(value) => Body::from(serde_json::to_vec(&value).unwrap()),
+            Some(bytes) => Body::from(bytes),
             None => Body::empty(),
         };
         let response = router
@@ -1872,5 +2148,690 @@ mod tests {
         assert_eq!(found["records"][0]["project_id"], "project-a");
         assert_eq!(found["records"][0]["service_id"], "gateway");
         shutdown.cancel();
+    }
+
+    #[test]
+    fn sensitive_needles_match_segments_after_nfkc() {
+        // A longer segment that only starts with a needle is kept.
+        assert!(!is_sensitive_field("pinned"));
+        assert!(!is_sensitive_field("tokens"));
+        assert!(!is_sensitive_field("mapping"));
+        // The needle itself, or a joined run of segments, is rejected.
+        assert!(is_sensitive_field("pin"));
+        assert!(is_sensitive_field("user_pin"));
+        assert!(is_sensitive_field("api_key"));
+        assert!(is_sensitive_field("access_token"));
+        assert!(is_sensitive_field("cookie"));
+        assert!(is_sensitive_field("session-cookie"));
+        assert!(is_sensitive_field("jwt"));
+        assert!(is_sensitive_field("passwd"));
+        assert!(is_sensitive_field("pwd"));
+        assert!(is_sensitive_field("otp_code"));
+        // Full-width letters NFKC-fold to ASCII, then match as segments.
+        // `pinned` in full-width stays one segment and is not `pin`.
+        assert!(is_sensitive_field(
+            "\u{ff50}\u{ff41}\u{ff53}\u{ff53}\u{ff57}\u{ff4f}\u{ff52}\u{ff44}"
+        ));
+        assert!(!is_sensitive_field(
+            "\u{ff50}\u{ff49}\u{ff4e}\u{ff4e}\u{ff45}\u{ff44}"
+        ));
+        assert!(is_sensitive_field("\u{ff50}\u{ff57}\u{ff44}"));
+    }
+
+    #[tokio::test]
+    async fn failed_partial_write_then_success_keeps_every_valid_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let writer = service_token("tenant-a", "project-a");
+        let reader = reader_token("tenant-a", "project-a");
+        let now = unix_now();
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([event(
+                "login",
+                "account-kept",
+                "device-1",
+                "session-1",
+                now,
+                json!({})
+            )])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let kept = accepted_ids(&body);
+        assert_eq!(kept.len(), 1);
+        let before = std::fs::read(events_path()).unwrap();
+        assert!(before.ends_with(b"\n"));
+
+        // A short write must not leave a tail that the next append can join.
+        // The guard clears the cap if this assertion panics before the write.
+        struct ClearFail;
+        impl Drop for ClearFail {
+            fn drop(&mut self) {
+                APPEND_FAIL_AFTER.store(usize::MAX, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _clear = ClearFail;
+        APPEND_FAIL_AFTER.store(8, std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([event(
+                "logout",
+                "account-rolled-back",
+                "device-1",
+                "session-1",
+                now,
+                json!({})
+            )])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["error"], ERR_STORE_FAILED);
+        assert!(!body.to_string().contains("account-rolled-back"));
+        assert_eq!(std::fs::read(events_path()).unwrap(), before);
+
+        // A crash remnant with no trailing newline is closed, not concatenated.
+        {
+            let mut torn = std::fs::OpenOptions::new()
+                .append(true)
+                .open(events_path())
+                .unwrap();
+            torn.write_all(br#"{"torn":true"#).unwrap();
+        }
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([event(
+                "upload",
+                "account-next",
+                "device-2",
+                "session-2",
+                now,
+                json!({})
+            )])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let next = accepted_ids(&body);
+        assert_eq!(next.len(), 1);
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 2, "{found}");
+        let mut ids: Vec<&str> = found["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| record["id"].as_str().unwrap())
+            .collect();
+        ids.sort_unstable();
+        let mut expected = vec![kept[0].as_str(), next[0].as_str()];
+        expected.sort_unstable();
+        assert_eq!(ids, expected);
+        assert!(!found.to_string().contains("account-rolled-back"));
+
+        // Every valid line is one of the accepted rows. The torn tail is not.
+        let raw = std::fs::read(events_path()).unwrap();
+        assert!(raw.ends_with(b"\n"));
+        let text = String::from_utf8_lossy(&raw);
+        let mut readable = Vec::new();
+        for line in text.lines() {
+            let Ok(record) = serde_json::from_str::<ClientAuditRecord>(line) else {
+                continue;
+            };
+            if record_is_readable(&record) {
+                readable.push(record.id);
+            }
+        }
+        readable.sort();
+        let mut expected_owned = vec![kept[0].clone(), next[0].clone()];
+        expected_owned.sort();
+        assert_eq!(readable, expected_owned);
+    }
+
+    #[tokio::test]
+    async fn same_tenant_other_project_reads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let now = unix_now();
+        let writer = service_token("tenant-a", "project-a");
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([event(
+                "login",
+                "account-project",
+                "device-1",
+                "session-1",
+                now,
+                json!({})
+            )])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(accepted_ids(&body).len(), 1);
+
+        let other = reader_token("tenant-a", "project-b");
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events",
+            Some(&other),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 0);
+        assert!(!found.to_string().contains("account-project"));
+
+        let same = reader_token("tenant-a", "project-a");
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events",
+            Some(&same),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["records"][0]["project_id"], "project-a");
+    }
+
+    #[tokio::test]
+    async fn empty_device_and_session_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let now = unix_now();
+        let writer = service_token("tenant-a", "project-a");
+        let mut empty_device = event(
+            "login",
+            "account-1",
+            "device-1",
+            "session-1",
+            now,
+            json!({}),
+        );
+        empty_device["device_id"] = json!("");
+        let mut empty_session = event(
+            "logout",
+            "account-1",
+            "device-1",
+            "session-1",
+            now,
+            json!({}),
+        );
+        empty_session["session_id"] = json!("");
+        let mut missing_device = event(
+            "login",
+            "account-1",
+            "device-1",
+            "session-1",
+            now,
+            json!({}),
+        );
+        missing_device.as_object_mut().unwrap().remove("device_id");
+        let mut missing_session = event(
+            "logout",
+            "account-1",
+            "device-1",
+            "session-1",
+            now,
+            json!({}),
+        );
+        missing_session
+            .as_object_mut()
+            .unwrap()
+            .remove("session_id");
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([
+                empty_device,
+                empty_session,
+                missing_device,
+                missing_session
+            ])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["results"][0]["error"], ERR_FIELD_REQUIRED);
+        assert_eq!(body["results"][0]["field"], FIELD_DEVICE);
+        assert_eq!(body["results"][1]["error"], ERR_FIELD_REQUIRED);
+        assert_eq!(body["results"][1]["field"], FIELD_SESSION);
+        assert_eq!(body["results"][2]["error"], ERR_FIELD_REQUIRED);
+        assert_eq!(body["results"][2]["field"], FIELD_DEVICE);
+        assert_eq!(body["results"][3]["error"], ERR_FIELD_REQUIRED);
+        assert_eq!(body["results"][3]["field"], FIELD_SESSION);
+        assert!(!events_path().exists());
+    }
+
+    #[tokio::test]
+    async fn deep_attrs_and_oversized_body_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let now = unix_now();
+        let writer = service_token("tenant-a", "project-a");
+        // Nine containers under the attrs object is past the depth budget.
+        let mut nested = json!({"leaf": "x"});
+        for _ in 0..9 {
+            nested = json!({"down": nested});
+        }
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([event(
+                "upload",
+                "account-1",
+                "device-1",
+                "session-1",
+                now,
+                nested
+            )])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["results"][0]["error"], ERR_ATTRS_TOO_DEEP);
+        assert!(!events_path().exists());
+
+        let (status, body) = send_bytes(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(vec![b'x'; MAX_BODY_BYTES + 1]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+        assert_eq!(body["error"], ERR_PAYLOAD_TOO_LARGE);
+        assert_eq!(body["limit_bytes"], MAX_BODY_BYTES);
+        assert!(!events_path().exists());
+    }
+
+    #[tokio::test]
+    async fn batch_and_attr_boundaries_are_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let now = unix_now();
+        let writer = service_token("tenant-a", "project-a");
+        let reader = reader_token("tenant-a", "project-a");
+        let mut batch = Vec::new();
+        for index in 0..MAX_BATCH {
+            batch.push(event(
+                "login",
+                &format!("account-{index}"),
+                "device-1",
+                "session-1",
+                now,
+                json!({}),
+            ));
+        }
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(Value::Array(batch)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(accepted_ids(&body).len(), MAX_BATCH);
+
+        let mut over = Vec::new();
+        for index in 0..=MAX_BATCH {
+            over.push(event(
+                "logout",
+                &format!("extra-{index}"),
+                "device-1",
+                "session-1",
+                now,
+                json!({}),
+            ));
+        }
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(Value::Array(over)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], ERR_BATCH_TOO_LARGE);
+        assert_eq!(body["limit"], MAX_BATCH);
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?limit=1000",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], MAX_BATCH);
+        assert!(!found.to_string().contains("extra-0"));
+
+        // One extra `x` grows the compact attrs object by one byte.
+        let fit = attrs_with_blob(MAX_ATTRS_BYTES);
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([event(
+                "upload",
+                "account-fit",
+                "device-1",
+                "session-1",
+                now,
+                fit
+            )])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["results"][0]["status"], "accepted", "{body}");
+        let oversize = attrs_with_blob(MAX_ATTRS_BYTES + 1);
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([event(
+                "upload",
+                "account-over",
+                "device-1",
+                "session-1",
+                now,
+                oversize
+            )])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["results"][0]["error"], ERR_ATTRS_TOO_LARGE);
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?account_id=account-over",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(found["count"], 0, "{found}");
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// Compact JSON of `{"blob":"x..."}` with length `target`.
+    fn attrs_with_blob(target: usize) -> Value {
+        let wrapper = serde_json::to_vec(&json!({"blob": ""})).unwrap().len();
+        assert!(target > wrapper, "attrs target is smaller than the wrapper");
+        let value = json!({"blob": "x".repeat(target - wrapper)});
+        assert_eq!(serde_json::to_vec(&value).unwrap().len(), target);
+        value
+    }
+
+    /// `levels` is the container depth of the innermost object.
+    /// The attrs object itself is depth 0.
+    fn nested_containers(levels: usize) -> Value {
+        let mut value = json!({"leaf": "x"});
+        for _ in 0..levels {
+            value = json!({"down": value});
+        }
+        value
+    }
+
+    #[tokio::test]
+    async fn depth_eight_is_stored_and_nine_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let now = unix_now();
+        let writer = service_token("tenant-a", "project-a");
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([
+                event(
+                    "upload",
+                    "account-d8",
+                    "device-1",
+                    "session-1",
+                    now,
+                    nested_containers(8)
+                ),
+                event(
+                    "upload",
+                    "account-d9",
+                    "device-1",
+                    "session-1",
+                    now,
+                    nested_containers(9)
+                ),
+            ])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["results"][0]["status"], "accepted", "{body}");
+        assert_eq!(body["results"][1]["error"], ERR_ATTRS_TOO_DEEP);
+        let reader = reader_token("tenant-a", "project-a");
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["records"][0]["account_id"], "account-d8");
+    }
+
+    #[tokio::test]
+    async fn identity_header_does_not_choose_the_tenant() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let now = unix_now();
+        let forged = base64::engine::general_purpose::STANDARD
+            .encode(r#"{"user_id":"forged-user","tenant_id":"tenant-evil","roles":["DA"]}"#);
+        let item = event(
+            "login",
+            "account-token",
+            "device-1",
+            "session-1",
+            now,
+            json!({}),
+        );
+        let alone = Request::builder()
+            .method("POST")
+            .uri("/api/v1/audit/client-events")
+            .header("x-identity", &forged)
+            .body(Body::from(
+                serde_json::to_vec(&json!([item.clone()])).unwrap(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(alone).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(!events_path().exists());
+
+        let writer = service_token("tenant-a", "project-a");
+        let with_token = Request::builder()
+            .method("POST")
+            .uri("/api/v1/audit/client-events")
+            .header("authorization", format!("Bearer {writer}"))
+            .header("x-identity", &forged)
+            .body(Body::from(serde_json::to_vec(&json!([item])).unwrap()))
+            .unwrap();
+        let response = app.clone().oneshot(with_token).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let reader = reader_token("tenant-a", "project-a");
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["records"][0]["tenant_id"], "tenant-a");
+        assert_eq!(found["records"][0]["project_id"], "project-a");
+        assert_eq!(found["records"][0]["service_id"], "gateway");
+        assert!(!found.to_string().contains("tenant-evil"));
+        assert!(!found.to_string().contains("forged-user"));
+    }
+
+    #[tokio::test]
+    async fn query_bounds_aliases_and_page_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let app = router();
+        let now = unix_now();
+        let writer = service_token("tenant-a", "project-a");
+        let reader = reader_token("tenant-a", "project-a");
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(json!([
+                event(
+                    "login",
+                    "account-old",
+                    "device-1",
+                    "session-1",
+                    now - 120,
+                    json!({})
+                ),
+                event(
+                    "login",
+                    "account-new",
+                    "device-2",
+                    "session-2",
+                    now - 40,
+                    json!({})
+                ),
+            ])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = send(
+            &app,
+            "GET",
+            &format!(
+                "/api/v1/audit/client-events?from={}&to={}",
+                now - 10,
+                now - 80
+            ),
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], ERR_INVALID_QUERY);
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            &format!("/api/v1/audit/client-events?start={}&end={}", now - 80, now),
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["records"][0]["account_id"], "account-new");
+
+        // Fill past the default page and past the max page.
+        let mut stored = 2usize;
+        while stored <= MAX_LIMIT {
+            let mut batch = Vec::new();
+            let room = (MAX_LIMIT + 1 - stored).min(MAX_BATCH);
+            for _ in 0..room {
+                batch.push(event(
+                    "logout",
+                    "account-page",
+                    "device-1",
+                    "session-1",
+                    now,
+                    json!({}),
+                ));
+            }
+            let (status, body) = send(
+                &app,
+                "POST",
+                "/api/v1/audit/client-events",
+                Some(&writer),
+                Some(Value::Array(batch)),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(accepted_ids(&body).len(), room);
+            stored += room;
+        }
+        assert_eq!(stored, MAX_LIMIT + 1);
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], DEFAULT_LIMIT);
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?limit=1000",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], MAX_LIMIT);
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?limit=1001",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], MAX_LIMIT);
     }
 }
