@@ -32,6 +32,7 @@ pub mod agents;
 pub mod api_clients;
 pub mod artifacts;
 pub mod chat;
+pub mod client_audit;
 pub mod config;
 pub mod core_ops;
 pub mod corpus_jobs;
@@ -688,6 +689,13 @@ pub fn build_router(
         )
         .route("/api/v1/guard/audit", get(guard_audit_handler))
         .route("/api/v1/guard/stats", get(guard_stats_handler))
+        // Client audit is its own log and route pair so task-cancel audit
+        // edits can land beside guard/api audit without sharing this file.
+        .route(
+            "/api/v1/audit/client-events",
+            get(client_audit::list_client_events_handler)
+                .post(client_audit::ingest_client_events_handler),
+        )
         .route("/api/v1/kg/import", post(kg_import_handler))
         .route("/api/v1/kg/query", post(kg_query_handler))
         // ── 本体层（Ontology Layer）：知识包 CRUD + 只读本体元数据 ──

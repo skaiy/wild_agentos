@@ -68,6 +68,17 @@ pub struct UserIdentity {
     pub roles: Vec<String>,
     pub auth_method: AuthMethod,
     isolation_claims: Option<IsolationClaims>,
+    /// OAuth scopes from a verified JWT (`scope` and/or `scopes`).
+    ///
+    /// Empty for anonymous callers, `X-Identity`, and tokens that do not
+    /// carry a scope claim. Never copied from an unsigned header.
+    pub scopes: Vec<String>,
+    /// Normalized OAuth grant (`gty` or `grant_type`).
+    ///
+    /// Empty when the token omits both claims. `client-credentials` is stored
+    /// as `client_credentials`. Interactive grants are preserved so callers
+    /// can reject them.
+    pub grant_type: String,
 }
 
 impl UserIdentity {
@@ -78,7 +89,16 @@ impl UserIdentity {
             roles: vec![],
             auth_method: AuthMethod::Anonymous,
             isolation_claims: None,
+            scopes: Vec::new(),
+            grant_type: String::new(),
         }
+    }
+    /// True when the verified token carries `scope` exactly.
+    ///
+    /// Comparison is case-sensitive. Scope strings are trimmed and
+    /// de-duplicated at verification time.
+    pub(crate) fn has_scope(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|held| held == scope)
     }
     /// Returns claims only when the authentication boundary verified them.
     pub fn isolation_claims(&self) -> Option<&IsolationClaims> {
@@ -225,6 +245,8 @@ pub(crate) fn test_identity_from_verified_claims(
         roles,
         auth_method: AuthMethod::Jwt,
         isolation_claims: Some(claims),
+        scopes: Vec::new(),
+        grant_type: String::new(),
     }
 }
 
@@ -272,6 +294,10 @@ impl<S: Send + Sync> FromRequestParts<S> for UserIdentity {
                             roles: arr_field(&claims, "roles"),
                             auth_method: AuthMethod::Base64Header,
                             isolation_claims: None,
+                            // Unsigned header. Scope and grant stay empty so a
+                            // simulated identity cannot pass a service-scope gate.
+                            scopes: Vec::new(),
+                            grant_type: String::new(),
                         });
                     }
                 }
@@ -467,6 +493,10 @@ pub(crate) fn claims_identity(claims: JwtClaims) -> Option<UserIdentity> {
         roles: claims.roles,
         auth_method: AuthMethod::Jwt,
         isolation_claims: Some(isolation_claims),
+        // Filled by `apply_token_access` after the signature check. This
+        // constructor only sees the identity claims, not the raw token.
+        scopes: Vec::new(),
+        grant_type: String::new(),
     })
 }
 
@@ -524,7 +554,15 @@ fn verify_hs256_jwt(token: &str) -> Option<UserIdentity> {
     let mut val = Validation::new(Algorithm::HS256);
     val.set_required_spec_claims(&["sub", "exp"]);
     match decode::<JwtClaims>(token, &key, &val) {
-        Ok(data) => claims_identity(data.claims),
+        Ok(data) => {
+            let mut identity = claims_identity(data.claims)?;
+            // Optional service-access claims. A failure here does not fail
+            // the signature check; the token simply carries no scopes.
+            if let Ok(access) = decode::<TokenAccess>(token, &key, &val) {
+                apply_token_access(&mut identity, access.claims);
+            }
+            Some(identity)
+        }
         Err(e) => {
             tracing::debug!("HS256 JWT verification failed: {}", e);
             None
@@ -575,11 +613,100 @@ async fn verify_oidc_jwt(token: &str) -> Option<UserIdentity> {
     validation.set_issuer(&[config.issuer.as_str()]);
     validation.set_audience(&[config.audience.as_str()]);
     match decode::<JwtClaims>(token, &decoding_key, &validation) {
-        Ok(data) => claims_identity(data.claims),
+        Ok(data) => {
+            let mut identity = claims_identity(data.claims)?;
+            // Same optional scope/grant read as HS256. JWKS already verified
+            // the signature above; this decode only projects extra claims.
+            if let Ok(access) = decode::<TokenAccess>(token, &decoding_key, &validation) {
+                apply_token_access(&mut identity, access.claims);
+            }
+            Some(identity)
+        }
         Err(error) => {
             tracing::debug!("OIDC JWT verification failed: {}", error);
             None
         }
+    }
+}
+
+/// Optional OAuth claims that sit beside the identity claims.
+///
+/// `JwtClaims` stays limited to subject, tenant, project, roles, and expiry
+/// so existing token constructors keep compiling. Scope and grant are read
+/// in a second decode of the same verified payload.
+#[derive(Debug, Deserialize)]
+struct TokenAccess {
+    /// Space-delimited string or a string array. Both are accepted.
+    #[serde(default)]
+    scope: Option<ScopeClaim>,
+    /// Array form used by some authorization servers next to `scope`.
+    #[serde(default)]
+    scopes: Vec<String>,
+    /// Auth0-style grant type.
+    #[serde(default)]
+    gty: String,
+    /// Alternate grant claim. Used only when `gty` is empty.
+    #[serde(default)]
+    grant_type: String,
+}
+
+/// `scope` is a string in RFC 8693 and an array in some access tokens.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ScopeClaim {
+    List(Vec<String>),
+    Text(String),
+}
+
+/// Copies scope and grant onto an identity that already passed signature checks.
+fn apply_token_access(identity: &mut UserIdentity, access: TokenAccess) {
+    identity.scopes = collect_scopes(access.scope, access.scopes);
+    identity.grant_type = normalize_grant(&access.gty, &access.grant_type);
+}
+
+/// Trims, drops empties, and de-duplicates while keeping first-seen order.
+fn collect_scopes(scope: Option<ScopeClaim>, extra: Vec<String>) -> Vec<String> {
+    let mut scopes = Vec::new();
+    match scope {
+        Some(ScopeClaim::List(items)) => {
+            for item in items {
+                push_scope(&mut scopes, &item);
+            }
+        }
+        Some(ScopeClaim::Text(text)) => {
+            for item in text.split_whitespace() {
+                push_scope(&mut scopes, item);
+            }
+        }
+        None => {}
+    }
+    for item in extra {
+        push_scope(&mut scopes, &item);
+    }
+    scopes
+}
+
+fn push_scope(scopes: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || scopes.iter().any(|existing| existing == trimmed) {
+        return;
+    }
+    scopes.push(trimmed.to_string());
+}
+
+/// Normalizes the grant claim. Hyphen and underscore forms of
+/// client credentials collapse to one value. Any other grant is lowercased
+/// and kept so the caller can reject interactive tokens.
+fn normalize_grant(gty: &str, grant_type: &str) -> String {
+    let raw = if gty.trim().is_empty() {
+        grant_type.trim()
+    } else {
+        gty.trim()
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "" => String::new(),
+        "client-credentials" | "client_credentials" => "client_credentials".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -758,6 +885,8 @@ pub(crate) mod tests {
                     roles,
                     auth_method: AuthMethod::Jwt,
                     isolation_claims: None,
+                    scopes: Vec::new(),
+                    grant_type: String::new(),
                 };
                 if allowed {
                     assert!(identity.require_role("DA").is_ok());
@@ -904,6 +1033,8 @@ pub(crate) mod tests {
                 crate::isolation::IsolationClaims::from_verified("acme", "default", "service")
                     .unwrap(),
             ),
+            scopes: Vec::new(),
+            grant_type: String::new(),
         };
         assert!(verified_claims
             .require_verified_isolation_claims("control-plane operations")
@@ -1086,6 +1217,94 @@ pub(crate) mod tests {
             claims.vector_namespace().unwrap(),
             "vector://acme/research_1"
         );
+        restore_env("AGENTOS_AUTH_MODE", previous_mode);
+    }
+
+    #[tokio::test]
+    async fn jwt_scope_and_grant_are_projected_without_rejecting_legacy_tokens() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous_mode = std::env::var_os("AGENTOS_AUTH_MODE");
+        std::env::set_var("AGENTOS_AUTH_MODE", "hs256");
+        let exp = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize;
+        let secret = EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long");
+
+        // String `scope` plus hyphenated `gty` is the common client-credentials shape.
+        #[derive(Serialize)]
+        struct StringScopeToken<'a> {
+            sub: &'a str,
+            tenant_id: &'a str,
+            project_id: &'a str,
+            roles: Vec<String>,
+            exp: usize,
+            scope: &'a str,
+            gty: &'a str,
+        }
+        let service = encode(
+            &Header::default(),
+            &StringScopeToken {
+                sub: "gateway",
+                tenant_id: "tenant-a",
+                project_id: "project-a",
+                roles: vec![],
+                exp,
+                scope: "audit:client-events:write openid",
+                gty: "client-credentials",
+            },
+            &secret,
+        )
+        .unwrap();
+        let identity = verify_jwt(&service).await.unwrap();
+        assert!(identity.has_scope("audit:client-events:write"));
+        assert!(identity.has_scope("openid"));
+        assert_eq!(identity.scopes.len(), 2);
+        assert_eq!(identity.grant_type, "client_credentials");
+        assert_eq!(identity.user_id, "gateway");
+
+        // Array `scopes` and `grant_type` are the other claim spellings we accept.
+        #[derive(Serialize)]
+        struct ArrayScopeToken<'a> {
+            sub: &'a str,
+            tenant_id: &'a str,
+            project_id: &'a str,
+            roles: Vec<String>,
+            exp: usize,
+            scopes: Vec<&'a str>,
+            grant_type: &'a str,
+        }
+        let array_token = encode(
+            &Header::default(),
+            &ArrayScopeToken {
+                sub: "gateway",
+                tenant_id: "tenant-a",
+                project_id: "project-a",
+                roles: vec![],
+                exp,
+                scopes: vec!["audit:client-events:write", " audit:client-events:write "],
+                grant_type: "CLIENT_CREDENTIALS",
+            },
+            &secret,
+        )
+        .unwrap();
+        let array_identity = verify_jwt(&array_token).await.unwrap();
+        assert_eq!(array_identity.scopes, vec!["audit:client-events:write"]);
+        assert_eq!(array_identity.grant_type, "client_credentials");
+
+        // A legacy identity token with neither claim still verifies, with empty scope.
+        let plain = encode(
+            &Header::default(),
+            &JwtClaims {
+                sub: "user".into(),
+                tenant_id: "tenant-a".into(),
+                project_id: Some("project-a".into()),
+                roles: vec![],
+                exp,
+            },
+            &secret,
+        )
+        .unwrap();
+        let plain_identity = verify_jwt(&plain).await.unwrap();
+        assert!(plain_identity.scopes.is_empty());
+        assert!(plain_identity.grant_type.is_empty());
         restore_env("AGENTOS_AUTH_MODE", previous_mode);
     }
 
