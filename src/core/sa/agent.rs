@@ -122,6 +122,22 @@ impl SupervisorAgent {
         self
     }
 
+    /// True when cancel has stopped this task or the record is already closed.
+    ///
+    /// Checkpoints call this before the next node write, event, tool call, or
+    /// sub-task. Either signal is enough: the bus flag is set before the
+    /// termination event, and the record is read-only once the status write
+    /// commits.
+    pub(super) fn task_stop_requested(&self, task_iri: &str) -> bool {
+        if self.event_bus.is_stopped(task_iri) {
+            return true;
+        }
+        self.blackboard
+            .as_ref()
+            .and_then(|board| board.task_record_is_closed(task_iri).ok())
+            .unwrap_or(false)
+    }
+
     /// Attach claims verified by the authentication boundary for PDCA snapshots.
     pub fn with_isolation_claims(mut self, claims: IsolationClaims) -> Self {
         self.isolation_claims = Some(claims);

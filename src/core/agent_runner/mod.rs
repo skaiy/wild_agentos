@@ -335,6 +335,30 @@ pub struct TaskResult {
     pub archive_iri: Option<String>,
 }
 
+impl TaskResult {
+    /// Exit value used when a checkpoint observes cancellation.
+    ///
+    /// The value carries no output and no archive IRI, so the caller does not
+    /// treat it as a successful write.
+    pub fn cancelled(task_iri: impl Into<String>) -> Self {
+        Self {
+            task_iri: task_iri.into(),
+            status: "cancelled".to_string(),
+            verdict: None,
+            summary: "task cancelled".to_string(),
+            output: None,
+            jsonld_output: None,
+            artifacts: Vec::new(),
+            errors: Vec::new(),
+            turn_count: 0,
+            tool_call_count: 0,
+            five_w2h_updates: None,
+            tracked_actions: Vec::new(),
+            archive_iri: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LlmParsedResponse {
     pub thought: Option<String>,
@@ -729,6 +753,23 @@ impl AgentRunner {
 
     pub fn set_event_bus(&mut self, event_bus: Arc<crate::core::event_bus::EventBus>) {
         self.event_bus = Some(event_bus);
+    }
+
+    /// Cooperative cancel check for the tool loop.
+    ///
+    /// A stopped bus or a closed task record means this turn must return
+    /// without another tool call, checkpoint, or node write.
+    pub(crate) fn run_was_cancelled(&self, task_iri: &str) -> bool {
+        if self
+            .event_bus
+            .as_ref()
+            .is_some_and(|bus| bus.is_stopped(task_iri))
+        {
+            return true;
+        }
+        self.blackboard
+            .task_record_is_closed(task_iri)
+            .unwrap_or(false)
     }
 
     /// Set supplementary input store (injected by SA during creation, ensures SA and AgentRunner share the same instance)

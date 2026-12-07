@@ -51,6 +51,11 @@ pub struct AgentChatRequest {
     /// Legacy client-directed retrieval targets are deliberately ignored.
     #[serde(default, rename = "vector_namespace")]
     _vector_namespace: Option<String>,
+    /// Optional task this stream is showing. Not an isolation claim.
+    /// When it names a task in the API key's tenant, a `task.cancelled`
+    /// event ends the stream. Omitted means the stream is not a task subscriber.
+    #[serde(default)]
+    pub task_id: Option<String>,
 }
 
 /// POST /api/v1/agents/:id/chat — 内部单轮聊天（必须携带验证过的 JWT claims）。
@@ -1955,6 +1960,7 @@ fn build_sse_response(
     guard: api_gov::ConcurrencyGuard,
     shape: StreamShape,
     report_model: String,
+    cancel_watch: Option<super::task_cancel::TaskCancelWatch>,
 ) -> axum::response::Response {
     let llm_model = rc.model.clone();
     let vision_mount_unavailable = rc.vision_mount_unavailable;
@@ -1964,13 +1970,58 @@ fn build_sse_response(
         let _guard = guard; // 持有并发额度直至流结束
         let mut full = String::new();
         let mut ok = true;
+        let mut cancelled = false;
+        // Broadcast does not replay. A cancel that landed before `subscribe`
+        // is stored on the bus; emit that cached frame and skip the model.
+        // `None` (OpenAI-compatible stream, or a public chat with no
+        // in-tenant `task_id`) leaves this path idle so existing clients
+        // keep the previous token-then-`done` shape.
+        if let Some(event) = cancel_watch.as_ref().and_then(|watch| watch.cached_sse()) {
+            yield Ok::<Event, Infallible>(event);
+            cancelled = true;
+        }
+        if !cancelled {
         match state
             .gateway
             .stream_chat_with_params(&llm_model, rc.messages, None, None, None, None)
             .await
         {
-            Ok(mut ms) => loop {
-                match ms.next_event().await {
+            Ok(mut ms) => {
+                // Subscribe before pulling tokens so a cancel that arrives
+                // during the first model read is still in this receiver.
+                let mut bus_rx = cancel_watch.as_ref().map(|watch| watch.events().subscribe());
+                    loop {
+                        let mut cancel_frame = None;
+                        tokio::select! {
+                            // Biased: when a token and a cancel are both ready,
+                            // the termination frame wins and no further delta
+                            // is forwarded. The frame is yielded after the
+                            // select because `yield` inside the branch is harder
+                            // to keep type-checked against the model arm.
+                            biased;
+                    bus = async {
+                        match bus_rx.as_mut() {
+                            Some(rx) => rx.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    }, if bus_rx.is_some() => {
+                        match bus {
+                            Ok(event) => {
+                                if let Some(watch) = cancel_watch.as_ref() {
+                                    cancel_frame = super::task_cancel::sse_if_cancel_for(
+                                        &event,
+                                        watch.task_id(),
+                                    );
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                bus_rx = None;
+                            }
+                        }
+                    }
+                    pulled = ms.next_event() => {
+                        match pulled {
                     Ok(Some(ev)) => {
                         if let crate::llm::stream_types::StreamEvent::ContentBlockDelta(d) = &ev {
                             if let crate::llm::stream_types::ContentBlockDelta::TextDelta { text } = &d.delta {
@@ -1983,9 +2034,22 @@ fn build_sse_response(
                     }
                     Ok(None) => break,
                     Err(_) => { ok = false; break; }
+                        }
+                    }
                 }
-            },
+                if let Some(event) = cancel_frame {
+                    yield Ok(event);
+                    cancelled = true;
+                    break;
+                }
+                }
+            }
             Err(_) => { ok = false; }
+        }
+        }
+        if cancelled {
+            write_public_audit(&ctx, &id, endpoint, 200, started, "task_cancelled");
+            return;
         }
         // 尾包。
         match shape {
@@ -2040,6 +2104,7 @@ pub(crate) async fn public_agent_chat_stream_handler(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let bound_task = req.task_id.clone();
     let message = req.message.trim().to_string();
     if message.is_empty() {
         write_public_audit(&ctx, &id, "chat_stream", 400, started, "empty_message");
@@ -2062,6 +2127,8 @@ pub(crate) async fn public_agent_chat_stream_handler(
     };
     touch_key_last_used(&state, &ctx.key_id).await;
     let report_model = rc.model.clone();
+    let cancel_watch =
+        super::task_cancel::chat_watch_for_tenant(&state, &ctx.tenant_id, bound_task.as_deref());
     build_sse_response(
         state,
         ctx,
@@ -2072,6 +2139,7 @@ pub(crate) async fn public_agent_chat_stream_handler(
         guard,
         StreamShape::Native,
         report_model,
+        cancel_watch,
     )
 }
 
@@ -2258,6 +2326,7 @@ pub(crate) async fn openai_chat_completions_handler(
             guard,
             StreamShape::OpenAI,
             id,
+            None,
         );
     }
     match state.gateway.chat_with_model(&rc.model, rc.messages).await {

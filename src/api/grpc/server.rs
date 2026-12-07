@@ -996,6 +996,10 @@ impl crate::api::http::TaskExecutor for HttpTaskExecutor {
             &usage_meter.tool_calls(),
         );
         let outcome = match execution {
+            // A checkpoint can return `cancelled` without the select taking
+            // the token branch (no token was registered). Do not publish
+            // TASK_COMPLETED or write a success result for that exit.
+            Ok(result) if result.status == "cancelled" => TaskOutcome::cancelled(usage),
             Ok(result) => {
                 emitter.emit_completion(&result.status, &result.summary, result.output.clone());
                 if let Some(client) = &a2a_client {
@@ -1034,6 +1038,9 @@ impl crate::api::http::TaskExecutor for HttpTaskExecutor {
                     .await;
                 TaskOutcome::completed(result.status, result.summary, usage)
             }
+            // Caller cancel already published `task.cancelled`. A second
+            // TASK_FAILED would be a second terminal event.
+            Err(_) if cancelled_by_caller => TaskOutcome::cancelled(usage),
             Err(e) => {
                 emitter.emit_error("ExecutionError", &e.to_string(), "SA", false);
                 emitter.emit_completion("failed", &e.to_string(), None);
@@ -1045,11 +1052,7 @@ impl crate::api::http::TaskExecutor for HttpTaskExecutor {
                         &terminal_payload("failed", &e.to_string(), usage.clone()),
                     )
                     .await;
-                if cancelled_by_caller {
-                    TaskOutcome::cancelled(usage)
-                } else {
-                    TaskOutcome::failed(e.to_string(), usage)
-                }
+                TaskOutcome::failed(e.to_string(), usage)
             }
         };
 

@@ -53,6 +53,7 @@ pub mod prompts;
 pub(crate) mod provider_outbound;
 pub mod runtime;
 pub mod skills;
+pub mod task_cancel;
 pub mod tasks;
 
 /// Parse a query string only after the handler has authenticated the caller.
@@ -143,6 +144,7 @@ use skills::{
     list_skills_handler, load_user_skills, pipeline_rerun_handler, register_skill_handler,
     skill_manifest_handler,
 };
+use task_cancel::cancel_task_handler;
 use tasks::{
     create_task_handler, get_execution_details_handler, get_realtime_status_handler,
     get_task_handler, list_task_trends_handler, list_tasks_handler, stream_task_handler,
@@ -573,6 +575,7 @@ pub fn build_router(
             get(list_tasks_handler).post(create_task_handler),
         )
         .route("/api/v1/tasks/:task_iri", get(get_task_handler))
+        .route("/api/v1/tasks/:task_id/cancel", post(cancel_task_handler))
         .route("/api/v1/tasks/stream", post(stream_task_handler))
         .route("/api/v1/tasks/trends", get(list_task_trends_handler))
         // ── v0.6 online corpus orchestration metadata (no runner or production writes) ──

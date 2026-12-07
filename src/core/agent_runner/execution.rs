@@ -720,6 +720,9 @@ Output the summary report directly, not in JSON format."#,
         ctx: TaskContext,
         sess: &mut L1Session,
     ) -> Result<TaskResult, CoreError> {
+        if self.run_was_cancelled(&ctx.task_iri) {
+            return Ok(TaskResult::cancelled(&ctx.task_iri));
+        }
         let model = self
             .gateway
             .get_model(&agent.role.to_string().to_lowercase());
@@ -1026,7 +1029,11 @@ Output the summary report directly, not in JSON format."#,
             AgentRole::Act => ctx.max_iterations.min(150),
         };
 
-        // Initial checkpoint: record task start state
+        // Initial checkpoint: record task start state. Skip it once the
+        // task has been cancelled so a closed record gains no new checkpoint.
+        if self.run_was_cancelled(&ctx.task_iri) {
+            return Ok(TaskResult::cancelled(&ctx.task_iri));
+        }
         let start_role_str = agent.role.to_string();
         if let Err(e) = checkpoint_manager.create_ext(
             &ctx.task_iri,
@@ -1061,6 +1068,14 @@ Output the summary report directly, not in JSON format."#,
         let mut soft_limit_force_finish = false;
 
         loop {
+            // The model call of the previous turn may have overlapped the
+            // cancel. Stop before another prompt, tool call, or checkpoint
+            // write. The HTTP executor also drops the whole future when the
+            // registered token fires; this check covers loops that return
+            // instead of being aborted.
+            if self.run_was_cancelled(&ctx.task_iri) {
+                return Ok(TaskResult::cancelled(&ctx.task_iri));
+            }
             // --- Soft limit phase 1: Early warning (~8 turns remaining) ---
             if !soft_limit_early_warning_sent && turn >= effective_max_turns.saturating_sub(8) {
                 soft_limit_early_warning_sent = true;
@@ -2026,6 +2041,11 @@ Output the summary report directly, not in JSON format."#,
                     }
 
                     if let Some(calls) = &choice.message.tool_calls {
+                        // Do not start another tool call after cancel. The
+                        // assistant message is not committed either.
+                        if self.run_was_cancelled(&ctx.task_iri) {
+                            return Ok(TaskResult::cancelled(&ctx.task_iri));
+                        }
                         let tool_names: Vec<&str> =
                             calls.iter().map(|c| c.function.name.as_str()).collect();
                         debug!("[tool_calls] {} → {:?}", calls.len(), tool_names);
