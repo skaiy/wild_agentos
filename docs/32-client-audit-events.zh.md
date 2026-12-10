@@ -35,7 +35,7 @@
 - 项目被默认填充 → `403 control_plane_claims_incomplete`
 - 其他调用方，包括只有写入 scope 的服务令牌 → `403 forbidden`
 
-结果只包含 claims 中的 `tenant_id` 和 `project_id`。其他租户的行不出现。响应是空页，不是错误。
+结果只包含 claims 中的 `tenant_id` 和 `project_id`。其他租户的行不出现。响应是空页（`count` 为 0，`total` 为 0），不是错误。
 
 ## 3. 事件类型
 
@@ -160,7 +160,9 @@ HTTP `200` 表示批次已处理，不表示每个元素都落库。请读 `resu
 
 ## 7. 查询参数
 
-所有过滤条件为 AND。参数名区分大小写。`account_id` 与 `subject` 同时出现时必须相等；`from` / `start`、`to` / `end` 同样。空字符串为 `400 invalid_query`。需要数字的地方不是整数时，返回 `400`，`error` 为 `invalid query string`（共用的查询解析器）。`from` 大于 `to` 为 `400 invalid_query`。
+所有过滤条件为 AND，然后再排序并切成一页。参数名区分大小写。`account_id` 与 `subject` 同时出现时必须相等；`from` / `start`、`to` / `end` 同样。空字符串为 `400 invalid_query`。需要数字的地方不是整数时，返回 `400`，`error` 为 `invalid query string`（共用的查询解析器）。`limit` 或 `offset` 为负数、小数或非数字时也是这个错误。`from` 大于 `to` 为 `400 invalid_query`。这些错误正文只有错误名，不回显参数值。
+
+这些参数不改变第 2 节的鉴权。
 
 | 参数 | 别名 | 含义 |
 | --- | --- | --- |
@@ -173,13 +175,20 @@ HTTP `200` 表示批次已处理，不表示每个元素都落库。请读 `resu
 | `device_id` | | 设备精确匹配 |
 | `session_id` | | 会话精确匹配 |
 | `type` | | 事件类型精确匹配 |
-| `limit` | | 页大小。默认 200。大于 1000 时截为 1000。`0` 返回空页 |
+| `limit` | | 页大小。默认 200。`0` 返回空页（`count` 为 0，`next_offset` 为 null），`total` 仍是匹配数。大于 1000 时截为 1000。实际使用的大小在响应的 `limit` 中返回 |
+| `offset` | | 排序后跳过的匹配行数。默认 0。大于等于 `total` 时返回空页。响应里的 `offset` 是请求的跳过数 |
 
-排序：`ts` 降序，然后 `received_at` 降序，然后 `id` 降序。
+排序：`ts` 降序，然后 `received_at` 降序，然后 `id` 降序。`offset` 和 `limit` 在这个顺序之后生效。
+
+`count` 是本页的记录数。`total` 是调用方租户和项目内、过滤之后、分页之前的行数。`next_offset` 是下一页应使用的 `offset`。`limit` 为 0、`offset` 已到或超过 `total`、或本页已经包含最后一条时，`next_offset` 为 `null`。用相同的过滤条件顺着 `next_offset` 取页，会按当前顺序恰好访问每条匹配一次。之后追加的行可能排到已读行前面，因为较新的 `ts` 在前。
 
 ```json
 {
   "count": 1,
+  "total": 1,
+  "offset": 0,
+  "limit": 200,
+  "next_offset": null,
   "records": [
     {
       "id": "…",
