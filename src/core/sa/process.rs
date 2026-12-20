@@ -20,6 +20,10 @@ impl SupervisorAgent {
         task_iri: &str,
         claims: crate::isolation::IsolationClaims,
     ) -> Result<TaskResult, CoreError> {
+        // A cancelled or archived task must not be resumed into another cycle.
+        if self.task_stop_requested(task_iri) {
+            return Ok(TaskResult::cancelled(task_iri));
+        }
         let checkpoints = crate::core::checkpoint::CheckpointManager::with_persistence(
             self.runner.l0_store.clone(),
         );
@@ -71,6 +75,11 @@ impl SupervisorAgent {
         task_iri: &str,
         ctx: TaskContext,
     ) -> Result<TaskResult, CoreError> {
+        // Leave before any cycle, node, or event write when the task is
+        // already cancelled or archived.
+        if self.task_stop_requested(task_iri) {
+            return Ok(TaskResult::cancelled(task_iri));
+        }
         // A caller may supply claims on TaskContext directly. Keep the SA's
         // verified boundary in sync so every PDCA step inherits them.
         if let Some(claims) = ctx.isolation_claims.clone() {
@@ -114,6 +123,9 @@ impl SupervisorAgent {
         five_w2h.derive_defaults(self.max_iterations, self.max_pdca_cycles);
 
         if let Ok(json_ld) = five_w2h.to_json_ld(task_iri) {
+            if self.task_stop_requested(task_iri) {
+                return Ok(TaskResult::cancelled(task_iri));
+            }
             let _ = self
                 .runner
                 .l0_store
@@ -354,6 +366,12 @@ impl SupervisorAgent {
         let mut final_result: Option<TaskResult> = None;
 
         for cycle_num in 0..max_cycles {
+            // Each PDCA cycle is its own checkpoint. A cancel observed
+            // between cycles must not start the next plan or write the
+            // next cycle's nodes.
+            if self.task_stop_requested(task_iri) {
+                return Ok(TaskResult::cancelled(task_iri));
+            }
             let resumed = if cycle_num == 0 {
                 ctx.resumed_messages.clone()
             } else {
@@ -417,6 +435,9 @@ impl SupervisorAgent {
                     ctx.resumed_pdca_steps.clone(),
                 )
                 .await?;
+            if result.status == "cancelled" {
+                return Ok(result);
+            }
 
             // Verify-first: the AA's finish action hardcodes status "success" even when it
             // concluded full execution is needed, so that status is unusable here. Only treat

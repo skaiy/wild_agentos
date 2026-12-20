@@ -536,6 +536,14 @@ impl SupervisorAgent {
         // Execute DAG wave by wave — nodes at the same topological depth have all deps met
         // and can run concurrently via join_all
         for wave in &waves {
+            // Cancel and completion are terminal. Do not dispatch another
+            // wave, tool call, or sub-task after the record is closed.
+            // The check is per wave so a cancel that arrives while the
+            // previous wave is awaiting agents is observed before the next
+            // dispatch, not only at the start of the plan.
+            if self.task_stop_requested(task_iri) {
+                return Ok(TaskResult::cancelled(task_iri));
+            }
             // ═══════════════════════════════════════════════════════════
             // Phase 1: Pre-process each node in the wave
             // (skip checks, HumanApprovalNode, objective building, context)
@@ -1082,6 +1090,11 @@ impl SupervisorAgent {
         order: &[NodeIndex],
         five_w2h_iri: &str,
     ) -> Result<Option<TaskResult>, CoreError> {
+        // A cancelled step is terminal. Skip the failure write, the 5W2H
+        // update, and any recursive sub-cycle that would follow.
+        if result.status == "cancelled" || self.task_stop_requested(task_iri) {
+            return Ok(Some(TaskResult::cancelled(task_iri)));
+        }
         let task_id = task_iri
             .strip_prefix("iri://task/")
             .unwrap_or_else(|| task_iri.strip_prefix("iri://").unwrap_or(task_iri));
@@ -1234,6 +1247,9 @@ impl SupervisorAgent {
             && (plan.task_complexity == crate::core::sa::types::TaskComplexity::Recursive
                 || plan.task_complexity == crate::core::sa::types::TaskComplexity::Complex)
         {
+            if self.task_stop_requested(task_iri) {
+                return Ok(Some(TaskResult::cancelled(task_iri)));
+            }
             let sub_results = self
                 .execute_recursive_sub_cycle(
                     &result.summary,
@@ -1442,6 +1458,11 @@ impl SupervisorAgent {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, CoreError>> + Send + 'a>>
     {
         Box::pin(async move {
+            // Sub-cycles share the parent task record. A closed parent must
+            // not decompose, emit a thought, or dispatch a child objective.
+            if self.task_stop_requested(task_iri) {
+                return Ok("cancelled".to_string());
+            }
             if current_depth > max_depth {
                 info!(
                     depth = current_depth,
@@ -1609,6 +1630,9 @@ Output only JSON."#,
             let mut sub_summaries = Vec::new();
 
             for (idx, sub_def) in parsed.sub_tasks.iter().enumerate() {
+                if self.task_stop_requested(task_iri) {
+                    return Ok("cancelled".to_string());
+                }
                 let sub_objective =
                     format!("[recursive depth={}] {}", current_depth, sub_def.objective);
                 info!(sub_idx = idx, objective = %sub_def.objective, "Executing recursive sub-task");
@@ -1705,6 +1729,9 @@ Output only JSON."#,
                             "recursive_deeper",
                         )
                         .await;
+                        if self.task_stop_requested(task_iri) {
+                            return Ok("cancelled".to_string());
+                        }
                         match self
                             .execute_recursive_sub_cycle(
                                 &sub_result.summary,

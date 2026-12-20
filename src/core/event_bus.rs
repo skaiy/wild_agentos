@@ -15,10 +15,25 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use dashmap::{DashMap, DashSet};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
+
+/// Bus event that tells subscribers a task was cancelled.
+///
+/// The SSE name is `task.cancelled`. This constant is the in-process event
+/// type. It is exempt from the stop gate so the termination event itself is
+/// not dropped after the run is marked stopped.
+pub const TASK_CANCELLED_EVENT: &str = "TASK_CANCELLED";
+
+/// Source stamped on a kernel-originated cancel event.
+///
+/// Caller-posted events are forced to `external:http:…` and cannot use this
+/// source, so a stream can trust it as the cancel endpoint rather than a
+/// client-injected control event.
+pub const TASK_CANCEL_SOURCE: &str = "kernel:task-cancel";
 
 /// Event types in the PDCA system
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -471,6 +486,25 @@ pub struct EventBus {
 
     /// Type mask registry
     type_mask: std::sync::Mutex<TypeMask>,
+
+    /// Tasks whose execution must not publish further events.
+    ///
+    /// Inserted by the cancel endpoint before the termination event. Later
+    /// `emit` calls for that task are dropped, except `TASK_CANCELLED`.
+    stopped: DashSet<String>,
+
+    /// Cancellation tokens for runs that are currently executing.
+    ///
+    /// The HTTP stream and the invocation bridge register the token they
+    /// already pass to the executor. Cancel fires it so the run leaves at
+    /// the next `.await`, in addition to the cooperative checkpoints.
+    run_tokens: DashMap<String, CancellationToken>,
+
+    /// Last cancel payload (`task_id`, `reason`, `ts`) for late subscribers.
+    ///
+    /// Broadcast does not replay. A chat stream that attaches after the
+    /// event was sent still needs the same JSON.
+    cancel_payloads: DashMap<String, String>,
 }
 
 impl EventBus {
@@ -483,9 +517,87 @@ impl EventBus {
             event_count: AtomicU64::new(0),
             subscriber_count: AtomicU64::new(0),
             type_mask: std::sync::Mutex::new(TypeMask::new()),
+            stopped: DashSet::new(),
+            run_tokens: DashMap::new(),
+            cancel_payloads: DashMap::new(),
         }
     }
 
+    /// Remember the token that aborts one live run.
+    ///
+    /// A second register for the same task replaces the previous token. The
+    /// previous token is not cancelled: only one executor owns a task.
+    pub(crate) fn register_run(&self, task_iri: &str, token: CancellationToken) {
+        self.run_tokens.insert(task_iri.to_string(), token);
+    }
+
+    /// Drop the live token after the run has left `execute`.
+    ///
+    /// Does not clear the stopped set. A finished cancel must keep dropping
+    /// late execution events.
+    pub(crate) fn finish_run(&self, task_iri: &str) {
+        self.run_tokens.remove(task_iri);
+    }
+
+    /// True when this task has a registered execution token.
+    ///
+    /// Tests wait on this before cancelling, so the token exists when
+    /// `request_stop` runs. Production code uses the token itself.
+    #[cfg(test)]
+    pub(crate) fn has_run(&self, task_iri: &str) -> bool {
+        self.run_tokens.contains_key(task_iri)
+    }
+
+    /// Stop further events and fire the run token, if one is registered.
+    ///
+    /// The token clone held by the executor observes the same cancel.
+    pub(crate) fn request_stop(&self, task_iri: &str) {
+        self.stopped.insert(task_iri.to_string());
+        if let Some((_, token)) = self.run_tokens.remove(task_iri) {
+            token.cancel();
+        }
+    }
+
+    /// Whether checkpoints and `emit` must treat the task as stopped.
+    pub(crate) fn is_stopped(&self, task_iri: &str) -> bool {
+        self.stopped.contains(task_iri)
+    }
+
+    /// Payload of the cancel event already published for `task_iri`.
+    pub(crate) fn cancel_payload(&self, task_iri: &str) -> Option<String> {
+        self.cancel_payloads
+            .get(task_iri)
+            .map(|entry| entry.clone())
+    }
+}
+
+/// Removes the run token when the invocation path returns.
+///
+/// The guard does not clear the stopped set. `request_stop` may already
+/// have removed the token; a second `finish_run` is a no-op.
+pub(crate) struct RegisteredRun {
+    bus: Arc<EventBus>,
+    task_iri: String,
+}
+
+impl RegisteredRun {
+    /// Register `token` and keep it until this value is dropped.
+    pub(crate) fn arm(bus: Arc<EventBus>, task_iri: &str, token: CancellationToken) -> Self {
+        bus.register_run(task_iri, token);
+        Self {
+            bus,
+            task_iri: task_iri.to_string(),
+        }
+    }
+}
+
+impl Drop for RegisteredRun {
+    fn drop(&mut self) {
+        self.bus.finish_run(&self.task_iri);
+    }
+}
+
+impl EventBus {
     /// Emit an event
     pub async fn emit(
         &self,
@@ -512,6 +624,16 @@ impl EventBus {
         payload: &str,
         priority: EventPriority,
     ) -> String {
+        // A stopped task may still publish the one termination event. Every
+        // other event is execution progress and must not reach subscribers.
+        if event_type == TASK_CANCELLED_EVENT {
+            self.cancel_payloads
+                .insert(task_iri.to_string(), payload.to_string());
+        } else if self.stopped.contains(task_iri) {
+            debug!(task_iri = %task_iri, event_type = %event_type, "dropped event for stopped task");
+            return String::new();
+        }
+
         let sequence = self.event_count.fetch_add(1, Ordering::Relaxed);
         let event_id = format!("evt_{}", uuid::Uuid::new_v4().hyphenated());
 
@@ -795,6 +917,38 @@ mod tests {
         assert_eq!(
             "BUDGET_EXCEEDED".parse::<EventType>(),
             Ok(EventType::BudgetExceeded)
+        );
+    }
+
+    #[tokio::test]
+    async fn stopped_task_drops_later_events_but_keeps_cancel() {
+        let bus = EventBus::new(16);
+        let token = CancellationToken::new();
+        bus.register_run("iri://task_stop", token.clone());
+        let mut receiver = bus.subscribe();
+        bus.request_stop("iri://task_stop");
+        assert!(token.is_cancelled());
+        assert!(bus.is_stopped("iri://task_stop"));
+        let dropped = bus
+            .emit("iri://task_stop", "NODE_CREATED", "SA", "{}")
+            .await;
+        assert!(dropped.is_empty(), "execution events must not fan out");
+        let payload =
+            r#"{"task_id":"iri://task_stop","reason":"stop","ts":"2026-01-01T00:00:00Z"}"#;
+        let kept = bus
+            .emit(
+                "iri://task_stop",
+                TASK_CANCELLED_EVENT,
+                TASK_CANCEL_SOURCE,
+                payload,
+            )
+            .await;
+        assert!(!kept.is_empty());
+        let event = receiver.recv().await.unwrap();
+        assert_eq!(event.event_type, TASK_CANCELLED_EVENT);
+        assert_eq!(
+            bus.cancel_payload("iri://task_stop").as_deref(),
+            Some(payload)
         );
     }
 }
