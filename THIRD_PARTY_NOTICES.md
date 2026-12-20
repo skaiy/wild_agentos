@@ -555,6 +555,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **ucd-trie** 0.1.7 — `MIT OR Apache-2.0` — Andrew Gallant <jamslam@gmail.com> — https://github.com/BurntSushi/ucd-generate
 - **unicase** 2.9.0 — `MIT OR Apache-2.0` — Sean McArthur <sean@seanmonstar.com> — https://github.com/seanmonstar/unicase
 - **unicode-ident** 1.0.24 — `(MIT OR Apache-2.0) AND Unicode-3.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/unicode-ident
+- **unicode-normalization** 0.1.26 — `(MIT OR Apache-2.0) AND Unicode-3.0` — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com> — https://github.com/unicode-rs/unicode-normalization
 - **unicode-segmentation** 1.13.3 — `MIT OR Apache-2.0` — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com> — https://github.com/unicode-rs/unicode-segmentation
 - **unicode-truncate** 2.0.1 — `MIT OR Apache-2.0` — Aetf <aetf@unlimitedcodeworks.xyz> — https://github.com/Aetf/unicode-truncate
 - **unicode-width** 0.1.14 — `MIT OR Apache-2.0` — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com> — https://github.com/unicode-rs/unicode-width
@@ -8190,6 +8191,7 @@ Used by:
 - ttf-parser 0.25.1 — Caleb Maclennan <caleb@alerque.com>; Laurenz Stampfl <laurenz.stampfl@gmail.com>; Yevhenii Reizner <razrfalcon@gmail.com>; خالد حسني (Khaled Hosny) <khaled@aliftype.com>
 - ucd-trie 0.1.7 — Andrew Gallant <jamslam@gmail.com>
 - unicase 2.9.0 — Sean McArthur <sean@seanmonstar.com>
+- unicode-normalization 0.1.26 — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com>
 - unicode-segmentation 1.13.3 — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com>
 - unicode-truncate 2.0.1 — Aetf <aetf@unlimitedcodeworks.xyz>
 - unicode-width 0.1.14 — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com>
@@ -15705,6 +15707,7 @@ defined by the Mozilla Public License, v. 2.0.
 Used by:
 
 - unicode-ident 1.0.24 — David Tolnay <dtolnay@gmail.com>
+- unicode-normalization 0.1.26 — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com>
 
 ~~~~
 UNICODE LICENSE V3
