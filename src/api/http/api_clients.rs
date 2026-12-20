@@ -239,8 +239,15 @@ pub(crate) async fn create_api_client_handler(
         updated_at: now,
     };
     let mut guard = state.api_clients.write().await;
+    let snapshot = guard.clone();
     guard.push(client.clone());
-    let _ = api_gov::save_api_clients(&guard);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            api_gov::save_api_clients(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("api_clients", &error).into_response();
+    }
     (
         StatusCode::CREATED,
         Json(json!({ "status": "created", "client": client })),
@@ -279,6 +286,7 @@ pub(crate) async fn update_api_client_handler(
         }
     }
     let mut guard = state.api_clients.write().await;
+    let snapshot = guard.clone();
     let client = match guard
         .iter_mut()
         .find(|c| c.id == id && c.tenant_id == tenant)
@@ -315,7 +323,13 @@ pub(crate) async fn update_api_client_handler(
     }
     client.updated_at = chrono::Utc::now().to_rfc3339();
     let updated = client.clone();
-    let _ = api_gov::save_api_clients(&guard);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            api_gov::save_api_clients(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("api_clients", &error).into_response();
+    }
     (
         StatusCode::OK,
         Json(json!({ "status": "updated", "client": updated })),
@@ -349,10 +363,26 @@ pub(crate) async fn delete_api_client_handler(
     if api_gov::cross_tenant_client_id_collisions(&clients).contains_key(&id) {
         return client_id_conflict(&id);
     }
+    let clients_snapshot = clients.clone();
+    let keys_snapshot = keys.clone();
     clients.retain(|c| c.id != id || c.tenant_id != tenant);
-    let _ = api_gov::save_api_clients(&clients);
     keys.retain(|k| k.client_id != id);
-    let _ = api_gov::save_api_keys(&keys);
+    if let Err(error) = api_gov::save_api_clients(&clients) {
+        clients.clone_from(&clients_snapshot);
+        keys.clone_from(&keys_snapshot);
+        return super::config::catalog_store_failure("api_clients", &error).into_response();
+    }
+    if let Err(error) = api_gov::save_api_keys(&keys) {
+        if let Err(restore) = api_gov::save_api_clients(&clients_snapshot) {
+            tracing::error!(
+                error = %restore,
+                "api client catalog was deleted but could not be restored after key catalog failure"
+            );
+        }
+        clients.clone_from(&clients_snapshot);
+        keys.clone_from(&keys_snapshot);
+        return super::config::catalog_store_failure("api_keys", &error).into_response();
+    }
     (
         StatusCode::OK,
         Json(json!({ "status": "deleted", "id": id })),
@@ -404,8 +434,15 @@ pub(crate) async fn issue_api_key_handler(
         expires_at: req.expires_at,
         created_at: chrono::Utc::now().to_rfc3339(),
     };
+    let snapshot = guard.clone();
     guard.push(key.clone());
-    let _ = api_gov::save_api_keys(&guard);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            api_gov::save_api_keys(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("api_keys", &error).into_response();
+    }
     (
         StatusCode::CREATED,
         Json(json!({
@@ -434,6 +471,7 @@ pub(crate) async fn revoke_api_key_handler(
     // Check and mutate under one lock section; order: api_keys before
     // api_clients (see module docs).
     let mut guard = state.api_keys.write().await;
+    let snapshot = guard.clone();
     let clients = state.api_clients.read().await;
     if !clients.iter().any(|c| c.id == id && c.tenant_id == tenant) {
         return key_not_found(&kid);
@@ -457,7 +495,13 @@ pub(crate) async fn revoke_api_key_handler(
     match key {
         Some(k) => {
             k.status = "revoked".to_string();
-            let _ = api_gov::save_api_keys(&guard);
+            if let Err(error) =
+                crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+                    api_gov::save_api_keys(catalog)
+                })
+            {
+                return super::config::catalog_store_failure("api_keys", &error).into_response();
+            }
             (
                 StatusCode::OK,
                 Json(json!({ "status": "revoked", "id": kid })),

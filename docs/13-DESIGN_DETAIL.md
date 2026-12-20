@@ -973,6 +973,14 @@ let restored_state = checkpoint_manager.restore(&task_iri)?;
 - Agent restart without losing context
 - Debugging and replay for post-mortem analysis
 
+A session checkpoint IRI is `iri://checkpoint/{task}/cp/{uuid}`. The `{task}`
+segment is a single percent-encoded path segment, so `/` or other reserved
+characters in a task id do not split the IRI. Older `seq_` records remain
+readable. Resume selects the record with the latest timestamp; equal
+timestamps prefer `cp/{uuid}`. A history that exceeds the scan budget, or a
+record that cannot be decoded, fails the resume with a store error. It is not
+reported as “no checkpoint”.
+
 ---
 
 ## 9. Worker Task Queue: Background Job Processing

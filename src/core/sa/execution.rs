@@ -410,12 +410,10 @@ impl SupervisorAgent {
             let cm = crate::core::checkpoint::CheckpointManager::with_persistence(
                 self.runner.l0_store.clone(),
             );
-            let skip_roles = cm
-                .restore_latest_with_skip_roles(task_iri)
-                .ok()
-                .flatten()
-                .map(|(_, roles)| roles)
-                .unwrap_or_else(|| vec!["Plan".to_string()]);
+            let skip_roles = match cm.restore_latest_with_skip_roles(task_iri)? {
+                Some((_, roles)) => roles,
+                None => vec!["Plan".to_string()],
+            };
             skip_roles
                 .iter()
                 .filter_map(|r| match r.as_str() {
@@ -438,11 +436,8 @@ impl SupervisorAgent {
             let cm = crate::core::checkpoint::CheckpointManager::with_persistence(
                 self.runner.l0_store.clone(),
             );
-            let from_cp: Option<String> = cm
-                .restore_latest(task_iri)
-                .ok()
-                .flatten()
-                .and_then(|cp| cp.prev_summary);
+            let from_cp: Option<String> =
+                cm.restore_latest(task_iri)?.and_then(|cp| cp.prev_summary);
             if from_cp.is_some() {
                 from_cp
             } else {

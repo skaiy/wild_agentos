@@ -40,3 +40,7 @@ an explicitly requested newer version; it never implicitly chooses "latest".
 It returns `409` if the requested version is not greater than the installed
 one. `POST /api/v1/market/packages/:name/rollback` takes `{}` and restores the
 recorded prior version. Installation records are scoped by tenant and project.
+
+If the package or installation catalog cannot be read or written, the API
+returns `500` with `error: catalog_store_failed` and a `catalog` name. The
+response does not include a filesystem path, errno, or operating-system text.

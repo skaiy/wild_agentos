@@ -84,7 +84,9 @@ Current `main` also provides claims-scoped online corpus jobs under
 `/api/v1/online-corpus-jobs`, including list/create, per-job read, cancel, run,
 and `/observability` endpoints. Watchers are enabled by default and enqueue
 the same governed job path; entity-resolution suggestions require approval and
-are never auto-merged. See the
+are never auto-merged. A failure to persist the job catalog returns `500`
+with `error: catalog_store_failed` and does not include a filesystem path,
+errno, or operating-system text. See the
 [Ontology Knowledge Engineering Pipeline](21-ontology-knowledge-engineering-pipeline.md).
 
 ## 5. Create a base

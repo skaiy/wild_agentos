@@ -32,6 +32,7 @@ pub mod agents;
 pub mod api_clients;
 pub mod artifacts;
 pub mod chat;
+pub mod client_audit;
 pub mod config;
 pub mod core_ops;
 pub mod corpus_jobs;
@@ -332,6 +333,16 @@ pub(crate) fn data_dir() -> std::path::PathBuf {
         .unwrap_or_else(|_| std::path::PathBuf::from("data"))
 }
 
+/// A catalog that cannot be read must stop startup. Treating it as empty would
+/// let the next successful write replace the unreadable file.
+fn require_catalog<T>(name: &str, loaded: std::io::Result<T>) -> T {
+    loaded.unwrap_or_else(|error| {
+        panic!(
+            "refusing to start: {name} catalog is unreadable ({error}). Starting with an empty catalog would let a later write replace the file."
+        )
+    })
+}
+
 /// Creates the persistent vector-store root with owner-only permissions.
 ///
 /// Container volumes and bind mounts can create the top-level data directory
@@ -402,13 +413,13 @@ pub fn build_router(
         panic!("invalid MCP outbound configuration: {error}");
     }
     // 启动时加载用户态注册的技能并重新注册到内存技能表（默认技能由 SemanticCore 播种）。
-    for skill in load_user_skills() {
+    for skill in require_catalog("skills", load_user_skills()) {
         core.skills.register_skill(skill);
     }
 
     // 一次性幂等迁移：将存量 agent.knowledge_graph（旧「绑定知识图谱」）迁入知识包体系。
-    let mut loaded_agents = load_user_agents();
-    let mut loaded_packs = load_knowledge_packs();
+    let mut loaded_agents = require_catalog("agents", load_user_agents());
+    let mut loaded_packs = require_catalog("knowledge_packs", load_knowledge_packs());
     let (agents_migrated, packs_migrated) =
         migrate_legacy_agent_graphs(&mut loaded_agents, &mut loaded_packs);
     if agents_migrated {
@@ -473,20 +484,41 @@ pub fn build_router(
         kg_store,
         config_info: Arc::new(tokio::sync::RwLock::new(config_info)),
         agents_info,
-        mcp_servers: Arc::new(tokio::sync::RwLock::new(load_mcp_servers())),
+        mcp_servers: Arc::new(tokio::sync::RwLock::new(require_catalog(
+            "mcp_servers",
+            load_mcp_servers(),
+        ))),
         user_agents: Arc::new(tokio::sync::RwLock::new(loaded_agents)),
-        prompts: Arc::new(PromptRegistry::load(prompts_store_path())),
-        kb_categories: Arc::new(tokio::sync::RwLock::new(load_kb_categories())),
-        knowledge_bases: Arc::new(tokio::sync::RwLock::new(load_knowledge_bases())),
+        prompts: Arc::new(require_catalog(
+            "prompts",
+            PromptRegistry::load(prompts_store_path()),
+        )),
+        kb_categories: Arc::new(tokio::sync::RwLock::new(require_catalog(
+            "kb_categories",
+            load_kb_categories(),
+        ))),
+        knowledge_bases: Arc::new(tokio::sync::RwLock::new(require_catalog(
+            "knowledge_bases",
+            load_knowledge_bases(),
+        ))),
         knowledge_packs: Arc::new(tokio::sync::RwLock::new(loaded_packs)),
         vector_store,
         blob_store,
         task_executor,
         batch_manager,
-        api_clients: Arc::new(tokio::sync::RwLock::new(api_gov::load_api_clients())),
-        api_keys: Arc::new(tokio::sync::RwLock::new(api_gov::load_api_keys())),
+        api_clients: Arc::new(tokio::sync::RwLock::new(require_catalog(
+            "api_clients",
+            api_gov::load_api_clients(),
+        ))),
+        api_keys: Arc::new(tokio::sync::RwLock::new(require_catalog(
+            "api_keys",
+            api_gov::load_api_keys(),
+        ))),
         api_usage: Arc::new(ApiUsageState::default()),
-        online_corpus_jobs: Arc::new(tokio::sync::RwLock::new(load_online_corpus_jobs())),
+        online_corpus_jobs: Arc::new(tokio::sync::RwLock::new(require_catalog(
+            "online_corpus_jobs",
+            load_online_corpus_jobs(),
+        ))),
         online_corpus_queue_capacity: online_corpus_watchers.queue_capacity,
         invocations: invocations_runtime,
         shutdown: shutdown.clone(),
@@ -657,6 +689,13 @@ pub fn build_router(
         )
         .route("/api/v1/guard/audit", get(guard_audit_handler))
         .route("/api/v1/guard/stats", get(guard_stats_handler))
+        // Client audit is its own log and route pair so task-cancel audit
+        // edits can land beside guard/api audit without sharing this file.
+        .route(
+            "/api/v1/audit/client-events",
+            get(client_audit::list_client_events_handler)
+                .post(client_audit::ingest_client_events_handler),
+        )
         .route("/api/v1/kg/import", post(kg_import_handler))
         .route("/api/v1/kg/query", post(kg_query_handler))
         // ── 本体层（Ontology Layer）：知识包 CRUD + 只读本体元数据 ──
@@ -1030,6 +1069,44 @@ mod tests {
             std::fs::metadata(root).unwrap().permissions().mode() & 0o777,
             0o700
         );
+    }
+
+    #[test]
+    fn require_catalog_refuses_start_when_a_catalog_is_unreadable() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let previous = std::env::var_os("AGENTOS_DATA_DIR");
+        std::env::set_var("AGENTOS_DATA_DIR", temp.path());
+        let catalog = temp.path().join("skills.json");
+        std::fs::create_dir(&catalog).unwrap();
+
+        let loaded = skills::load_user_skills();
+        assert!(loaded.is_err(), "a directory is not a readable catalog");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _skills: Vec<crate::tools::skill_registry::SkillMeta> =
+                require_catalog("skills", loaded);
+        }));
+
+        if let Some(value) = previous {
+            std::env::set_var("AGENTOS_DATA_DIR", value);
+        } else {
+            std::env::remove_var("AGENTOS_DATA_DIR");
+        }
+
+        let message = panicked.expect_err("unreadable catalog must refuse startup");
+        let text = message
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| message.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            text.contains("refusing to start"),
+            "panic must refuse process start, got {text}"
+        );
+        assert!(text.contains("skills"));
+        assert!(text.contains("unreadable"));
     }
 
     #[test]

@@ -72,7 +72,12 @@ pub(crate) async fn create_prompt_handler(
         body.version.trim(),
         body.description.trim(),
     );
-    let id = state.prompts.add_version(prompt);
+    let id = match state.prompts.add_version(prompt) {
+        Ok(id) => id,
+        Err(error) => {
+            return super::config::catalog_store_failure("prompts", &error).into_response();
+        }
+    };
     (
         StatusCode::CREATED,
         Json(json!({ "status": "created", "id": id })),
@@ -91,14 +96,14 @@ pub(crate) async fn activate_prompt_handler(
     if let Err(e) = identity.require_platform_admin("prompt registry writes") {
         return e.into_response();
     }
-    if state.prompts.activate(&id) {
-        Json(json!({ "status": "activated", "id": id })).into_response()
-    } else {
-        (
+    match state.prompts.activate(&id) {
+        Ok(true) => Json(json!({ "status": "activated", "id": id })).into_response(),
+        Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "版本不存在", "id": id })),
         )
-            .into_response()
+            .into_response(),
+        Err(error) => super::config::catalog_store_failure("prompts", &error).into_response(),
     }
 }
 
@@ -123,17 +128,19 @@ pub(crate) async fn canary_prompt_handler(
     if let Err(e) = identity.require_platform_admin("prompt registry writes") {
         return e.into_response();
     }
-    if state
+    match state
         .prompts
         .set_canary(&id, req.percent, req.tenant_ids, req.roles)
     {
-        Json(json!({ "status": "ok", "id": id, "percent": req.percent })).into_response()
-    } else {
-        (
+        Ok(true) => {
+            Json(json!({ "status": "ok", "id": id, "percent": req.percent })).into_response()
+        }
+        Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "版本不存在", "id": id })),
         )
-            .into_response()
+            .into_response(),
+        Err(error) => super::config::catalog_store_failure("prompts", &error).into_response(),
     }
 }
 
@@ -148,14 +155,14 @@ pub(crate) async fn delete_prompt_handler(
     if let Err(e) = identity.require_platform_admin("prompt registry writes") {
         return e.into_response();
     }
-    if state.prompts.delete_version(&id) {
-        Json(json!({ "status": "deleted", "id": id })).into_response()
-    } else {
-        (
+    match state.prompts.delete_version(&id) {
+        Ok(true) => Json(json!({ "status": "deleted", "id": id })).into_response(),
+        Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "版本不存在", "id": id })),
         )
-            .into_response()
+            .into_response(),
+        Err(error) => super::config::catalog_store_failure("prompts", &error).into_response(),
     }
 }
 

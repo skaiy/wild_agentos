@@ -1,3 +1,4 @@
+pub mod atomic_file;
 pub mod crypto;
 pub mod data_paths;
 pub mod healthcheck;

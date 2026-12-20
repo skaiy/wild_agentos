@@ -57,22 +57,14 @@ fn mcp_servers_store_path() -> std::path::PathBuf {
     data_dir().join("mcp_servers.json")
 }
 
-/// 启动时从磁盘加载已注册的 MCP 服务器；文件不存在或解析失败时返回空列表。
-pub(crate) fn load_mcp_servers() -> Vec<Value> {
-    match std::fs::read_to_string(mcp_servers_store_path()) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+/// 启动时从磁盘加载已注册的 MCP 服务器。文件不存在为空；损坏或不可读是错误。
+pub(crate) fn load_mcp_servers() -> std::io::Result<Vec<Value>> {
+    crate::utils::atomic_file::read_json_catalog_or_empty(&mcp_servers_store_path())
 }
 
-/// 将 MCP 服务器注册表持久化到磁盘（pretty JSON）。
+/// 将 MCP 服务器注册表持久化到磁盘（pretty JSON，原子替换）。
 pub(crate) fn save_mcp_servers(servers: &[Value]) -> std::io::Result<()> {
-    let path = mcp_servers_store_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(servers).unwrap_or_else(|_| "[]".to_string());
-    std::fs::write(&path, content)
+    crate::utils::atomic_file::write_json_catalog(&mcp_servers_store_path(), servers)
 }
 
 fn server_is_in_scope(server: &Value, claims: Option<&crate::isolation::IsolationClaims>) -> bool {
@@ -627,8 +619,15 @@ pub(crate) async fn register_mcp_server_handler(
     });
     let id = server["id"].as_str().unwrap_or("").to_string();
     let mut guard = state.mcp_servers.write().await;
+    let snapshot = guard.clone();
     guard.push(server);
-    let _ = save_mcp_servers(&guard);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
+            save_mcp_servers(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("mcp_servers", &error).into_response();
+    }
     (
         StatusCode::CREATED,
         Json(json!({ "id": id, "status": "registered" })),
@@ -667,13 +666,14 @@ pub(crate) async fn delete_mcp_server_handler(
         )
             .into_response();
     };
+    let snapshot = servers.clone();
     servers.remove(position);
-    if let Err(error) = save_mcp_servers(&servers) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "failed to persist catalog MCP servers", "message": error.to_string()})),
-        )
-            .into_response();
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *servers, &snapshot, |catalog| {
+            save_mcp_servers(catalog)
+        })
+    {
+        return super::config::catalog_store_failure("mcp_servers", &error).into_response();
     }
     StatusCode::NO_CONTENT.into_response()
 }

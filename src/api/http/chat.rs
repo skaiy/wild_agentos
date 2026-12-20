@@ -1753,10 +1753,17 @@ async fn agent_is_published(state: &Arc<AppState>, id: &str, tenant: &str) -> Op
 /// 更新命中密钥的 last_used_at 并落盘。
 async fn touch_key_last_used(state: &Arc<AppState>, key_id: &str) {
     let mut keys = state.api_keys.write().await;
+    let snapshot = keys.clone();
     if let Some(k) = keys.iter_mut().find(|k| k.id == key_id) {
         k.last_used_at = Some(chrono::Utc::now().to_rfc3339());
     }
-    let _ = api_gov::save_api_keys(&keys);
+    if let Err(error) =
+        crate::utils::atomic_file::commit_after_store(&mut *keys, &snapshot, |catalog| {
+            api_gov::save_api_keys(catalog)
+        })
+    {
+        tracing::error!(error = %error, "failed to persist api key last_used_at");
+    }
 }
 
 /// 写一条对外调用审计（异步 fs 追加）。
