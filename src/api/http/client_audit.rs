@@ -33,7 +33,7 @@
 //! | `attrs` nesting | 8 levels |
 //! | Identifier length | 1–128 characters |
 //! | `ts` window | 7 days in the past, 5 minutes in the future |
-//! | Query page | default 200, max 1000 |
+//! | Query page | `limit` default 200, max 1000 (`0` is an empty page); `offset` default 0 |
 //!
 //! `ts` may be Unix seconds, Unix milliseconds (integers `>= 1_000_000_000_000`),
 //! a decimal string of either, or an RFC 3339 timestamp.
@@ -51,8 +51,10 @@
 //!
 //! `GET /api/v1/audit/client-events` uses the existing control-plane DA gate
 //! and returns only the caller's tenant and project. Filters are combined
-//! with AND. Bad lines in the log are skipped so an older or partial line
-//! cannot fail the read.
+//! with AND, then the matching rows are ordered and sliced by `offset` and
+//! `limit`. The response reports `total` (matches before the slice) and
+//! `next_offset` (`null` when this page is the last). Bad lines in the log
+//! are skipped so an older or partial line cannot fail the read.
 //!
 //! # Compatibility
 //!
@@ -178,7 +180,9 @@ const ERR_INVALID_QUERY: &str = "invalid_query";
 // `payload_too_large` — body longer than `MAX_BODY_BYTES` (413).
 // `store_failed` — the append or the read hit an I/O error (500).
 // `invalid_query` — empty filter, disagreeing aliases, or `from` > `to` (400).
-// `invalid query string` — the shared parser rejected the query (400).
+// `invalid query string` — the shared parser rejected the query, including
+// a negative, fractional, or non-numeric `limit` or `offset` (400).
+// The body is that error name only. Parameter values are not copied in.
 // `forbidden` — query caller failed the DA role check (403).
 //
 // Element-level failures leave siblings untouched:
@@ -250,9 +254,15 @@ const ERR_INVALID_QUERY: &str = "invalid_query";
 // `task_id`, `file_id`, and `version` compare the extracted attr, not
 // a deep search. A JSON number version is stored with `Display` of the
 // serde number (`3` stays `3`). `limit` defaults to 200 and clamps at
-// 1000. Order is `ts`, then `received_at`, then `id`, all descending.
-// Rows whose tenant or project differ from the caller are dropped
-// before filters run, so a filter cannot be used to probe another scope.
+// 1000. `0` is an empty page. `offset` defaults to 0 and skips that
+// many matching rows after the sort. An offset at or past the match
+// count is an empty page, not an error. Order is `ts`, then
+// `received_at`, then `id`, all descending. `count` is the page length.
+// `total` is the match count before the slice. `next_offset` is the
+// next skip when `limit` is positive and rows remain; otherwise it is
+// absent (`null`). Rows whose tenant or project differ from the caller
+// are dropped before filters run, so a filter or a page cannot be used
+// to probe another scope.
 //
 // Read-compat rule:
 // each line is decoded on its own. Invalid UTF-8 bytes in the file are
@@ -355,6 +365,7 @@ struct EventFilter {
     session_id: Option<String>,
     event_type: Option<String>,
     limit: usize,
+    offset: usize,
 }
 
 /// Raw query. Aliases exist so either spelling from the proposal hits.
@@ -374,6 +385,18 @@ struct ClientEventQuery {
     #[serde(rename = "type")]
     event_type: Option<String>,
     limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+/// One page of a filtered query. `offset` is the requested skip, including
+/// a skip past `total`. `next_offset` is set only when a later page would
+/// contain at least one row.
+struct EventPage {
+    records: Vec<ClientAuditRecord>,
+    total: usize,
+    offset: usize,
+    limit: usize,
+    next_offset: Option<usize>,
 }
 
 /// Append-only log. Kept out of `api_audit.jsonl` on purpose.
@@ -588,6 +611,8 @@ enum Outcome {
 /// The gate is the same DA check as `GET /api/v1/api-audit`: verified JWT,
 /// explicit tenant and project, and the DA role. The write scope is not
 /// sufficient to read. The query string is parsed only after that gate.
+/// `offset` and `limit` select a page of the filtered rows. They do not
+/// widen the tenant or project check.
 pub(crate) async fn list_client_events_handler(
     identity: UserIdentity,
     RawQuery(raw): RawQuery,
@@ -606,21 +631,34 @@ pub(crate) async fn list_client_events_handler(
     let Some(claims) = identity.isolation_claims() else {
         return unauthorized("client audit query");
     };
-    let records = match with_client_audit_lock(|| query_records(claims, &filter)) {
-        Ok(records) => records,
+    let page = match with_client_audit_lock(|| query_records(claims, &filter)) {
+        Ok(page) => page,
         Err(error) => {
             tracing::warn!(error = %error, "client audit read failed");
             return store_failed();
         }
     };
-    let body = match serde_json::to_value(&records) {
+    let count = page.records.len();
+    let records = match serde_json::to_value(&page.records) {
         Ok(value) => value,
         Err(error) => {
             tracing::warn!(error = %error, "client audit response encode failed");
             return store_failed();
         }
     };
-    Json(json!({ "count": records.len(), "records": body })).into_response()
+    let next_offset = match page.next_offset {
+        Some(offset) => json!(offset),
+        None => Value::Null,
+    };
+    Json(json!({
+        "count": count,
+        "total": page.total,
+        "offset": page.offset,
+        "limit": page.limit,
+        "next_offset": next_offset,
+        "records": records,
+    }))
+    .into_response()
 }
 
 /// Service-token gate for ingest.
@@ -1158,11 +1196,12 @@ fn record_is_readable(record: &ClientAuditRecord) -> bool {
         && !record.id.is_empty()
 }
 
-/// Filters to the caller's scope, applies the query, and returns the newest page.
-fn query_records(
-    claims: &IsolationClaims,
-    filter: &EventFilter,
-) -> std::io::Result<Vec<ClientAuditRecord>> {
+/// Filters to the caller's scope, applies the query, and returns one page.
+///
+/// Scope is applied before filters, and the page is applied after the
+/// sort. `offset` past the last match yields an empty `records` list
+/// with `total` still equal to the match count.
+fn query_records(claims: &IsolationClaims, filter: &EventFilter) -> std::io::Result<EventPage> {
     let mut records = read_records()?;
     records.retain(|record| in_scope(record, claims) && matches_filter(record, filter));
     records.sort_by(|left, right| {
@@ -1172,8 +1211,27 @@ fn query_records(
             .then(right.received_at.cmp(&left.received_at))
             .then(right.id.cmp(&left.id))
     });
+    let total = records.len();
+    let start = filter.offset.min(total);
+    if start > 0 {
+        records.drain(..start);
+    }
     records.truncate(filter.limit);
-    Ok(records)
+    // `start + len` cannot pass `total`: the slice begins at `start` and
+    // is no longer than the rows that remain.
+    let end = start.saturating_add(records.len());
+    let next_offset = if filter.limit > 0 && end < total {
+        Some(end)
+    } else {
+        None
+    };
+    Ok(EventPage {
+        records,
+        total,
+        offset: filter.offset,
+        limit: filter.limit,
+        next_offset,
+    })
 }
 
 /// A row is visible only when both tenant and project match the caller.
@@ -1283,6 +1341,7 @@ impl EventFilter {
             session_id,
             event_type,
             limit: query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
+            offset: query.offset.unwrap_or(0),
         })
     }
 }
@@ -1496,8 +1555,11 @@ mod tests {
     //   window that keeps `account-new` and drops `account-old` is the
     //   same window `from`/`to` would use.
     // - Omitting `limit` is the default of 200, not "no limit".
+    //   `total` is every readable row. `next_offset` is 200.
     // - `limit=1000` is the largest page. `limit=1001` is clamped to
-    //   that same page, so both responses have count 1000.
+    //   that same page, so both responses have count 1000 and `limit` 1000.
+    // - `offset=1000` returns the one remaining row. `offset=1001` is an
+    //   empty page with `total` unchanged.
     //
     // How the attr-size fixture is built:
     // `{"blob":""}` is measured, then the string is filled so the compact
@@ -2193,10 +2255,364 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(found["count"], 1);
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["offset"], 0);
+        assert_eq!(found["limit"], DEFAULT_LIMIT);
+        assert!(found["next_offset"].is_null());
         assert_eq!(found["records"][0]["tenant_id"], "tenant-a");
         assert_eq!(found["records"][0]["project_id"], "project-a");
         assert_eq!(found["records"][0]["service_id"], "gateway");
         shutdown.cancel();
+    }
+
+    // Pages and filters on the production router, not the slim `router()`.
+    // Five rows share one tenant and project. Their `ts` values differ, so
+    // the descending order does not depend on id assignment.
+    // `limit=2` walks `next_offset` until it is null and covers each `ts`
+    // once. `limit=0` is an empty page with `total` still 5. `limit=1001`
+    // is clamped to 1000 in the response. An offset past `total` is an
+    // empty page, not an error.
+    // Account, time, and object filters are AND, including `device_id` and
+    // `session_id`. The page is taken after that filter.
+    // A negative `offset` is `invalid query string` and the body does not
+    // contain the account parameter. The write token and a caller in
+    // another tenant or project still cannot read. The POST response stays
+    // the `results` array.
+    #[tokio::test]
+    async fn production_router_pages_account_time_and_object_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = TestEnv::acquire(dir.path());
+        let state = crate::api::http::control_plane_route_auth_tests::test_state(dir.path());
+        let shutdown = state.shutdown.clone();
+        struct CancelOnDrop(tokio_util::sync::CancellationToken);
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                self.0.cancel();
+            }
+        }
+        let _cancel = CancelOnDrop(shutdown);
+        let app = crate::api::http::build_router(
+            state.core.clone(),
+            state.gateway.clone(),
+            state.kg_store.clone(),
+            json!({}),
+            state.agents_info.clone(),
+            state.vector_store.clone(),
+            None,
+            None,
+            crate::config::OnlineCorpusWatcherSettings::default(),
+            _cancel.0.clone(),
+        );
+        let now = unix_now();
+        let writer = service_token("tenant-a", "project-a");
+        let batch = json!([
+            event(
+                "upload",
+                "account-a",
+                "device-1",
+                "session-1",
+                now - 30,
+                json!({"task_id": "task-9", "file_id": "file-9", "version": 3}),
+            ),
+            event(
+                "hitl_approve",
+                "account-a",
+                "device-1",
+                "session-1",
+                now - 10,
+                json!({"task_id": "task-9", "file_id": "file-9", "version": 3}),
+            ),
+            event(
+                "upload",
+                "account-a",
+                "device-2",
+                "session-9",
+                now - 20,
+                json!({"task_id": "task-9", "file_id": "file-9", "version": 3}),
+            ),
+            event(
+                "upload",
+                "account-b",
+                "device-1",
+                "session-1",
+                now - 15,
+                json!({"task_id": "task-9", "file_id": "file-9", "version": 3}),
+            ),
+            event(
+                "login",
+                "account-a",
+                "device-1",
+                "session-1",
+                now - 5,
+                json!({}),
+            ),
+        ]);
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/api/v1/audit/client-events",
+            Some(&writer),
+            Some(batch),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(accepted_ids(&body).len(), 5);
+        assert!(body.get("total").is_none(), "{body}");
+        assert!(body.get("records").is_none(), "{body}");
+
+        let reader = reader_token("tenant-a", "project-a");
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 5);
+        assert_eq!(found["total"], 5);
+        assert_eq!(found["offset"], 0);
+        assert_eq!(found["limit"], DEFAULT_LIMIT);
+        assert!(found["next_offset"].is_null());
+
+        let mut seen_ts = Vec::new();
+        let mut offset = 0u64;
+        for _ in 0..4 {
+            let (status, found) = send(
+                &app,
+                "GET",
+                &format!("/api/v1/audit/client-events?limit=2&offset={offset}"),
+                Some(&reader),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{found}");
+            assert_eq!(found["total"], 5, "{found}");
+            assert_eq!(found["offset"], offset, "{found}");
+            assert_eq!(found["limit"], 2, "{found}");
+            let records = found["records"].as_array().unwrap();
+            assert_eq!(found["count"], records.len(), "{found}");
+            for record in records {
+                seen_ts.push(record["ts"].as_i64().unwrap());
+            }
+            if found["next_offset"].is_null() {
+                break;
+            }
+            let next = found["next_offset"].as_u64().unwrap();
+            assert_eq!(records.len(), 2, "{found}");
+            assert_eq!(next, offset + 2, "{found}");
+            offset = next;
+        }
+        assert_eq!(
+            seen_ts,
+            vec![now - 5, now - 10, now - 15, now - 20, now - 30]
+        );
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?limit=0",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 0);
+        assert_eq!(found["total"], 5);
+        assert_eq!(found["limit"], 0);
+        assert!(found["next_offset"].is_null());
+        assert!(found["records"].as_array().unwrap().is_empty());
+        assert!(!found.to_string().contains("account-a"));
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?limit=1001",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 5);
+        assert_eq!(found["total"], 5);
+        assert_eq!(found["limit"], MAX_LIMIT);
+        assert!(found["next_offset"].is_null());
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?offset=9",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 0);
+        assert_eq!(found["total"], 5);
+        assert_eq!(found["offset"], 9);
+        assert_eq!(found["limit"], DEFAULT_LIMIT);
+        assert!(found["next_offset"].is_null());
+
+        let object_page = format!(
+            "/api/v1/audit/client-events?account_id=account-a&device_id=device-1&session_id=session-1&task_id=task-9&file_id=file-9&version=3&from={}&to={}&limit=1",
+            now - 40,
+            now
+        );
+        let (status, found) = send(&app, "GET", &object_page, Some(&reader), None).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["total"], 2);
+        assert_eq!(found["offset"], 0);
+        assert_eq!(found["limit"], 1);
+        assert_eq!(found["next_offset"], 1);
+        assert_eq!(found["records"][0]["type"], "hitl_approve");
+        assert_eq!(found["records"][0]["account_id"], "account-a");
+        assert_eq!(found["records"][0]["device_id"], "device-1");
+        assert_eq!(found["records"][0]["session_id"], "session-1");
+        assert_eq!(found["records"][0]["task_id"], "task-9");
+        assert_eq!(found["records"][0]["file_id"], "file-9");
+        assert_eq!(found["records"][0]["version"], "3");
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            &format!("{object_page}&offset=1"),
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["total"], 2);
+        assert_eq!(found["offset"], 1);
+        assert!(found["next_offset"].is_null());
+        assert_eq!(found["records"][0]["type"], "upload");
+        assert_eq!(found["records"][0]["ts"], now - 30);
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            &format!("/api/v1/audit/client-events?from={}&to={}", now - 12, now),
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["total"], 2);
+        assert_eq!(found["records"][0]["ts"], now - 5);
+        assert_eq!(found["records"][1]["ts"], now - 10);
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?subject=account-b",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["records"][0]["account_id"], "account-b");
+        assert_eq!(found["records"][0]["device_id"], "device-1");
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?device_id=device-2&session_id=session-9",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["total"], 1);
+        assert_eq!(found["records"][0]["account_id"], "account-a");
+        assert_eq!(found["records"][0]["ts"], now - 20);
+
+        let (status, body) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?offset=-1&account_id=account-do-not-echo",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "invalid query string");
+        assert_eq!(body.as_object().unwrap().len(), 1);
+        assert!(!body.to_string().contains("account-do-not-echo"));
+
+        let (status, body) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?limit=-1",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "invalid query string");
+
+        let (status, body) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?offset=1.5",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "invalid query string");
+
+        let (status, body) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?from=9&to=1&account_id=account-do-not-echo",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], ERR_INVALID_QUERY);
+        assert!(!body.to_string().contains("account-do-not-echo"));
+
+        let (status, body) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?account_id=account-a",
+            Some(&writer),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], "forbidden");
+        assert_eq!(body["required_role"], "DA");
+        assert!(!body.to_string().contains("account-a"));
+        assert!(!body.to_string().contains("task-9"));
+
+        let (status, body) = send(&app, "GET", "/api/v1/audit/client-events", None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["error"], "verified_isolation_claims_required");
+
+        for (tenant, project) in [("tenant-b", "project-a"), ("tenant-a", "project-b")] {
+            let other = reader_token(tenant, project);
+            let (status, found) = send(
+                &app,
+                "GET",
+                "/api/v1/audit/client-events",
+                Some(&other),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{tenant}/{project} {found}");
+            assert_eq!(found["count"], 0, "{tenant}/{project}");
+            assert_eq!(found["total"], 0, "{tenant}/{project}");
+            assert!(
+                !found.to_string().contains("account-a"),
+                "{tenant}/{project}"
+            );
+            assert!(!found.to_string().contains("task-9"), "{tenant}/{project}");
+        }
     }
 
     /// `(key, rejected)`. `rejected` is true when the item must not be stored.
@@ -2992,6 +3408,8 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{found}");
         assert_eq!(found["count"], 1);
+        assert_eq!(found["total"], 1);
+        assert!(found["next_offset"].is_null());
         assert_eq!(found["records"][0]["account_id"], "account-new");
 
         // Fill past the default page and past the max page.
@@ -3033,6 +3451,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{found}");
         assert_eq!(found["count"], DEFAULT_LIMIT);
+        assert_eq!(found["total"], MAX_LIMIT + 1);
+        assert_eq!(found["offset"], 0);
+        assert_eq!(found["limit"], DEFAULT_LIMIT);
+        assert_eq!(found["next_offset"], DEFAULT_LIMIT);
 
         let (status, found) = send(
             &app,
@@ -3044,6 +3466,9 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{found}");
         assert_eq!(found["count"], MAX_LIMIT);
+        assert_eq!(found["total"], MAX_LIMIT + 1);
+        assert_eq!(found["limit"], MAX_LIMIT);
+        assert_eq!(found["next_offset"], MAX_LIMIT);
 
         let (status, found) = send(
             &app,
@@ -3055,6 +3480,40 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{found}");
         assert_eq!(found["count"], MAX_LIMIT);
+        assert_eq!(found["limit"], MAX_LIMIT);
+        assert_eq!(found["next_offset"], MAX_LIMIT);
+
+        // The row past the maximum page is still reachable. `limit=1001`
+        // was clamped, so this page starts where that page stopped.
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?limit=1000&offset=1000",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["total"], MAX_LIMIT + 1);
+        assert_eq!(found["offset"], MAX_LIMIT);
+        assert_eq!(found["limit"], MAX_LIMIT);
+        assert!(found["next_offset"].is_null());
+
+        let (status, found) = send(
+            &app,
+            "GET",
+            "/api/v1/audit/client-events?offset=1001",
+            Some(&reader),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["count"], 0);
+        assert_eq!(found["total"], MAX_LIMIT + 1);
+        assert_eq!(found["offset"], MAX_LIMIT + 1);
+        assert!(found["next_offset"].is_null());
+        assert!(found["records"].as_array().unwrap().is_empty());
     }
 
     // `camel_access_token_is_rejected_and_not_stored` posts one login whose
@@ -3062,9 +3521,10 @@ mod tests {
     // the item is `sensitive_attr`, the field name is echoed, the value is
     // not, and the jsonl file is not created.
     // `query_limit_zero_is_empty_and_nine_returns_nine` stores twelve rows.
-    // `limit=0` is an empty page (count 0), not the default of 200.
-    // `limit=9` returns nine rows, because nine is below both the default
-    // and the cap of 1000.
+    // `limit=0` is an empty page (count 0, total 12, next_offset null),
+    // not the default of 200.
+    // `limit=9` returns nine rows and next_offset 9, because nine is below
+    // both the default and the cap of 1000.
     // `body_of_exactly_one_mib_is_accepted` pads a valid batch with trailing
     // spaces until the body length is 1048576. The comparison is `>`, so
     // that length is stored. One byte more is the existing 413 test.
@@ -3149,6 +3609,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{found}");
         assert_eq!(found["count"], 0);
+        assert_eq!(found["total"], 12);
+        assert_eq!(found["offset"], 0);
+        assert_eq!(found["limit"], 0);
+        assert!(found["next_offset"].is_null());
         assert_eq!(found["records"].as_array().unwrap().len(), 0);
 
         // Nine is under the default of 200, so the handler returns nine rows.
@@ -3162,6 +3626,9 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{found}");
         assert_eq!(found["count"], 9);
+        assert_eq!(found["total"], 12);
+        assert_eq!(found["limit"], 9);
+        assert_eq!(found["next_offset"], 9);
         assert_eq!(found["records"].as_array().unwrap().len(), 9);
     }
 

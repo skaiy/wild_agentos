@@ -43,7 +43,7 @@ Same gate as `GET /api/v1/api-audit`:
 - Any other caller, including a service token that only has the write scope → `403 forbidden`
 
 Results are limited to `tenant_id` and `project_id` from those claims.
-Another tenant's rows are omitted. The response is an empty page, not an error.
+Another tenant's rows are omitted. The response is an empty page (`count` 0, `total` 0), not an error.
 
 ## 3. Event types
 
@@ -168,7 +168,9 @@ Client audit rejects the item instead of storing a redacted copy. The guard audi
 
 ## 7. Query parameters
 
-All filters are AND. Names are exact. `account_id` / `subject` must be equal when both are set; same for `from` / `start` and `to` / `end`. An empty string is `400 invalid_query`. A non-integer where a number is required is `400` with `error` `invalid query string` (the shared query parser). `from` greater than `to` is `400 invalid_query`.
+All filters are AND, then the matching rows are sorted and sliced into a page. Names are exact. `account_id` / `subject` must be equal when both are set; same for `from` / `start` and `to` / `end`. An empty string is `400 invalid_query`. A non-integer where a number is required is `400` with `error` `invalid query string` (the shared query parser). That includes a negative, fractional, or non-numeric `limit` or `offset`. `from` greater than `to` is `400 invalid_query`. Those error bodies contain the error name only. They do not repeat parameter values.
+
+These parameters do not change the authorization in §2.
 
 | Parameter | Alias | Meaning |
 | --- | --- | --- |
@@ -181,13 +183,20 @@ All filters are AND. Names are exact. `account_id` / `subject` must be equal whe
 | `device_id` | | Exact device |
 | `session_id` | | Exact session |
 | `type` | | Exact event type |
-| `limit` | | Page size. Default 200. Values above 1000 are clamped to 1000. `0` returns an empty page |
+| `limit` | | Page size. Default 200. `0` returns an empty page (`count` 0, `next_offset` null) and still reports `total`. Values above 1000 are clamped to 1000. The applied size is returned as `limit` |
+| `offset` | | Matching rows to skip after the sort. Default 0. An offset at or past `total` returns an empty page. The response `offset` is the requested skip |
 
-Rows are ordered by `ts` descending, then `received_at` descending, then `id` descending.
+Rows are ordered by `ts` descending, then `received_at` descending, then `id` descending. `offset` and `limit` apply after that order.
+
+`count` is the number of records in this page. `total` is the number of rows in the caller's tenant and project that match the filters, before the page is cut. `next_offset` is the `offset` to request for the following page. It is `null` when `limit` is 0, when `offset` is at or past `total`, or when this page already includes the last match. Repeating the same filters and following `next_offset` visits each current match once. A row appended later can sort ahead of rows already read, because newer `ts` values come first.
 
 ```json
 {
   "count": 1,
+  "total": 1,
+  "offset": 0,
+  "limit": 200,
+  "next_offset": null,
   "records": [
     {
       "id": "…",
