@@ -747,6 +747,14 @@ async fn run_invocation(
     // Store row left `queued`; wake peers that were waiting for a new FIFO head.
     scheduler.notify().notify_waiters();
 
+    // The cancel route fires this token and the bus stop-gate. Drop the
+    // registration when this function returns, including on early exit
+    // after the run has been spawned and awaited below.
+    let _run = crate::core::event_bus::RegisteredRun::arm(
+        core.events.clone(),
+        &task_iri,
+        cancellation.clone(),
+    );
     let spec = TaskExecSpec {
         prompt,
         system_prompt: invocation

@@ -314,7 +314,12 @@ pub(crate) async fn stream_task_handler(
             };
             let task_iri = spec.task_iri.clone();
             let cancellation = spec.cancellation.clone();
+            // The cancel route fires this token. Register it before the spawn
+            // so a cancel that arrives as the task starts still reaches it.
+            event_bus.register_run(&task_iri, cancellation.clone());
             let task_events = event_bus.clone();
+            let finish_bus = event_bus.clone();
+            let finish_task = task_iri.clone();
             let shutdown = state.shutdown.clone();
             tokio::spawn(async move {
                 let execution = tokio::spawn(async move {
@@ -351,6 +356,7 @@ pub(crate) async fn stream_task_handler(
                         }
                     }
                 }
+                finish_bus.finish_run(&finish_task);
             });
         }
         None => {
@@ -390,6 +396,15 @@ pub(crate) async fn stream_task_handler(
                     // Caller-posted events are not execution state.
                     if event.source_agent_iri.starts_with("external:") {
                         continue;
+                    }
+                    // Kernel cancel: one termination frame, then close.
+                    // The payload is `{task_id, reason, ts}`.
+                    if let Some(sse_event) = super::task_cancel::sse_if_cancel_for(
+                        &event,
+                        &task_iri_clone,
+                    ) {
+                        yield Ok(sse_event);
+                        break;
                     }
 
                     if let Some(sse_event) = convert_event_to_sse(&event) {
@@ -2259,5 +2274,605 @@ mod tests {
         } else {
             std::env::remove_var(name);
         }
+    }
+
+    // Acceptance coverage for `POST /api/v1/tasks/{task_id}/cancel`:
+    //
+    // * A running stream task changes to `cancelled`, the SSE body contains
+    //   one `task.cancelled` frame (`task_id`, `reason`, `ts`), and the audit
+    //   log gains exactly one `task.cancel` line with `result=cancelled`.
+    // * Cancelling that task again returns the same status, writes
+    //   `already_cancelled`, and does not publish a second bus event.
+    // * A completed task returns `completed` and is not rewritten.
+    // * Another tenant's token and a missing id return the same 404 bytes.
+    // * No token is 401, before the body is interpreted as a scope.
+    // * `reason` longer than 512 scalars is 400 `reason_too_long`.
+    // * A non-string `reason` is 400 `invalid_reason`.
+    // * Body and query `tenant_id` / `project_id` do not select the task.
+    // * List and status readers echo `cancelled` and an unknown status
+    //   string without treating it as a parse failure.
+    //
+    // The audit file is redirected with `AGENTOS_DATA_DIR` because
+    // `append_audit` is process-global. The guard below restores the
+    // previous directory even if an assertion panics.
+    /// Points `AGENTOS_DATA_DIR` at a private directory for the audit log.
+    ///
+    /// Restores the previous value on drop, including when a test panics.
+    /// Callers hold `TEST_ENV_LOCK` so no other test reads the variable.
+    struct AuditDir {
+        previous: Option<std::ffi::OsString>,
+        dir: tempfile::TempDir,
+    }
+
+    impl AuditDir {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("audit dir");
+            let previous = std::env::var_os("AGENTOS_DATA_DIR");
+            std::env::set_var("AGENTOS_DATA_DIR", dir.path());
+            Self { previous, dir }
+        }
+
+        fn lines(&self) -> Vec<Value> {
+            let path = self.dir.path().join("api_audit.jsonl");
+            let raw = std::fs::read_to_string(path).unwrap_or_default();
+            raw.lines()
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_str(line).expect("audit json"))
+                .collect()
+        }
+    }
+
+    impl Drop for AuditDir {
+        fn drop(&mut self) {
+            restore_env("AGENTOS_DATA_DIR", self.previous.take());
+        }
+    }
+
+    /// Executor that stays inside `execute` until the cancel token fires.
+    struct HoldExecutor;
+
+    #[async_trait::async_trait]
+    impl crate::api::http::TaskExecutor for HoldExecutor {
+        async fn execute(
+            &self,
+            spec: crate::api::http::TaskExecSpec,
+        ) -> crate::api::http::TaskOutcome {
+            // The cancel route cancels this token. Returning `cancelled`
+            // matches the executor contract: no second terminal event.
+            spec.cancellation.cancelled().await;
+            crate::api::http::TaskOutcome::cancelled(None)
+        }
+    }
+
+    fn hold_state() -> Arc<AppState> {
+        let mut state = Arc::try_unwrap(test_state()).ok().expect("unique state");
+        state.task_executor = Some(Arc::new(HoldExecutor));
+        Arc::new(state)
+    }
+
+    fn cancel_router(state: Arc<AppState>) -> Router {
+        Router::new()
+            .route(
+                "/api/v1/tasks/:task_id/cancel",
+                post(crate::api::http::task_cancel::cancel_task_handler).layer(
+                    axum::extract::DefaultBodyLimit::max(
+                        crate::api::http::task_cancel::CANCEL_BODY_MAX_BYTES,
+                    ),
+                ),
+            )
+            .route("/api/v1/tasks/stream", post(stream_task_handler))
+            .route("/api/v1/tasks", get(list_tasks_handler))
+            .route("/api/v1/tasks/:task_iri", get(get_task_handler))
+            .route(
+                "/api/v1/tasks/:task_iri/status",
+                get(get_realtime_status_handler),
+            )
+            .with_state(state)
+    }
+
+    fn cancel_uri(task_iri: &str) -> String {
+        format!("/api/v1/tasks/{}/cancel", encode_path_segment(task_iri))
+    }
+
+    async fn owned_task(state: &AppState, tenant: &str, project: &str, input: &str) -> String {
+        let claims = IsolationClaims::from_verified(tenant, project, "actor").unwrap();
+        state
+            .core
+            .init_task_with_claims(input, None, None, Some("test-user"), None, &claims)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn cancel_running_task_emits_one_termination_event_and_one_audit() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let _audit = AuditDir::new();
+        let state = hold_state();
+        let router = cancel_router(state.clone());
+        let token = jwt("tenant-a", "project-a");
+        let task = owned_task(&state, "tenant-a", "project-a", "keep going").await;
+        let stream_router = router.clone();
+        let stream_task = task.clone();
+        let stream_token = token.clone();
+        // The body is read on this task. Cancel runs only after the handler
+        // has subscribed and registered the run token (`has_run`).
+        let stream = tokio::spawn(async move {
+            let response = stream_router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/tasks/stream")
+                        .header("authorization", format!("Bearer {stream_token}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({"prompt": "keep going", "task_iri": stream_task}).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8(bytes.to_vec()).unwrap())
+        });
+        // `has_run` flips only after the handler has subscribed and stored
+        // the token. Cancelling earlier would set the stop flag and then
+        // the handler would register a fresh, uncancelled token.
+        let ready = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !state.core.events.has_run(&task) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(ready.is_ok(), "stream did not register the run");
+        let response = post_json(
+            &router,
+            &cancel_uri(&task),
+            Some(&token),
+            json!({"reason": "operator stop", "tenant_id": "ignored", "project_id": "ignored"}),
+        )
+        .await;
+        let (status, body) = response_json(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["task_id"], task);
+        assert_eq!(body["status"], "cancelled");
+        let (stream_status, sse) = tokio::time::timeout(std::time::Duration::from_secs(5), stream)
+            .await
+            .expect("stream timed out")
+            .unwrap();
+        assert_eq!(stream_status, StatusCode::OK, "{sse}");
+        assert!(sse.contains("event: task.cancelled"), "{sse}");
+        assert!(sse.contains(&format!("\"task_id\":\"{task}\"")), "{sse}");
+        assert!(sse.contains("\"reason\":\"operator stop\""), "{sse}");
+        assert!(sse.contains("\"ts\":"), "{sse}");
+        assert!(!sse.contains("event: task_completed"), "{sse}");
+        assert!(!sse.contains("event: task_failed"), "{sse}");
+        let audits = _audit.lines();
+        assert_eq!(audits.len(), 1, "{audits:?}");
+        assert_eq!(audits[0]["action"], "task.cancel");
+        assert_eq!(audits[0]["sub"], "test-user");
+        assert_eq!(audits[0]["tenant_id"], "tenant-a");
+        assert_eq!(audits[0]["project_id"], "project-a");
+        assert_eq!(audits[0]["task_id"], task);
+        assert_eq!(audits[0]["reason"], "operator stop");
+        assert_eq!(audits[0]["result"], "cancelled");
+        let child = format!("{task}/node_after_cancel");
+        let write = state.core.blackboard.write_node(
+            &child,
+            r#"{"@type":"Note","summary":"too late"}"#,
+            &state.core.config,
+        );
+        assert!(
+            write.is_err(),
+            "a closed task must reject later node writes"
+        );
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    #[tokio::test]
+    async fn repeat_cancel_keeps_cancelled_and_does_not_emit_again() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let audit = AuditDir::new();
+        let state = test_state();
+        let router = cancel_router(state.clone());
+        let token = jwt("tenant-a", "project-a");
+        let task = owned_task(&state, "tenant-a", "project-a", "once").await;
+        let first = post_json(&router, &cancel_uri(&task), Some(&token), json!({})).await;
+        let (status, body) = response_json(first).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "cancelled");
+        let mut rx = state.core.events.subscribe();
+        let second = post_json(
+            &router,
+            &format!("{}?tenant_id=other&project_id=other", cancel_uri(&task)),
+            Some(&token),
+            json!({"reason": "again"}),
+        )
+        .await;
+        let (status, body) = response_json(second).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "cancelled");
+        assert!(
+            rx.try_recv().is_err(),
+            "a second cancel must not publish another termination event"
+        );
+        let audits = audit.lines();
+        assert_eq!(audits.len(), 2, "{audits:?}");
+        assert_eq!(audits[1]["result"], "already_cancelled");
+        assert_eq!(audits[1]["reason"], "again");
+        let (status, listed) = get_at(&router, "/api/v1/tasks", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        let row = listed["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["task_iri"] == task)
+            .expect("cancelled task stays listed");
+        assert_eq!(row["status"], "cancelled");
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    #[tokio::test]
+    async fn cancel_of_completed_task_returns_the_stored_status() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let audit = AuditDir::new();
+        let state = test_state();
+        let router = cancel_router(state.clone());
+        let token = jwt("tenant-a", "project-a");
+        let task = owned_task(&state, "tenant-a", "project-a", "done").await;
+        state
+            .core
+            .blackboard
+            .archive_completed_task(&task)
+            .expect("archive");
+        let mut rx = state.core.events.subscribe();
+        let response = post_json(&router, &cancel_uri(&task), Some(&token), json!({})).await;
+        let (status, body) = response_json(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["task_id"], task);
+        assert_eq!(body["status"], "completed");
+        assert!(rx.try_recv().is_err());
+        let stored = state.core.read_node(&task).await.unwrap().unwrap();
+        let doc: Value = serde_json::from_str(&stored.json_ld).unwrap();
+        assert_eq!(doc["status"], "completed");
+        assert_eq!(doc["read_only"], true);
+        assert!(doc.get("cancelled_at").is_none());
+        let audits = audit.lines();
+        assert_eq!(audits.len(), 1, "{audits:?}");
+        assert_eq!(audits[0]["result"], "already_completed");
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    #[tokio::test]
+    async fn cancel_hides_other_scopes_and_rejects_missing_tokens() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let _audit = AuditDir::new();
+        let state = test_state();
+        let router = cancel_router(state.clone());
+        let owner = jwt("tenant-a", "project-a");
+        let other = jwt("tenant-b", "project-b");
+        let task = owned_task(&state, "tenant-a", "project-a", "private").await;
+        let missing = post_json(
+            &router,
+            &cancel_uri("iri://task_missing"),
+            Some(&other),
+            json!({"reason": "nope"}),
+        )
+        .await;
+        let foreign = post_json(
+            &router,
+            &cancel_uri(&task),
+            Some(&other),
+            json!({"reason": "nope"}),
+        )
+        .await;
+        let missing_status = missing.status();
+        let foreign_status = foreign.status();
+        let missing_body = to_bytes(missing.into_body(), usize::MAX).await.unwrap();
+        let foreign_body = to_bytes(foreign.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(missing_status, StatusCode::NOT_FOUND);
+        assert_eq!(foreign_status, StatusCode::NOT_FOUND);
+        // Byte-identical 404s: a foreign task must not be distinguishable
+        // from an id that was never created. The body also must not echo
+        // the task text.
+        assert_eq!(missing_body, foreign_body);
+        assert!(!String::from_utf8_lossy(&foreign_body).contains("private"));
+        let anonymous = post_json(&router, &cancel_uri(&task), None, json!({})).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let (status, body) =
+            response_json(post_json(&router, &cancel_uri(&task), Some(&owner), json!({})).await)
+                .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "cancelled");
+        let long = "x".repeat(513);
+        let too_long = post_json(
+            &router,
+            &cancel_uri(&task),
+            Some(&owner),
+            json!({"reason": long}),
+        )
+        .await;
+        let (status, body) = response_json(too_long).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "reason_too_long");
+        assert_eq!(body["max_chars"], 512);
+        let bad = post_json(
+            &router,
+            &cancel_uri(&task),
+            Some(&owner),
+            json!({"reason": 7}),
+        )
+        .await;
+        let (status, body) = response_json(bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "invalid_reason");
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    #[tokio::test]
+    async fn readers_accept_cancelled_and_unknown_statuses() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let state = test_state();
+        let router = cancel_router(state.clone());
+        let token = jwt("tenant-a", "project-a");
+        let future = owned_task(&state, "tenant-a", "project-a", "future").await;
+        let node = state.core.blackboard.read_node(&future).unwrap().unwrap();
+        let mut doc: Value = serde_json::from_str(&node.json_ld).unwrap();
+        doc["status"] = json!("some-future-status");
+        state
+            .core
+            .blackboard
+            .write_node(&future, &doc.to_string(), &state.core.config)
+            .expect("unknown status is stored, not rejected");
+        let (status, body) = get_at(
+            &router,
+            &format!("/api/v1/tasks/{}/status", encode_path_segment(&future)),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "some-future-status");
+        let (status, listed) = get_at(&router, "/api/v1/tasks", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        let row = listed["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["task_iri"] == future)
+            .unwrap();
+        assert_eq!(row["status"], "some-future-status");
+        let watch =
+            crate::api::http::task_cancel::chat_watch_for_tenant(&state, "tenant-a", Some(&future));
+        assert!(watch.is_some());
+        assert!(crate::api::http::task_cancel::chat_watch_for_tenant(
+            &state,
+            "tenant-b",
+            Some(&future),
+        )
+        .is_none());
+        assert!(crate::api::http::task_cancel::chat_watch_for_tenant(
+            &state,
+            "tenant-a",
+            Some("iri://task_missing"),
+        )
+        .is_none());
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    #[tokio::test]
+    async fn task_cancelled_frame_requires_the_kernel_source() {
+        use crate::core::event_bus::{
+            Event, EventPriority, TASK_CANCELLED_EVENT, TASK_CANCEL_SOURCE,
+        };
+        let payload = r#"{"task_id":"iri://task_x","reason":"stop","ts":"2026-01-01T00:00:00Z"}"#;
+        let kernel = Event {
+            event_id: "evt".into(),
+            task_iri: "iri://task_x".into(),
+            event_type: TASK_CANCELLED_EVENT.into(),
+            source_agent_iri: TASK_CANCEL_SOURCE.into(),
+            payload: payload.into(),
+            payload_json_ld: String::new(),
+            timestamp: chrono::Utc::now(),
+            sequence: 1,
+            type_mask: 0,
+            priority: EventPriority::Normal,
+        };
+        let frame = crate::api::http::task_cancel::sse_if_cancel_for(&kernel, "iri://task_x")
+            .expect("kernel cancel");
+        let body = rendered_sse(frame).await;
+        assert!(body.contains("event: task.cancelled"), "{body}");
+        assert!(body.contains("\"reason\":\"stop\""), "{body}");
+        assert!(body.contains("\"ts\":\"2026-01-01T00:00:00Z\""), "{body}");
+        let mut external = kernel;
+        external.source_agent_iri = "external:http:caller".into();
+        assert!(
+            crate::api::http::task_cancel::sse_if_cancel_for(&external, "iri://task_x").is_none()
+        );
+    }
+
+    async fn post_raw(
+        router: &Router,
+        uri: &str,
+        token: &str,
+        body: String,
+    ) -> axum::response::Response {
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn jwt_as(sub: &str, tenant_id: &str, project_id: &str, roles: &[&str]) -> String {
+        encode(
+            &Header::default(),
+            &JwtClaims {
+                sub: sub.into(),
+                tenant_id: tenant_id.into(),
+                project_id: Some(project_id.into()),
+                roles: roles.iter().map(|role| (*role).to_string()).collect(),
+                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            },
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+        )
+        .unwrap()
+    }
+
+    // Access cases for cancel, all compared as response bytes:
+    //
+    // * A different subject in the same tenant and project, with no DA
+    //   role, gets the same 404 as a missing id. The task stays pending,
+    //   the bus stays quiet, and the audit file gains no line.
+    // * The stored `user_id` (the JWT subject `test-user`) may cancel.
+    // * A different subject with the existing `DA` role and an explicit
+    //   project may cancel a task it does not own.
+    // * That non-owner, asked to cancel an already terminal task, gets
+    //   404 again. The stored status stays `completed` and no audit line
+    //   is added for the refusal.
+    // * The same subject in another project of the same tenant is 404,
+    //   matching the missing-id body. Scope is still tenant plus project.
+    #[tokio::test]
+    async fn cancel_rejects_same_project_non_owner_and_allows_da() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let audit = AuditDir::new();
+        let state = test_state();
+        let router = cancel_router(state.clone());
+        let owner = jwt("tenant-a", "project-a");
+        let other = jwt_as("other-user", "tenant-a", "project-a", &[]);
+        let admin = jwt_as("admin-user", "tenant-a", "project-a", &["DA"]);
+        let other_project = jwt("tenant-a", "project-b");
+        let running = owned_task(&state, "tenant-a", "project-a", "still-running").await;
+        let mut rx = state.core.events.subscribe();
+        let missing = post_json(
+            &router,
+            &cancel_uri("iri://task_missing"),
+            Some(&other),
+            json!({}),
+        )
+        .await;
+        let denied = post_json(&router, &cancel_uri(&running), Some(&other), json!({})).await;
+        let missing_body = to_bytes(missing.into_body(), usize::MAX).await.unwrap();
+        let denied_status = denied.status();
+        let denied_body = to_bytes(denied.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(denied_status, StatusCode::NOT_FOUND);
+        assert_eq!(missing_body, denied_body);
+        let cross_project = post_json(
+            &router,
+            &cancel_uri(&running),
+            Some(&other_project),
+            json!({}),
+        )
+        .await;
+        let cross_status = cross_project.status();
+        let cross_body = to_bytes(cross_project.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(cross_status, StatusCode::NOT_FOUND);
+        assert_eq!(missing_body, cross_body);
+        let stored = state.core.read_node(&running).await.unwrap().unwrap();
+        let doc: Value = serde_json::from_str(&stored.json_ld).unwrap();
+        assert_eq!(doc["status"], "pending");
+        assert!(rx.try_recv().is_err(), "a refused cancel must not publish");
+        assert!(audit.lines().is_empty(), "a refused cancel must not audit");
+
+        let (status, body) =
+            response_json(post_json(&router, &cancel_uri(&running), Some(&owner), json!({})).await)
+                .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "cancelled");
+
+        let second = owned_task(&state, "tenant-a", "project-a", "admin-stops").await;
+        let (status, body) =
+            response_json(post_json(&router, &cancel_uri(&second), Some(&admin), json!({})).await)
+                .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "cancelled");
+
+        let finished = owned_task(&state, "tenant-a", "project-a", "already-done").await;
+        state
+            .core
+            .blackboard
+            .archive_completed_task(&finished)
+            .expect("archive");
+        let before = audit.lines().len();
+        let terminal = post_json(&router, &cancel_uri(&finished), Some(&other), json!({})).await;
+        let terminal_status = terminal.status();
+        let terminal_body = to_bytes(terminal.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(terminal_status, StatusCode::NOT_FOUND);
+        assert_eq!(missing_body, terminal_body);
+        let stored = state.core.read_node(&finished).await.unwrap().unwrap();
+        let doc: Value = serde_json::from_str(&stored.json_ld).unwrap();
+        assert_eq!(doc["status"], "completed");
+        assert_eq!(
+            audit.lines().len(),
+            before,
+            "terminal refusal writes no audit"
+        );
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    // The route limit is 4096 bytes. A valid object of that size is 200.
+    // One extra byte is 413 from the framework, before the handler parses.
+    // The pad lives in an ignored string so `reason` stays within 512 scalars.
+    #[tokio::test]
+    async fn cancel_body_limit_accepts_4096_and_rejects_4097() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let _audit = AuditDir::new();
+        let state = test_state();
+        let router = cancel_router(state.clone());
+        let token = jwt("tenant-a", "project-a");
+        let task = owned_task(&state, "tenant-a", "project-a", "sized").await;
+        // The pad string's closing quote is the first byte of `suffix`.
+        let prefix = "{\"pad\":\"";
+        let suffix = "\",\"reason\":\"ok\"}";
+        let pad = 4096 - prefix.len() - suffix.len();
+        let accepted = format!("{prefix}{}{suffix}", "p".repeat(pad));
+        assert_eq!(accepted.len(), 4096);
+        serde_json::from_str::<Value>(&accepted).expect("4096-byte body is JSON");
+        let response = post_raw(&router, &cancel_uri(&task), &token, accepted).await;
+        let (status, body) = response_json(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "cancelled");
+        let rejected = format!("{prefix}{}{suffix}", "p".repeat(pad + 1));
+        assert_eq!(rejected.len(), 4097);
+        let response = post_raw(&router, &cancel_uri(&task), &token, rejected).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
     }
 }
