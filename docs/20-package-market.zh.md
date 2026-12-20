@@ -33,3 +33,7 @@ Foundry 级 Workshop：不执行上传包中的代码、不创建工作流，也
 “latest”；所选版本不大于当前版本时返回 `409`。
 `POST /api/v1/market/packages/:name/rollback` 请求体为 `{}`，恢复记录中的前一版本。
 安装记录按 tenant/project 隔离。
+
+包目录或安装目录无法读取或写入时，接口返回 `500`，正文为
+`error: catalog_store_failed` 以及 `catalog` 名称。响应不包含文件系统路径、
+errno 或操作系统错误原文。

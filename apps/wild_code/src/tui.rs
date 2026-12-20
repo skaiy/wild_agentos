@@ -741,7 +741,7 @@ impl App {
         // Resume mode: load checkpoint from L0 and restore conversation
         if let Some(ref task_iri) = resume_task_iri {
             let cm = wild_agent_os_core::core::checkpoint::CheckpointManager::with_persistence(l0);
-            if let Ok(Some(cp)) = cm.restore_latest(task_iri) {
+            if let Some(cp) = cm.restore_latest(task_iri)? {
                 // Restore current_task_iri so new input continues the same task
                 app.current_task_iri = Some(task_iri.clone());
 

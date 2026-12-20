@@ -176,58 +176,14 @@ fn agents_store_path() -> std::path::PathBuf {
     data_dir().join("agents.json")
 }
 
-/// 启动时从磁盘加载用户态 Agent；文件不存在或解析失败时返回空列表。
-pub(crate) fn load_user_agents() -> Vec<Value> {
-    match std::fs::read_to_string(agents_store_path()) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+/// 启动时从磁盘加载用户态 Agent。文件不存在为空；损坏或不可读是错误。
+pub(crate) fn load_user_agents() -> std::io::Result<Vec<Value>> {
+    crate::utils::atomic_file::read_json_catalog_or_empty(&agents_store_path())
 }
 
 /// 将用户态 Agent 持久化到磁盘（pretty JSON），原子替换。
 pub(crate) fn save_user_agents(agents: &[Value]) -> std::io::Result<()> {
-    let content = serde_json::to_vec_pretty(agents).map_err(std::io::Error::other)?;
-    write_file_atomically(&agents_store_path(), &content)
-}
-
-/// Replaces `path` with `bytes` so a reader (or the next startup) sees either
-/// the old file or the new one, never a torn mix.
-///
-/// The bytes go to a uniquely named temporary file in the same directory
-/// (so the rename stays on one filesystem and concurrent writers never share
-/// a temporary path), are `fsync`ed, then renamed over `path`; on Unix the
-/// directory is `fsync`ed too so the rename itself survives a crash. On any
-/// error the temporary file is removed and `path` is left untouched.
-fn write_file_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let parent = match path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        Some(parent) => parent.to_path_buf(),
-        None => std::path::PathBuf::from("."),
-    };
-    std::fs::create_dir_all(&parent)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("agents.json");
-    let mut temporary = tempfile::Builder::new()
-        .prefix(&format!(".{file_name}."))
-        .suffix(".tmp")
-        .tempfile_in(&parent)?;
-    temporary.write_all(bytes)?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)?;
-    sync_directory(&parent)
-}
-
-#[cfg(unix)]
-fn sync_directory(dir: &std::path::Path) -> std::io::Result<()> {
-    std::fs::File::open(dir)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_dir: &std::path::Path) -> std::io::Result<()> {
-    Ok(())
+    crate::utils::atomic_file::write_json_catalog(&agents_store_path(), agents)
 }
 
 /// Persists a staged agent list. Callers publish the staged value in memory
@@ -1432,7 +1388,7 @@ mod tests {
             .unwrap()
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.ends_with(".tmp"))
+            .filter(|name| name.contains(".tmp"))
             .collect()
     }
 
@@ -1441,10 +1397,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested").join("agents.json");
 
-        write_file_atomically(&path, b"[1]").unwrap();
+        crate::utils::atomic_file::write_file_atomically(&path, b"[1]").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"[1]");
 
-        write_file_atomically(&path, b"[1,2]").unwrap();
+        crate::utils::atomic_file::write_file_atomically(&path, b"[1,2]").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"[1,2]");
         assert!(leftover_temporaries(path.parent().unwrap()).is_empty());
     }
@@ -1457,7 +1413,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("keep"), b"original").unwrap();
 
-        assert!(write_file_atomically(&path, b"[]").is_err());
+        assert!(crate::utils::atomic_file::write_file_atomically(&path, b"[]").is_err());
         assert_eq!(std::fs::read(path.join("keep")).unwrap(), b"original");
         assert!(leftover_temporaries(dir.path()).is_empty());
     }
@@ -1471,9 +1427,9 @@ mod tests {
 
         let agents = vec![json!({"id": "agent-a", "name": "Agent A"})];
         save_user_agents(&agents).unwrap();
-        assert_eq!(load_user_agents(), agents);
+        assert_eq!(load_user_agents().unwrap(), agents);
         save_user_agents(&[]).unwrap();
-        assert!(load_user_agents().is_empty());
+        assert!(load_user_agents().unwrap().is_empty());
         assert!(leftover_temporaries(dir.path()).is_empty());
 
         restore_env("AGENTOS_DATA_DIR", previous_data_dir);

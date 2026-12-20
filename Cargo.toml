@@ -25,6 +25,7 @@ thiserror = "2.0"
 tokio = { version = "1.35", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+unicode-normalization = "0.1"
 unicode-segmentation = "1.10"
 unicode-width = "0.1"
 uuid = { version = "1.6", features = ["v4"] }
@@ -151,6 +152,7 @@ notify-debouncer-mini = "0.4"
 tempfile = { workspace = true }
 
 # 文本/Unicode 处理
+unicode-normalization = { workspace = true }
 unicode-width = { workspace = true }
 unicode-segmentation = { workspace = true }
 

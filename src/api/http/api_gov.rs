@@ -113,13 +113,11 @@ pub fn api_audit_path() -> PathBuf {
     super::data_dir().join("api_audit.jsonl")
 }
 
-pub fn load_api_clients() -> Vec<ApiClient> {
-    let mut clients: Vec<ApiClient> = match std::fs::read_to_string(api_clients_path()) {
-        Ok(c) => serde_json::from_str(&c).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    };
+pub fn load_api_clients() -> std::io::Result<Vec<ApiClient>> {
+    let mut clients: Vec<ApiClient> =
+        crate::utils::atomic_file::read_json_catalog_or_empty(&api_clients_path())?;
     quarantine_cross_tenant_client_ids(&mut clients);
-    clients
+    Ok(clients)
 }
 
 /// Status given to every client whose id also appears under another tenant.
@@ -181,26 +179,13 @@ pub fn legacy_audit_client_ids(clients: &[ApiClient], tenant: &str) -> HashSet<S
         .collect()
 }
 pub fn save_api_clients(clients: &[ApiClient]) -> std::io::Result<()> {
-    let path = api_clients_path();
-    if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    let content = serde_json::to_string_pretty(clients).unwrap_or_else(|_| "[]".to_string());
-    std::fs::write(&path, content)
+    crate::utils::atomic_file::write_json_catalog(&api_clients_path(), clients)
 }
-pub fn load_api_keys() -> Vec<ApiKey> {
-    match std::fs::read_to_string(api_keys_path()) {
-        Ok(c) => serde_json::from_str(&c).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+pub fn load_api_keys() -> std::io::Result<Vec<ApiKey>> {
+    crate::utils::atomic_file::read_json_catalog_or_empty(&api_keys_path())
 }
 pub fn save_api_keys(keys: &[ApiKey]) -> std::io::Result<()> {
-    let path = api_keys_path();
-    if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    let content = serde_json::to_string_pretty(keys).unwrap_or_else(|_| "[]".to_string());
-    std::fs::write(&path, content)
+    crate::utils::atomic_file::write_json_catalog(&api_keys_path(), keys)
 }
 
 /// 追加一条审计记录（JSONL）。

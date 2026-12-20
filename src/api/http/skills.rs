@@ -25,42 +25,31 @@ fn skills_store_path() -> std::path::PathBuf {
     data_dir().join("skills.json")
 }
 
-/// 启动时从磁盘加载用户态注册的技能；文件不存在或解析失败时返回空列表。
-pub(crate) fn load_user_skills() -> Vec<SkillMeta> {
-    match std::fs::read_to_string(skills_store_path()) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+/// 启动时从磁盘加载用户态注册的技能。文件不存在为空；损坏或不可读是错误。
+pub(crate) fn load_user_skills() -> std::io::Result<Vec<SkillMeta>> {
+    crate::utils::atomic_file::read_json_catalog_or_empty(&skills_store_path())
 }
 
 /// 以 skill_iri 为主键 upsert 一条用户态技能并持久化（pretty JSON）。
+///
+/// 读失败时不写文件，避免用一条新技能覆盖读不出来的目录。
 fn save_user_skill(skill: &SkillMeta) -> std::io::Result<()> {
-    let mut skills = load_user_skills();
+    let mut skills = load_user_skills()?;
     match skills.iter_mut().find(|s| s.skill_iri == skill.skill_iri) {
         Some(existing) => *existing = skill.clone(),
         None => skills.push(skill.clone()),
     }
-    let path = skills_store_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(&skills).unwrap_or_else(|_| "[]".to_string());
-    std::fs::write(&path, content)
+    crate::utils::atomic_file::write_json_catalog(&skills_store_path(), &skills)
 }
 
 /// 按 skill_iri 从用户态技能文件删除一条并持久化。返回是否原本存在。
 fn delete_user_skill(skill_iri: &str) -> std::io::Result<bool> {
-    let mut skills = load_user_skills();
+    let mut skills = load_user_skills()?;
     let before = skills.len();
     skills.retain(|s| s.skill_iri != skill_iri);
     let existed = skills.len() != before;
     if existed {
-        let path = skills_store_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let content = serde_json::to_string_pretty(&skills).unwrap_or_else(|_| "[]".to_string());
-        std::fs::write(&path, content)?;
+        crate::utils::atomic_file::write_json_catalog(&skills_store_path(), &skills)?;
     }
     Ok(existed)
 }
@@ -949,8 +938,16 @@ pub(crate) async fn delete_skill_handler(
         )
             .into_response();
     }
+    // Disk first. An I/O error must not be reported as a successful delete,
+    // and must not be treated as "the skill was not on disk" after memory
+    // has already been updated.
+    let removed_disk = match delete_user_skill(&q.iri) {
+        Ok(removed) => removed,
+        Err(error) => {
+            return super::config::catalog_store_failure("skills", &error).into_response();
+        }
+    };
     let removed_mem = state.core.skills.remove_skill(&q.iri);
-    let removed_disk = delete_user_skill(&q.iri).unwrap_or(false);
     if !removed_mem && !removed_disk {
         return (
             StatusCode::NOT_FOUND,
@@ -1585,10 +1582,13 @@ pub(crate) async fn pipeline_rerun_handler(
         return response;
     }
     // 以持久化的用户态技能为准（含完整 schema/template/签名）。
-    let skill = match load_user_skills()
-        .into_iter()
-        .find(|s| s.skill_iri == req.skill_iri)
-    {
+    let skills = match load_user_skills() {
+        Ok(skills) => skills,
+        Err(error) => {
+            return super::config::catalog_store_failure("skills", &error).into_response();
+        }
+    };
+    let skill = match skills.into_iter().find(|s| s.skill_iri == req.skill_iri) {
         Some(s) => s,
         None => {
             return (
@@ -2390,6 +2390,63 @@ version: \"2.0.0\"\n\
 
         let resp = router.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// Catalog I/O failure after a skill is registered must not be reported as
+    /// a successful delete, and must not drop the in-memory skill.
+    #[tokio::test]
+    async fn delete_skill_catalog_io_failure_is_not_success() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("skill_delete_io_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+
+        let state = make_state(&tmp);
+        let skill = sample_skill();
+        state.core.skills.register_skill(skill.clone());
+        save_user_skill(&skill).unwrap();
+        let catalog = tmp.join("skills.json");
+        std::fs::remove_file(&catalog).unwrap();
+        std::fs::create_dir(&catalog).unwrap();
+
+        let router = Router::new()
+            .route(
+                "/api/v1/skills",
+                axum::routing::delete(delete_skill_handler),
+            )
+            .with_state(state.clone());
+        let _auth = platform_admin_env();
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/skills?iri=skill://test/hello")
+                    .header("authorization", platform_admin_bearer())
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "catalog_store_failed");
+        assert_eq!(body["catalog"], "skills");
+        let rendered = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(!rendered.contains(tmp.to_str().unwrap()));
+        let lowered = rendered.to_ascii_lowercase();
+        assert!(!lowered.contains("os error"));
+        assert!(!lowered.contains("permission denied"));
+        assert!(
+            state.core.skills.get_skill("skill://test/hello").is_some(),
+            "memory must stay unchanged when the catalog cannot be updated"
+        );
+        assert!(catalog.is_dir());
 
         std::env::remove_var("AGENTOS_DATA_DIR");
         let _ = std::fs::remove_dir_all(tmp);

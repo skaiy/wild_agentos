@@ -180,7 +180,7 @@ pub(crate) async fn tick_online_corpus_watchers(
             }
             Err(error) => {
                 report.invalid += 1;
-                tracing::warn!(watcher_id = %registration.id, error, "online corpus watcher enqueue rejected");
+                tracing::warn!(watcher_id = %registration.id, error = %error, "online corpus watcher enqueue rejected");
             }
         }
     }
@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(store.read().await.len(), 1);
 
         let restarted_store = Arc::new(tokio::sync::RwLock::new(
-            super::super::corpus_jobs::load_online_corpus_jobs(),
+            super::super::corpus_jobs::load_online_corpus_jobs().expect("online corpus jobs"),
         ));
         assert_eq!(
             tick_online_corpus_watchers(&restarted_store, &settings)

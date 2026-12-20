@@ -345,47 +345,22 @@ pub(crate) async fn save_config_override_off_runtime(patch: &Value) -> std::io::
 /// Serializes `save_config_override` read-modify-write cycles in this process.
 static CONFIG_OVERRIDE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Write `bytes` to a new owner-only (0600 on Unix) temporary file next to
-/// `path`, flush it, and rename it over `path`. Readers see either the old or
-/// the new file, never a partial one. The result keeps the 0600 mode.
-///
-/// The temporary file gets an unpredictable name (`tempfile`, created with
-/// `O_EXCL`), so a leftover from a crashed write (in a container the PID is
-/// always 1) can neither make the next save fail nor be removed by it: on
-/// error only the file this call created is deleted (#303 re-review).
-pub(crate) fn write_file_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+pub(crate) use crate::utils::atomic_file::write_file_atomically;
 
-    let dir = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "config_override.json".to_string());
-    let prefix = format!(".{name}.tmp-");
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(&prefix);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o600));
-    }
-    // Dropping `temp` (or the `PersistError` holding it) on any error below
-    // removes the temporary file this call created, and nothing else.
-    let mut temp = builder.tempfile_in(dir)?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|error| error.error)?;
-    // Best effort: persist the rename itself.
-    #[cfg(unix)]
-    {
-        if let Ok(dir) = std::fs::File::open(dir) {
-            let _ = dir.sync_all();
-        }
-    }
-    Ok(())
+/// HTTP body for a catalog that could not be read or written. The OS error is
+/// logged and is not copied into the response (it can contain a filesystem path).
+pub(crate) fn catalog_store_failure(
+    catalog: &'static str,
+    error: &std::io::Error,
+) -> (StatusCode, Json<Value>) {
+    tracing::error!(catalog, error = %error, "catalog store failed");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({
+            "error": "catalog_store_failed",
+            "catalog": catalog,
+        })),
+    )
 }
 
 /// 递归深合并 src 到 dst（对象逐键合并，其余类型直接覆盖）。
