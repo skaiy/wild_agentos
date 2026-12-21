@@ -122,6 +122,13 @@ pub struct Blackboard {
     pending_syncs: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// IRIs of task documents written by the server, not by a client node write.
     server_task_iris: DashMap<String, ()>,
+
+    /// Serializes terminal transitions (complete vs cancel).
+    ///
+    /// Both paths read the document, maybe change `status`, and write it
+    /// back. Without this lock the two writers can each observe a non-terminal
+    /// status and persist a different one. The lock is not held across `.await`.
+    terminal_lock: std::sync::Mutex<()>,
 }
 
 impl Blackboard {
@@ -144,6 +151,7 @@ impl Blackboard {
             resource_locks: RwLock::new(Vec::new()),
             pending_syncs: std::sync::Mutex::new(Vec::new()),
             server_task_iris: DashMap::new(),
+            terminal_lock: std::sync::Mutex::new(()),
         };
         blackboard.rehydrate_tasks_from_store()?;
         Ok(blackboard)
@@ -166,6 +174,7 @@ impl Blackboard {
             resource_locks: RwLock::new(Vec::new()),
             pending_syncs: std::sync::Mutex::new(Vec::new()),
             server_task_iris: DashMap::new(),
+            terminal_lock: std::sync::Mutex::new(()),
         })
     }
 
@@ -2070,6 +2079,12 @@ impl Blackboard {
     /// left untouched (and is not deleted). Returns whether an archive was
     /// written.
     pub fn archive_completed_task(&self, task_iri: &str) -> Result<bool, CoreError> {
+        // Same lock as `cancel_task_record`. Completion keeps a status that
+        // is already terminal, so a cancel that won the race stays cancelled.
+        let _terminal = self
+            .terminal_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         self.flush_oxigraph();
         let Some(node) = self.node_cache.get(task_iri).map(|entry| entry.clone()) else {
             return Ok(false);
@@ -2109,6 +2124,102 @@ impl Blackboard {
             }
         }
         Ok(true)
+    }
+
+    /// Move a live task to `cancelled`, or report the status it already has.
+    ///
+    /// The transition shares `terminal_lock` with `archive_completed_task`,
+    /// so cancel and completion cannot each persist a different terminal
+    /// status. An already terminal or read-only record is left unchanged
+    /// (`applied == false`). A missing record is `TaskNotFound`, the same
+    /// error a closed record uses for later writes.
+    pub fn cancel_task_record(
+        &self,
+        task_iri: &str,
+        reason: Option<&str>,
+        actor: &str,
+    ) -> Result<TaskCancelWrite, CoreError> {
+        let _terminal = self
+            .terminal_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Join in-flight graph syncs before replacing the document, matching
+        // completion. A late background write must not restore `pending`.
+        self.flush_oxigraph();
+        let cached = self
+            .node_cache
+            .get(task_iri)
+            .and_then(|node| serde_json::from_str::<serde_json::Value>(&node.json_ld).ok())
+            .filter(is_task_document);
+        let persisted = self.persisted_task_document(task_iri)?;
+        if let Some(status) = closed_task_status(cached.as_ref()) {
+            return Ok(TaskCancelWrite {
+                status,
+                applied: false,
+            });
+        }
+        if let Some(status) = closed_task_status(persisted.as_ref()) {
+            return Ok(TaskCancelWrite {
+                status,
+                applied: false,
+            });
+        }
+        let Some(mut doc) = cached.or(persisted) else {
+            return Err(CoreError::TaskNotFound {
+                iri: task_iri.to_string(),
+            });
+        };
+        if !is_task_document(&doc) || !document_has_scope(&doc) {
+            return Err(CoreError::TaskNotFound {
+                iri: task_iri.to_string(),
+            });
+        }
+        if sparql_subject(task_iri).is_none() {
+            return Err(CoreError::SparqlError {
+                message: format!("task IRI cannot be cancelled: {task_iri}"),
+            });
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        // Same closed shape as completion (`read_only` plus a terminal
+        // status) so existing readers that already treat `cancelled` as
+        // terminal keep working. The extra fields are additive.
+        doc["status"] = serde_json::Value::String("cancelled".into());
+        doc["read_only"] = serde_json::Value::Bool(true);
+        if doc
+            .get("archived_at")
+            .and_then(|value| value.as_str())
+            .is_none()
+        {
+            doc["archived_at"] = serde_json::Value::String(now.clone());
+        }
+        doc["cancelled_at"] = serde_json::Value::String(now);
+        doc["cancelled_by"] = serde_json::Value::String(actor.to_string());
+        doc["cancel_reason"] = match reason {
+            Some(text) => serde_json::Value::String(text.to_string()),
+            None => serde_json::Value::Null,
+        };
+        if doc.get("@id").is_none() {
+            doc["@id"] = serde_json::Value::String(task_iri.to_string());
+        }
+        Self::sync_to_oxigraph_sync(&self.store, task_iri, &doc)?;
+        self.persist_server_task_record(task_iri, &doc)?;
+        Self::sync_named_task_graph(&self.store, TASK_ARCHIVE_GRAPH, task_iri, &doc)?;
+        let archived = serde_json::to_string(&doc).map_err(|error| CoreError::InvalidJsonLd {
+            message: error.to_string(),
+        })?;
+        if let Some(mut slot) = self.node_cache.get_mut(task_iri) {
+            let mut node = (**slot).clone();
+            node.size = archived.len();
+            node.json_ld = archived;
+            node.dirty = false;
+            *slot = Arc::new(node);
+        } else if let Ok(node) = node_from_document(task_iri, &doc) {
+            self.node_cache.insert(task_iri.to_string(), Arc::new(node));
+        }
+        Ok(TaskCancelWrite {
+            status: "cancelled".to_string(),
+            applied: true,
+        })
     }
 
     /// True when the task document is terminal or marked read-only.
@@ -2624,6 +2735,32 @@ fn document_is_closed(value: &serde_json::Value) -> bool {
             .get("status")
             .and_then(|item| item.as_str())
             .is_some_and(is_terminal_status)
+}
+
+/// Status string of a document that must not be cancelled again.
+///
+/// Read-only archives may omit `status`; callers still need a stable string,
+/// and completion would have stored `completed`.
+fn closed_task_status(doc: Option<&serde_json::Value>) -> Option<String> {
+    let doc = doc?;
+    if !document_is_closed(doc) {
+        return None;
+    }
+    Some(
+        doc.get("status")
+            .and_then(|value| value.as_str())
+            .unwrap_or("completed")
+            .to_string(),
+    )
+}
+
+/// Outcome of [`Blackboard::cancel_task_record`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskCancelWrite {
+    /// Status stored after the call. Unchanged when the record was already terminal.
+    pub status: String,
+    /// True only when this call moved a live record to `cancelled`.
+    pub applied: bool,
 }
 
 /// True when a task document must not be executed or written again.
@@ -3978,5 +4115,70 @@ mod tests {
             .unwrap();
         assert_eq!(visible.len(), 1);
         assert!(visible[0].json_ld.contains("explicitly shared result"));
+    }
+
+    /// Cancel and completion share one lock. Whichever runs second must keep
+    /// the status the first one stored, so the document has a single terminal
+    /// status rather than flipping between `cancelled` and `completed`.
+    #[test]
+    fn cancel_and_complete_do_not_write_two_terminal_statuses() {
+        use std::sync::{Arc, Barrier};
+
+        let bb = Arc::new(Blackboard::new().unwrap());
+        let config = CoreConfig::default();
+        let task_iri = "iri://task_cancel_race";
+        let doc = serde_json::json!({
+            "@id": task_iri,
+            "@type": "Task",
+            "tenant_id": "tenant-a",
+            "project_id": "project-a",
+            "status": "pending",
+            "user_input": "race",
+            "created_at": "2026-01-02T03:04:05Z"
+        });
+        bb.write_node(task_iri, &doc.to_string(), &config).unwrap();
+
+        let barrier = Arc::new(Barrier::new(2));
+        let left_board = bb.clone();
+        let left_gate = barrier.clone();
+        let cancelling = std::thread::spawn(move || {
+            left_gate.wait();
+            left_board
+                .cancel_task_record(task_iri, Some("stop"), "actor-a")
+                .unwrap()
+        });
+        let right_board = bb.clone();
+        let completing = std::thread::spawn(move || {
+            barrier.wait();
+            right_board.archive_completed_task(task_iri).unwrap()
+        });
+        let cancel_write = cancelling.join().unwrap();
+        let _archived = completing.join().unwrap();
+
+        let node = bb.read_node(task_iri).unwrap().unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&node.json_ld).unwrap();
+        let status = stored["status"].as_str().unwrap().to_string();
+        assert!(
+            status == "cancelled" || status == "completed",
+            "unexpected status {status}"
+        );
+        assert_eq!(stored["read_only"], true);
+        let replay = bb
+            .cancel_task_record(task_iri, Some("again"), "actor-a")
+            .unwrap();
+        assert!(!replay.applied);
+        assert_eq!(replay.status, status);
+        if !cancel_write.applied {
+            assert_eq!(status, "completed");
+        }
+        let child = bb.write_node(
+            "iri://task_cancel_race/node_later",
+            r#"{"@type":"Note","note":"after-terminal"}"#,
+            &config,
+        );
+        assert!(matches!(child, Err(CoreError::TaskNotFound { .. })));
+        let reread: serde_json::Value =
+            serde_json::from_str(&bb.read_node(task_iri).unwrap().unwrap().json_ld).unwrap();
+        assert_eq!(reread["status"], status);
     }
 }
