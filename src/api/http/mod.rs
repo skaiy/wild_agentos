@@ -1246,7 +1246,8 @@ mod tests {
                     roles: vec!["DA".to_string()],
                     exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
                 },
-                &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+                &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                    .expect("non-empty HMAC secret"),
             )
             .unwrap()
         };
@@ -1261,7 +1262,8 @@ mod tests {
                 roles: vec![crate::api::http::iam::PLATFORM_ADMIN_ROLE.to_string()],
                 exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
 

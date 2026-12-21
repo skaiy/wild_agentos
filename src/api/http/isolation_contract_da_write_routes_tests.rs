@@ -52,7 +52,7 @@ fn token(tenant: &str, roles: &[&str], project: Option<&str>) -> String {
             roles: roles.iter().map(|role| (*role).to_owned()).collect(),
             exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
         },
-        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()).expect("non-empty HMAC secret"),
     )
     .unwrap()
 }

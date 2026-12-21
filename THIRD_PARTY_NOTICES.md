@@ -50,7 +50,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **axum-core** 0.3.4 — `MIT` — https://github.com/tokio-rs/axum
 - **axum-core** 0.4.5 — `MIT` — https://github.com/tokio-rs/axum
 - **backoff** 0.4.0 — `MIT OR Apache-2.0` — Tibor Benke <ihrwein@gmail.com> — https://github.com/ihrwein/backoff
-- **base16ct** 0.2.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/base16ct
+- **base16ct** 1.0.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **base64** 0.21.7 — `MIT OR Apache-2.0` — Alice Maz <alice@alicemaz.com>; Marshall Pierce <marshall@mpierce.org> — https://github.com/marshallpierce/rust-base64
 - **base64** 0.22.1 — `MIT OR Apache-2.0` — Marshall Pierce <marshall@mpierce.org> — https://github.com/marshallpierce/rust-base64
 - **base64** 0.23.1 — `MIT OR Apache-2.0` — Marshall Pierce <marshall@mpierce.org> — https://github.com/marshallpierce/rust-base64
@@ -81,10 +81,10 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **clap_lex** 1.1.0 — `MIT OR Apache-2.0` — https://github.com/clap-rs/clap
 - **clipboard-win** 5.4.1 — `BSL-1.0` — Douman <douman@gmx.se> — https://github.com/DoumanAsh/clipboard-win
 - **cmake** 0.1.58 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com> — https://github.com/rust-lang/cmake-rs
+- **cmov** 0.5.4 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/utils
 - **colorchoice** 1.0.5 — `MIT OR Apache-2.0` — https://github.com/rust-cli/anstyle.git
 - **compact_str** 0.9.1 — `MIT` — Parker Timmerman <parker@parkertimmerman.com> — https://github.com/ParkMyCar/compact_str
 - **config** 0.14.1 — `MIT OR Apache-2.0` — https://github.com/rust-cli/config-rs
-- **const-oid** 0.9.6 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/const-oid
 - **const-oid** 0.10.2 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **const-random** 0.1.18 — `MIT OR Apache-2.0` — Tom Kaitchuck <Tom.Kaitchuck@gmail.com> — https://github.com/tkaitchuck/constrandom
 - **const-random-macro** 0.1.16 — `MIT OR Apache-2.0` — Tom Kaitchuck <Tom.Kaitchuck@gmail.com> — https://github.com/tkaitchuck/constrandom
@@ -96,6 +96,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **core-foundation-sys** 0.8.7 — `MIT OR Apache-2.0` — The Servo Project Developers — https://github.com/servo/core-foundation-rs
 - **core_detect** 1.0.0 — `MIT OR Apache-2.0` — Thom Chiovoloni <chiovolonit@gmail.com> — https://github.com/thomcc/core_detect
 - **core_maths** 0.1.1 — `MIT` — Robert Bastian <me@robertbastian.dev — https://github.com/robertbastian/core_maths
+- **cpubits** 0.1.1 — `MIT OR Apache-2.0` — RustCrypto Developers — https://github.com/RustCrypto/utils
 - **cpufeatures** 0.2.17 — `MIT OR Apache-2.0` — RustCrypto Developers — https://github.com/RustCrypto/utils
 - **cpufeatures** 0.3.1 — `MIT OR Apache-2.0` — RustCrypto Developers — https://github.com/RustCrypto/utils
 - **crc32fast** 1.5.1 — `MIT OR Apache-2.0` — Sam Rijs <srijs@airpost.net>; Alex Crichton <alex@alexcrichton.com> — https://github.com/srijs/rust-crc32fast
@@ -105,12 +106,14 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **crossterm** 0.29.0 — `MIT` — T. Post — https://github.com/crossterm-rs/crossterm
 - **crossterm_winapi** 0.9.1 — `MIT` — T. Post — https://github.com/crossterm-rs/crossterm-winapi
 - **crunchy** 0.2.4 — `MIT` — Eira Fransham <jackefransham@gmail.com> — https://github.com/eira-fransham/crunchy
-- **crypto-bigint** 0.5.5 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/crypto-bigint
+- **crypto-bigint** 0.7.12 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/crypto-bigint
 - **crypto-common** 0.1.6 — `MIT OR Apache-2.0` — RustCrypto Developers — https://github.com/RustCrypto/traits
 - **crypto-common** 0.2.2 — `MIT OR Apache-2.0` — RustCrypto Developers — https://github.com/RustCrypto/traits
+- **crypto-primes** 0.7.2 — `Apache-2.0 OR MIT` — https://github.com/entropyxyz/crypto-primes
 - **csv** 1.4.0 — `Unlicense OR MIT` — Andrew Gallant <jamslam@gmail.com> — https://github.com/BurntSushi/rust-csv
 - **csv-core** 0.1.13 — `Unlicense OR MIT` — Andrew Gallant <jamslam@gmail.com> — https://github.com/BurntSushi/rust-csv
-- **curve25519-dalek** 4.1.3 — `BSD-3-Clause` — Isis Lovecruft <isis@patternsinthevoid.net>; Henry de Valence <hdevalence@hdevalence.ca> — https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
+- **ctutils** 0.4.9 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/utils
+- **curve25519-dalek** 5.1.0 — `BSD-3-Clause` — Isis Lovecruft <isis@patternsinthevoid.net>; Henry de Valence <hdevalence@hdevalence.ca> — https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 - **curve25519-dalek-derive** 0.1.1 — `MIT OR Apache-2.0` — https://github.com/dalek-cryptography/curve25519-dalek
 - **darling** 0.20.11 — `MIT` — Ted Driggs <ted.driggs@outlook.com> — https://github.com/TedDriggs/darling
 - **darling** 0.24.1 — `MIT` — Ted Driggs <ted.driggs@outlook.com> — https://github.com/TedDriggs/darling
@@ -120,7 +123,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **darling_macro** 0.24.1 — `MIT` — Ted Driggs <ted.driggs@outlook.com> — https://github.com/TedDriggs/darling
 - **dashmap** 6.2.1 — `MIT` — Acrimon <joel.wejdenstal@gmail.com> — https://github.com/xacrimon/dashmap
 - **decoded-char** 0.1.1 — `MIT OR Apache-2.0` — Timothée Haudebourg <author@haudebourg.net> — https://github.com/timothee-haudebourg/decoded-char
-- **der** 0.7.10 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/der
+- **der** 0.8.3 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **deranged** 0.5.8 — `MIT OR Apache-2.0` — Jacob Pratt <jacob@jhpratt.dev> — https://github.com/jhpratt/deranged
 - **derivative** 2.2.0 — `MIT OR Apache-2.0` — mcarton <cartonmartin+git@gmail.com> — https://github.com/mcarton/rust-derivative
 - **derive_builder** 0.20.2 — `MIT OR Apache-2.0` — Colin Kiegel <kiegel@gmx.de>; Pascal Hertleif <killercup@gmail.com>; Jan-Erik Rediger <janerik@fnordig.de>; Ted Driggs <ted.driggs@outlook.com> — https://github.com/colin-kiegel/rust-derive-builder
@@ -136,11 +139,11 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **document-features** 0.2.12 — `MIT OR Apache-2.0` — Slint Developers <info@slint.dev> — https://github.com/slint-ui/document-features
 - **dotenv** 0.15.0 — `MIT` — Noemi Lapresta <noemi.lapresta@gmail.com>; Craig Hills <chills@gmail.com>; Mike Piccolo <mfpiccolo@gmail.com>; Alice Maz <alice@alicemaz.com>; Sean Griffin <sean@seantheprogrammer.com>; Adam Sharp <adam@sharplet.me>; Arpad Borsos <arpad.borsos@googlemail.com> — https://github.com/dotenv-rs/dotenv
 - **dunce** 1.0.5 — `CC0-1.0 OR MIT-0 OR Apache-2.0` — Kornel <kornel@geekhood.net> — https://gitlab.com/kornelski/dunce
-- **ecdsa** 0.16.9 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/signatures/tree/master/ecdsa
-- **ed25519** 2.2.3 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/signatures/tree/master/ed25519
-- **ed25519-dalek** 2.2.0 — `BSD-3-Clause` — isis lovecruft <isis@patternsinthevoid.net>; Tony Arcieri <bascule@gmail.com>; Michael Rosenberg <michael@mrosenberg.pub> — https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
+- **ecdsa** 0.17.1 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/signatures
+- **ed25519** 3.0.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/signatures
+- **ed25519-dalek** 3.0.0 — `BSD-3-Clause` — isis lovecruft <isis@patternsinthevoid.net>; Tony Arcieri <bascule@gmail.com>; Michael Rosenberg <michael@mrosenberg.pub> — https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek
 - **either** 1.18.0 — `MIT OR Apache-2.0` — https://github.com/rayon-rs/either
-- **elliptic-curve** 0.13.8 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/traits/tree/master/elliptic-curve
+- **elliptic-curve** 0.14.3 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/traits
 - **encoding_rs** 0.8.40 — `(Apache-2.0 OR MIT) AND BSD-3-Clause` — Henri Sivonen <hsivonen@hsivonen.fi> — https://github.com/hsivonen/encoding_rs
 - **endian-type** 0.1.2 — `MIT` — Lolirofle <lolipopple@hotmail.com> — https://github.com/Lolirofle/endian-type.git
 - **equivalent** 1.0.2 — `Apache-2.0 OR MIT` — https://github.com/indexmap-rs/equivalent
@@ -150,8 +153,8 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **fancy-regex** 0.13.0 — `MIT` — Raph Levien <raph@google.com>; Robin Stocker <robin@nibor.org> — https://github.com/fancy-regex/fancy-regex
 - **fastrand** 2.5.0 — `Apache-2.0 OR MIT` — Stjepan Glavina <stjepang@gmail.com> — https://github.com/smol-rs/fastrand
 - **fd-lock** 4.0.4 — `MIT OR Apache-2.0` — Yoshua Wuyts <yoshuawuyts@gmail.com> — https://github.com/yoshuawuyts/fd-lock
-- **ff** 0.13.1 — `MIT OR Apache-2.0` — Sean Bowe <ewillbefull@gmail.com>; Jack Grigg <thestr4d@gmail.com> — https://github.com/zkcrypto/ff
-- **fiat-crypto** 0.2.9 — `MIT OR Apache-2.0 OR BSD-1-Clause` — Fiat Crypto library authors <jgross@mit.edu> — https://github.com/mit-plv/fiat-crypto
+- **ff** 0.14.0 — `MIT OR Apache-2.0` — Sean Bowe <ewillbefull@gmail.com>; Jack Grigg <thestr4d@gmail.com> — https://github.com/zkcrypto/ff
+- **fiat-crypto** 0.3.0 — `MIT OR Apache-2.0 OR BSD-1-Clause` — Fiat Crypto library authors <jgross@mit.edu> — https://github.com/mit-plv/fiat-crypto
 - **filetime** 0.2.29 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com> — https://github.com/alexcrichton/filetime
 - **find-msvc-tools** 0.1.12 — `MIT OR Apache-2.0` — https://github.com/rust-lang/cc-rs
 - **fixedbitset** 0.4.2 — `MIT OR Apache-2.0` — bluss — https://github.com/petgraph/fixedbitset
@@ -160,7 +163,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **foldhash** 0.2.0 — `Zlib` — Orson Peters <orsonpeters@gmail.com> — https://github.com/orlp/foldhash
 - **fontconfig-parser** 0.5.8 — `MIT` — https://github.com/Riey/fontconfig-parser
 - **fontdb** 0.23.0 — `MIT` — Yevhenii Reizner <razrfalcon@gmail.com> — https://github.com/RazrFalcon/fontdb
-- **form_urlencoded** 1.2.2 — `MIT OR Apache-2.0` — The rust-url developers — https://github.com/servo/rust-url
+- **form_urlencoded** 1.2.3 — `MIT OR Apache-2.0` — The rust-url developers — https://github.com/servo/rust-url
 - **fraction** 0.15.4 — `MIT OR Apache-2.0` — dnsl48 <dnsl48@gmail.com> — https://github.com/dnsl48/fraction.git
 - **fs_extra** 1.3.0 — `MIT` — Denis Kurilenko <webdesus@gmail.com> — https://github.com/webdesus/fs_extra
 - **fsevent-sys** 4.1.0 — `MIT` — Pierre Baillet <pierre@baillet.name> — https://github.com/octplane/fsevent-rust/tree/master/fsevent-sys
@@ -180,7 +183,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **getrandom** 0.3.4 — `MIT OR Apache-2.0` — The Rand Project Developers — https://github.com/rust-random/getrandom
 - **getrandom** 0.4.3 — `MIT OR Apache-2.0` — The Rand Project Developers — https://github.com/rust-random/getrandom
 - **glob** 0.3.4 — `MIT OR Apache-2.0` — The Rust Project Developers — https://github.com/rust-lang/glob
-- **group** 0.13.0 — `MIT OR Apache-2.0` — Sean Bowe <ewillbefull@gmail.com>; Jack Grigg <jack@z.cash> — https://github.com/zkcrypto/group
+- **group** 0.14.0 — `MIT OR Apache-2.0` — Sean Bowe <ewillbefull@gmail.com>; Jack Grigg <jack@z.cash> — https://github.com/zkcrypto/group
 - **h2** 0.3.27 — `MIT` — Carl Lerche <me@carllerche.com>; Sean McArthur <sean@seanmonstar.com> — https://github.com/hyperium/h2
 - **h2** 0.4.19 — `MIT` — Carl Lerche <me@carllerche.com>; Sean McArthur <sean@seanmonstar.com> — https://github.com/hyperium/h2
 - **hashbrown** 0.12.3 — `MIT OR Apache-2.0` — Amanieu d'Antras <amanieu@gmail.com> — https://github.com/rust-lang/hashbrown
@@ -191,8 +194,8 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **hashlink** 0.8.4 — `MIT OR Apache-2.0` — kyren <kerriganw@gmail.com> — https://github.com/kyren/hashlink
 - **heck** 0.5.0 — `MIT OR Apache-2.0` — https://github.com/withoutboats/heck
 - **hex** 0.4.3 — `MIT OR Apache-2.0` — KokaKiwi <kokakiwi@kokakiwi.net> — https://github.com/KokaKiwi/rust-hex
-- **hkdf** 0.12.4 — `MIT OR Apache-2.0` — RustCrypto Developers — https://github.com/RustCrypto/KDFs/
 - **hmac** 0.12.1 — `MIT OR Apache-2.0` — RustCrypto Developers — https://github.com/RustCrypto/MACs
+- **hmac** 0.13.0 — `MIT OR Apache-2.0` — RustCrypto Developers — https://github.com/RustCrypto/MACs
 - **home** 0.5.12 — `MIT OR Apache-2.0` — Brian Anderson <andersrb@gmail.com> — https://github.com/rust-lang/cargo
 - **http** 0.2.12 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com>; Carl Lerche <me@carllerche.com>; Sean McArthur <sean@seanmonstar.com> — https://github.com/hyperium/http
 - **http** 1.5.0 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com>; Carl Lerche <me@carllerche.com>; Sean McArthur <sean@seanmonstar.com> — https://github.com/hyperium/http
@@ -251,7 +254,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **json5** 0.4.1 — `ISC` — Callum Oakley <hello@callumoakley.net> — https://github.com/callum-oakley/json5-rs
 - **json5** 1.3.1 — `MIT` — Callum Oakley <hello@callumoakley.net> — https://github.com/callum-oakley/json5-rs
 - **jsonschema** 0.18.3 — `MIT` — Dmitry Dygalo <dmitry@dygalo.dev> — https://github.com/Stranger6667/jsonschema-rs
-- **jsonwebtoken** 10.3.0 — `MIT` — Vincent Prouillet <hello@vincentprouillet.com> — https://github.com/Keats/jsonwebtoken
+- **jsonwebtoken** 12.0.0 — `MIT` — Vincent Prouillet <hello@vincentprouillet.com> — https://github.com/Keats/jsonwebtoken
 - **kasuari** 0.4.12 — `MIT OR Apache-2.0` — Dylan Ede <dylanede@googlemail.com>; The Ratatui Developers — https://github.com/ratatui/kasuari
 - **kqueue** 1.2.1 — `MIT` — William Orr <will@worrbase.com> — https://gitlab.com/rust-kqueue/rust-kqueue
 - **kqueue-sys** 1.1.2 — `MIT` — William Orr <will@worrbase.com>; Daniel (dmilith) Dettlaff <dmilith@me.com> — https://gitlab.com/rust-kqueue/rust-kqueue-sys
@@ -312,7 +315,6 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **nu-ansi-term** 0.50.3 — `MIT` — ogham@bsago.me; Ryan Scheel (Havvy) <ryan.havvy@gmail.com>; Josh Triplett <josh@joshtriplett.org>; The Nushell Project Developers — https://github.com/nushell/nu-ansi-term
 - **num** 0.4.3 — `MIT OR Apache-2.0` — The Rust Project Developers — https://github.com/rust-num/num
 - **num-bigint** 0.4.8 — `MIT OR Apache-2.0` — The Rust Project Developers — https://github.com/rust-num/num-bigint
-- **num-bigint-dig** 0.8.6 — `MIT OR Apache-2.0` — dignifiedquire <dignifiedquire@gmail.com>; The Rust Project Developers — https://github.com/dignifiedquire/num-bigint
 - **num-cmp** 0.1.0 — `MIT OR Apache-2.0` — Kang Seonghoon <public+git@mearie.org> — https://github.com/lifthrasiir/num-cmp
 - **num-complex** 0.4.6 — `MIT OR Apache-2.0` — The Rust Project Developers — https://github.com/rust-num/num-complex
 - **num-conv** 0.2.2 — `MIT OR Apache-2.0` — Jacob Pratt <jacob@jhpratt.dev> — https://github.com/jhpratt/num-conv
@@ -339,8 +341,8 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **oxrocksdb-sys** 0.5.11 — `GPL-2.0-only OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/oxrocksdb-sys
 - **oxsdatatypes** 0.2.3 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/oxsdatatypes
 - **oxttl** 0.2.4 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/master/lib/oxttl
-- **p256** 0.13.2 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/elliptic-curves/tree/master/p256
-- **p384** 0.13.1 — `Apache-2.0 OR MIT` — RustCrypto Developers; Frank Denis <github@pureftpd.org> — https://github.com/RustCrypto/elliptic-curves/tree/master/p384
+- **p256** 0.14.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/elliptic-curves
+- **p384** 0.14.0 — `Apache-2.0 OR MIT` — RustCrypto Developers; Frank Denis <github@pureftpd.org> — https://github.com/RustCrypto/elliptic-curves
 - **parking_lot** 0.12.5 — `MIT OR Apache-2.0` — Amanieu d'Antras <amanieu@gmail.com> — https://github.com/Amanieu/parking_lot
 - **parking_lot_core** 0.9.12 — `MIT OR Apache-2.0` — Amanieu d'Antras <amanieu@gmail.com> — https://github.com/Amanieu/parking_lot
 - **pathdiff** 0.2.3 — `MIT OR Apache-2.0` — Manish Goregaokar <manishsmail@gmail.com> — https://github.com/Manishearth/pathdiff
@@ -348,8 +350,8 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **peg** 0.8.6 — `MIT` — Kevin Mehall <km@kevinmehall.net> — https://github.com/kevinmehall/rust-peg
 - **peg-macros** 0.8.6 — `MIT` — Kevin Mehall <km@kevinmehall.net> — https://github.com/kevinmehall/rust-peg
 - **peg-runtime** 0.8.6 — `MIT` — Kevin Mehall <km@kevinmehall.net> — https://github.com/kevinmehall/rust-peg
-- **pem** 3.0.6 — `MIT` — Jonathan Creekmore <jonathan@thecreekmores.org> — https://github.com/jcreekmore/pem-rs.git
-- **pem-rfc7468** 0.7.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/pem-rfc7468
+- **pem** 4.0.1 — `MIT` — Jonathan Creekmore <jonathan@thecreekmores.org> — https://github.com/jcreekmore/pem-rs.git
+- **pem-rfc7468** 1.0.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **percent-encoding** 2.3.2 — `MIT OR Apache-2.0` — The rust-url developers — https://github.com/servo/rust-url/
 - **permutohedron** 0.2.4 — `MIT OR Apache-2.0` — bluss — https://github.com/bluss/permutohedron
 - **pest** 2.9.1 — `MIT OR Apache-2.0` — Dragoș Tiselice <dragostiselice@gmail.com> — https://github.com/pest-parser/pest
@@ -360,8 +362,8 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **pin-project** 1.1.13 — `Apache-2.0 OR MIT` — https://github.com/taiki-e/pin-project
 - **pin-project-internal** 1.1.13 — `Apache-2.0 OR MIT` — https://github.com/taiki-e/pin-project
 - **pin-project-lite** 0.2.17 — `Apache-2.0 OR MIT` — https://github.com/taiki-e/pin-project-lite
-- **pkcs1** 0.7.5 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/pkcs1
-- **pkcs8** 0.10.2 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/pkcs8
+- **pkcs1** 0.8.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
+- **pkcs8** 0.11.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **pkg-config** 0.3.34 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com> — https://github.com/rust-lang/pkg-config-rs
 - **plist** 1.10.1 — `MIT` — Ed Barnard <eabarnard@gmail.com> — https://github.com/ebarnard/rust-plist/
 - **potential_utf** 0.1.6 — `Unicode-3.0` — The ICU4X Project Developers — https://github.com/unicode-org/icu4x
@@ -370,7 +372,8 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **pretty_assertions** 1.4.1 — `MIT OR Apache-2.0` — Colin Kiegel <kiegel@gmx.de>; Florent Fayolle <florent.fayolle69@gmail.com>; Tom Milligan <code@tommilligan.net> — https://github.com/rust-pretty-assertions/rust-pretty-assertions
 - **pretty_dtoa** 0.3.0 — `MIT OR Apache-2.0` — Matthew Torrence <matt@torrencefamily.net> — https://github.com/torrencem/pretty_dtoa
 - **prettyplease** 0.2.37 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/prettyplease
-- **primeorder** 0.13.6 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/elliptic-curves/tree/master/primeorder
+- **primefield** 0.14.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/elliptic-curves
+- **primeorder** 0.14.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/elliptic-curves
 - **proc-macro-crate** 3.5.0 — `MIT OR Apache-2.0` — Bastian Köcher <git@kchr.de> — https://github.com/bkchr/proc-macro-crate
 - **proc-macro-error** 1.0.4 — `MIT OR Apache-2.0` — CreepySkeleton <creepy-skeleton@yandex.ru> — https://gitlab.com/CreepySkeleton/proc-macro-error
 - **proc-macro-error-attr** 1.0.4 — `MIT OR Apache-2.0` — CreepySkeleton <creepy-skeleton@yandex.ru> — https://gitlab.com/CreepySkeleton/proc-macro-error
@@ -397,6 +400,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **rand_chacha** 0.9.0 — `MIT OR Apache-2.0` — The Rand Project Developers; The Rust Project Developers; The CryptoCorrosion Contributors — https://github.com/rust-random/rand
 - **rand_core** 0.6.4 — `MIT OR Apache-2.0` — The Rand Project Developers; The Rust Project Developers — https://github.com/rust-random/rand
 - **rand_core** 0.9.5 — `MIT OR Apache-2.0` — The Rand Project Developers; The Rust Project Developers — https://github.com/rust-random/rand
+- **rand_core** 0.10.1 — `MIT OR Apache-2.0` — The Rand Project Developers — https://github.com/rust-random/rand_core
 - **ratatui** 0.30.2 — `MIT` — Florian Dehau <work@fdehau.com>; The Ratatui Developers — https://github.com/ratatui/ratatui
 - **ratatui-core** 0.1.2 — `MIT` — Florian Dehau <work@fdehau.com>; The Ratatui Developers — https://github.com/ratatui/ratatui
 - **ratatui-crossterm** 0.1.2 — `MIT` — Florian Dehau <work@fdehau.com>; The Ratatui Developers — https://github.com/ratatui/ratatui
@@ -410,12 +414,12 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **relative-path** 1.9.3 — `MIT OR Apache-2.0` — John-John Tedro <udoprog@tedro.se> — https://github.com/udoprog/relative-path
 - **reqwest** 0.12.28 — `MIT OR Apache-2.0` — Sean McArthur <sean@seanmonstar.com> — https://github.com/seanmonstar/reqwest
 - **reqwest-eventsource** 0.6.0 — `MIT OR Apache-2.0` — Julian Popescu <jpopesculian@gmail.com> — https://github.com/jpopesculian/reqwest-eventsource
-- **rfc6979** 0.4.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/signatures/tree/master/rfc6979
+- **rfc6979** 0.6.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/signatures
 - **ring** 0.17.14 — `Apache-2.0 AND ISC` — https://github.com/briansmith/ring
 - **roaring** 0.10.12 — `MIT OR Apache-2.0` — Wim Looman <wim@nemo157.com>; Kerollmops <kero@meilisearch.com> — https://github.com/RoaringBitmap/roaring-rs
 - **ron** 0.8.1 — `MIT OR Apache-2.0` — Christopher Durham <cad97@cad97.com>; Dzmitry Malyshau <kvarkus@gmail.com>; Thomas Schaller <torkleyy@gmail.com>; Juniper Tyree <juniper.tyree@helsinki.fi> — https://github.com/ron-rs/ron
 - **roxmltree** 0.20.0 — `MIT OR Apache-2.0` — Yevhenii Reizner <razrfalcon@gmail.com> — https://github.com/RazrFalcon/roxmltree
-- **rsa** 0.9.10 — `MIT OR Apache-2.0` — RustCrypto Developers; dignifiedquire <dignifiedquire@gmail.com> — https://github.com/RustCrypto/RSA
+- **rsa** 0.10.0 — `MIT OR Apache-2.0` — RustCrypto Developers; dignifiedquire <dignifiedquire@gmail.com> — https://github.com/RustCrypto/RSA
 - **rstest** 0.26.1 — `MIT OR Apache-2.0` — Michele d'Amico <michele.damico@gmail.com> — https://github.com/la10736/rstest
 - **rstest_macros** 0.26.1 — `MIT OR Apache-2.0` — Michele d'Amico <michele.damico@gmail.com> — https://github.com/la10736/rstest
 - **rust-ini** 0.20.0 — `MIT` — Y. T. Chung <zonyitoo@gmail.com> — https://github.com/zonyitoo/rust-ini
@@ -438,7 +442,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **same-file** 1.0.6 — `Unlicense OR MIT` — Andrew Gallant <jamslam@gmail.com> — https://github.com/BurntSushi/same-file
 - **schannel** 0.1.29 — `MIT` — Steven Fackler <sfackler@gmail.com>; Steffen Butzer <steffen.butzer@outlook.com> — https://github.com/steffengy/schannel-rs
 - **scopeguard** 1.2.0 — `MIT OR Apache-2.0` — bluss — https://github.com/bluss/scopeguard
-- **sec1** 0.7.3 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/sec1
+- **sec1** 0.8.1 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **secrecy** 0.8.0 — `Apache-2.0 OR MIT` — Tony Arcieri <tony@iqlusion.io> — https://github.com/iqlusioninc/crates/tree/main/secrecy
 - **security-framework** 3.7.0 — `MIT OR Apache-2.0` — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net> — https://github.com/kornelski/rust-security-framework
 - **security-framework-sys** 2.17.0 — `MIT OR Apache-2.0` — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net> — https://github.com/kornelski/rust-security-framework
@@ -446,7 +450,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **serde** 1.0.229 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
 - **serde_core** 1.0.229 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
 - **serde_derive** 1.0.229 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
-- **serde_json** 1.0.151 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/json
+- **serde_json** 1.0.157 — `MIT OR Apache-2.0` — https://github.com/serde-rs/json
 - **serde_path_to_error** 0.1.20 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/path-to-error
 - **serde_spanned** 0.6.9 — `MIT OR Apache-2.0` — https://github.com/toml-rs/toml
 - **serde_urlencoded** 0.7.1 — `MIT OR Apache-2.0` — Anthony Ramine <n.oxyde@gmail.com> — https://github.com/nox/serde_urlencoded
@@ -459,7 +463,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **signal-hook** 0.3.18 — `Apache-2.0 OR MIT` — Michal 'vorner' Vaner <vorner@vorner.cz>; Thomas Himmelstoss <thimm@posteo.de> — https://github.com/vorner/signal-hook
 - **signal-hook-mio** 0.2.5 — `MIT OR Apache-2.0` — Michal 'vorner' Vaner <vorner@vorner.cz>; Thomas Himmelstoss <thimm@posteo.de> — https://github.com/vorner/signal-hook
 - **signal-hook-registry** 1.4.8 — `MIT OR Apache-2.0` — Michal 'vorner' Vaner <vorner@vorner.cz>; Masaki Hara <ackie.h.gmai@gmail.com> — https://github.com/vorner/signal-hook
-- **signature** 2.2.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/traits/tree/master/signature
+- **signature** 3.0.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/traits
 - **simd-adler32** 0.3.10 — `MIT` — Marvin Countryman <me@maar.vin> — https://github.com/mcountryman/simd-adler32
 - **simdutf8** 0.1.5 — `MIT OR Apache-2.0` — Hans Kratz <hans@appfour.com> — https://github.com/rusticstuff/simdutf8
 - **similar** 2.7.0 — `Apache-2.0` — Armin Ronacher <armin.ronacher@active-4.com>; Pierre-Étienne Meunier <pe@pijul.org>; Brandon Williams <bwilliams.eng@gmail.com> — https://github.com/mitsuhiko/similar
@@ -476,7 +480,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **spargebra** 0.4.7 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/spargebra
 - **sparopt** 0.3.7 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/sparopt
 - **spin** 0.9.9 — `MIT` — Mathijs van de Nes <git@mathijs.vd-nes.nl>; John Ericson <git@JohnEricson.me>; Joshua Barretto <joshua.s.barretto@gmail.com> — https://github.com/mvdnes/spin-rs.git
-- **spki** 0.7.3 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats/tree/master/spki
+- **spki** 0.8.1 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **stable_deref_trait** 1.2.1 — `MIT OR Apache-2.0` — Robert Grosse <n210241048576@gmail.com> — https://github.com/storyyeller/stable_deref_trait
 - **static-iref** 2.0.0 — `MIT OR Apache-2.0` — Timothée Haudebourg <author@haudebourg.net> — https://github.com/timothee-haudebourg/static-iref
 - **static_assertions** 1.1.0 — `MIT OR Apache-2.0` — Nikolai Vazquez — https://github.com/nvzqz/static-assertions-rs
@@ -561,7 +565,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **unicode-width** 0.1.14 — `MIT OR Apache-2.0` — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com> — https://github.com/unicode-rs/unicode-width
 - **unicode-width** 0.2.2 — `MIT OR Apache-2.0` — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com> — https://github.com/unicode-rs/unicode-width
 - **untrusted** 0.9.0 — `ISC` — Brian Smith <brian@briansmith.org> — https://github.com/briansmith/untrusted
-- **url** 2.5.8 — `MIT OR Apache-2.0` — The rust-url developers — https://github.com/servo/rust-url
+- **url** 2.5.9 — `MIT OR Apache-2.0` — The rust-url developers — https://github.com/servo/rust-url
 - **utf8-decode** 1.0.1 — `MIT OR Apache-2.0` — Timothée Haudebourg <author@haudebourg.net> — https://github.com/timothee-haudebourg/utf8-decode
 - **utf8_iter** 1.0.4 — `Apache-2.0 OR MIT` — Henri Sivonen <hsivonen@hsivonen.fi> — https://github.com/hsivonen/utf8_iter
 - **utf8parse** 0.2.2 — `Apache-2.0 OR MIT` — Joe Wilm <joe@jwilm.com>; Christian Duerr <contact@christianduerr.com> — https://github.com/alacritty/vte
@@ -634,6 +638,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **winnow** 0.7.15 — `MIT` — https://github.com/winnow-rs/winnow
 - **winnow** 1.0.4 — `MIT` — https://github.com/winnow-rs/winnow
 - **wit-bindgen** 0.57.1 — `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` — Alex Crichton <alex@alexcrichton.com> — https://github.com/bytecodealliance/wit-bindgen
+- **wnaf** 0.14.1 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/elliptic-curves
 - **writeable** 0.6.4 — `Unicode-3.0` — The ICU4X Project Developers — https://github.com/unicode-org/icu4x
 - **yaml-rust** 0.4.5 — `MIT OR Apache-2.0` — Yuheng Chen <yuhengchen@sensetime.com> — https://github.com/chyh1990/yaml-rust
 - **yaml-rust2** 0.8.1 — `MIT OR Apache-2.0` — Yuheng Chen <yuhengchen@sensetime.com>; Ethiraric <ethiraric@gmail.com>; David Aguilar <davvid@gmail.com> — https://github.com/Ethiraric/yaml-rust2
@@ -645,6 +650,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **zerofrom** 0.1.8 — `Unicode-3.0` — The ICU4X Project Developers — https://github.com/unicode-org/icu4x
 - **zerofrom-derive** 0.1.7 — `Unicode-3.0` — Manish Goregaokar <manishsmail@gmail.com> — https://github.com/unicode-org/icu4x
 - **zeroize** 1.9.0 — `Apache-2.0 OR MIT` — The RustCrypto Project Developers — https://github.com/RustCrypto/utils
+- **zeroize_derive** 1.5.0 — `Apache-2.0 OR MIT` — The RustCrypto Project Developers — https://github.com/RustCrypto/utils
 - **zerotrie** 0.2.5 — `Unicode-3.0` — The ICU4X Project Developers — https://github.com/unicode-org/icu4x
 - **zerovec** 0.11.8 — `Unicode-3.0` — The ICU4X Project Developers — https://github.com/unicode-org/icu4x
 - **zerovec-derive** 0.11.6 — `Unicode-3.0` — Manish Goregaokar <manishsmail@gmail.com> — https://github.com/unicode-org/icu4x
@@ -1329,6 +1335,8 @@ Used by:
 Used by:
 
 - clang-sys 1.9.1 — Kyle Mayes <kyle@mayeses.com>
+- cmov 0.5.4 — RustCrypto Developers
+- ctutils 0.4.9 — RustCrypto Developers
 - encoding_rs 0.8.40 — Henri Sivonen <hsivonen@hsivonen.fi>
 - multiversion-macros 0.8.0 — Caleb Zulawski <caleb.zulawski@gmail.com>
 - multiversion 0.8.0 — Caleb Zulawski <caleb.zulawski@gmail.com>
@@ -1340,6 +1348,7 @@ Used by:
 - tinyvec 1.13.2 — Lokathor <zefria@gmail.com>
 - utf8_iter 1.0.4 — Henri Sivonen <hsivonen@hsivonen.fi>
 - zeroize 1.9.0 — The RustCrypto Project Developers
+- zeroize_derive 1.5.0 — The RustCrypto Project Developers
 
 ~~~~
 
@@ -3173,6 +3182,7 @@ Used by:
 
 Used by:
 
+- crypto-primes 0.7.2
 - redb 4.2.0 — Christopher Berner <me@cberner.com>
 - ryu-js 0.2.2 — David Tolnay <dtolnay@gmail.com>; boa-dev
 - ryu_floating_decimal 0.1.0 — Matt Torrence
@@ -6569,9 +6579,9 @@ limitations under the License.
 
 Used by:
 
-- ecdsa 0.16.9 — RustCrypto Developers
-- ed25519 2.2.3 — RustCrypto Developers
-- rfc6979 0.4.0 — RustCrypto Developers
+- ecdsa 0.17.1 — RustCrypto Developers
+- ed25519 3.0.0 — RustCrypto Developers
+- rfc6979 0.6.0 — RustCrypto Developers
 
 ~~~~
                               Apache License
@@ -7845,7 +7855,7 @@ Used by:
 - locspan-derive 0.6.0 — Timothée Haudebourg <author@haudebourg.net>
 - locspan 0.7.16 — Timothée Haudebourg <author@haudebourg.net>
 - locspan 0.8.2 — Timothée Haudebourg <author@haudebourg.net>
-- rsa 0.9.10 — RustCrypto Developers; dignifiedquire <dignifiedquire@gmail.com>
+- rsa 0.10.0 — RustCrypto Developers; dignifiedquire <dignifiedquire@gmail.com>
 
 ~~~~
                               Apache License
@@ -8092,12 +8102,12 @@ Used by:
 - fixedbitset 0.4.2 — bluss
 - flate2 1.1.10 — Alex Crichton <alex@alexcrichton.com>; Josh Triplett <josh@joshtriplett.org>
 - fnv 1.0.7 — Alex Crichton <alex@alexcrichton.com>
-- form_urlencoded 1.2.2 — The rust-url developers
+- form_urlencoded 1.2.3 — The rust-url developers
 - fraction 0.15.4 — dnsl48 <dnsl48@gmail.com>
 - futures-timer 3.0.4 — Alex Crichton <alex@alexcrichton.com>
 - getopts 0.2.24 — The Rust Project Developers
 - glob 0.3.4 — The Rust Project Developers
-- group 0.13.0 — Sean Bowe <ewillbefull@gmail.com>; Jack Grigg <jack@z.cash>
+- group 0.14.0 — Sean Bowe <ewillbefull@gmail.com>; Jack Grigg <jack@z.cash>
 - hashbrown 0.12.3 — Amanieu d'Antras <amanieu@gmail.com>
 - hashbrown 0.13.2 — Amanieu d'Antras <amanieu@gmail.com>
 - hashbrown 0.14.5 — Amanieu d'Antras <amanieu@gmail.com>
@@ -8131,7 +8141,6 @@ Used by:
 - mime 0.3.17 — Sean McArthur <sean@seanmonstar.com>
 - mown 0.2.2 — Timothée Haudebourg <author@haudebourg.net>
 - multimap 0.10.1 — Håvar Nøvik <havar.novik@gmail.com>
-- num-bigint-dig 0.8.6 — dignifiedquire <dignifiedquire@gmail.com>; The Rust Project Developers
 - num-bigint 0.4.8 — The Rust Project Developers
 - num-complex 0.4.6 — The Rust Project Developers
 - num-integer 0.1.47 — The Rust Project Developers
@@ -8196,7 +8205,7 @@ Used by:
 - unicode-truncate 2.0.1 — Aetf <aetf@unlimitedcodeworks.xyz>
 - unicode-width 0.1.14 — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com>
 - unicode-width 0.2.2 — kwantam <kwantam@gmail.com>; Manish Goregaokar <manishsmail@gmail.com>
-- url 2.5.8 — The rust-url developers
+- url 2.5.9 — The rust-url developers
 - utf8-decode 1.0.1 — Timothée Haudebourg <author@haudebourg.net>
 - uuid 1.26.0 — Ashley Mannix<ashleymannix@live.com.au>; Dylan DPC<dylan.dpc@gmail.com>; Hunar Roop Kahlon<hunar.roop@gmail.com>
 - version_check 0.9.5 — Sergio Benitez <sb@sergio.bz>
@@ -8420,7 +8429,7 @@ limitations under the License.
 
 Used by:
 
-- ff 0.13.1 — Sean Bowe <ewillbefull@gmail.com>; Jack Grigg <thestr4d@gmail.com>
+- ff 0.14.0 — Sean Bowe <ewillbefull@gmail.com>; Jack Grigg <thestr4d@gmail.com>
 
 ~~~~
                               Apache License
@@ -9063,246 +9072,39 @@ limitations under the License.
 
 Used by:
 
-- hkdf 0.12.4 — RustCrypto Developers
-
-~~~~
-                              Apache License
-                        Version 2.0, January 2004
-                     http://www.apache.org/licenses/
-
-TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-1. Definitions.
-
-   "License" shall mean the terms and conditions for use, reproduction,
-   and distribution as defined by Sections 1 through 9 of this document.
-
-   "Licensor" shall mean the copyright owner or entity authorized by
-   the copyright owner that is granting the License.
-
-   "Legal Entity" shall mean the union of the acting entity and all
-   other entities that control, are controlled by, or are under common
-   control with that entity. For the purposes of this definition,
-   "control" means (i) the power, direct or indirect, to cause the
-   direction or management of such entity, whether by contract or
-   otherwise, or (ii) ownership of fifty percent (50%) or more of the
-   outstanding shares, or (iii) beneficial ownership of such entity.
-
-   "You" (or "Your") shall mean an individual or Legal Entity
-   exercising permissions granted by this License.
-
-   "Source" form shall mean the preferred form for making modifications,
-   including but not limited to software source code, documentation
-   source, and configuration files.
-
-   "Object" form shall mean any form resulting from mechanical
-   transformation or translation of a Source form, including but
-   not limited to compiled object code, generated documentation,
-   and conversions to other media types.
-
-   "Work" shall mean the work of authorship, whether in Source or
-   Object form, made available under the License, as indicated by a
-   copyright notice that is included in or attached to the work
-   (an example is provided in the Appendix below).
-
-   "Derivative Works" shall mean any work, whether in Source or Object
-   form, that is based on (or derived from) the Work and for which the
-   editorial revisions, annotations, elaborations, or other modifications
-   represent, as a whole, an original work of authorship. For the purposes
-   of this License, Derivative Works shall not include works that remain
-   separable from, or merely link (or bind by name) to the interfaces of,
-   the Work and Derivative Works thereof.
-
-   "Contribution" shall mean any work of authorship, including
-   the original version of the Work and any modifications or additions
-   to that Work or Derivative Works thereof, that is intentionally
-   submitted to Licensor for inclusion in the Work by the copyright owner
-   or by an individual or Legal Entity authorized to submit on behalf of
-   the copyright owner. For the purposes of this definition, "submitted"
-   means any form of electronic, verbal, or written communication sent
-   to the Licensor or its representatives, including but not limited to
-   communication on electronic mailing lists, source code control systems,
-   and issue tracking systems that are managed by, or on behalf of, the
-   Licensor for the purpose of discussing and improving the Work, but
-   excluding communication that is conspicuously marked or otherwise
-   designated in writing by the copyright owner as "Not a Contribution."
-
-   "Contributor" shall mean Licensor and any individual or Legal Entity
-   on behalf of whom a Contribution has been received by Licensor and
-   subsequently incorporated within the Work.
-
-2. Grant of Copyright License. Subject to the terms and conditions of
-   this License, each Contributor hereby grants to You a perpetual,
-   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-   copyright license to reproduce, prepare Derivative Works of,
-   publicly display, publicly perform, sublicense, and distribute the
-   Work and such Derivative Works in Source or Object form.
-
-3. Grant of Patent License. Subject to the terms and conditions of
-   this License, each Contributor hereby grants to You a perpetual,
-   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-   (except as stated in this section) patent license to make, have made,
-   use, offer to sell, sell, import, and otherwise transfer the Work,
-   where such license applies only to those patent claims licensable
-   by such Contributor that are necessarily infringed by their
-   Contribution(s) alone or by combination of their Contribution(s)
-   with the Work to which such Contribution(s) was submitted. If You
-   institute patent litigation against any entity (including a
-   cross-claim or counterclaim in a lawsuit) alleging that the Work
-   or a Contribution incorporated within the Work constitutes direct
-   or contributory patent infringement, then any patent licenses
-   granted to You under this License for that Work shall terminate
-   as of the date such litigation is filed.
-
-4. Redistribution. You may reproduce and distribute copies of the
-   Work or Derivative Works thereof in any medium, with or without
-   modifications, and in Source or Object form, provided that You
-   meet the following conditions:
-
-   (a) You must give any other recipients of the Work or
-       Derivative Works a copy of this License; and
-
-   (b) You must cause any modified files to carry prominent notices
-       stating that You changed the files; and
-
-   (c) You must retain, in the Source form of any Derivative Works
-       that You distribute, all copyright, patent, trademark, and
-       attribution notices from the Source form of the Work,
-       excluding those notices that do not pertain to any part of
-       the Derivative Works; and
-
-   (d) If the Work includes a "NOTICE" text file as part of its
-       distribution, then any Derivative Works that You distribute must
-       include a readable copy of the attribution notices contained
-       within such NOTICE file, excluding those notices that do not
-       pertain to any part of the Derivative Works, in at least one
-       of the following places: within a NOTICE text file distributed
-       as part of the Derivative Works; within the Source form or
-       documentation, if provided along with the Derivative Works; or,
-       within a display generated by the Derivative Works, if and
-       wherever such third-party notices normally appear. The contents
-       of the NOTICE file are for informational purposes only and
-       do not modify the License. You may add Your own attribution
-       notices within Derivative Works that You distribute, alongside
-       or as an addendum to the NOTICE text from the Work, provided
-       that such additional attribution notices cannot be construed
-       as modifying the License.
-
-   You may add Your own copyright statement to Your modifications and
-   may provide additional or different license terms and conditions
-   for use, reproduction, or distribution of Your modifications, or
-   for any such Derivative Works as a whole, provided Your use,
-   reproduction, and distribution of the Work otherwise complies with
-   the conditions stated in this License.
-
-5. Submission of Contributions. Unless You explicitly state otherwise,
-   any Contribution intentionally submitted for inclusion in the Work
-   by You to the Licensor shall be under the terms and conditions of
-   this License, without any additional terms or conditions.
-   Notwithstanding the above, nothing herein shall supersede or modify
-   the terms of any separate license agreement you may have executed
-   with Licensor regarding such Contributions.
-
-6. Trademarks. This License does not grant permission to use the trade
-   names, trademarks, service marks, or product names of the Licensor,
-   except as required for reasonable and customary use in describing the
-   origin of the Work and reproducing the content of the NOTICE file.
-
-7. Disclaimer of Warranty. Unless required by applicable law or
-   agreed to in writing, Licensor provides the Work (and each
-   Contributor provides its Contributions) on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-   implied, including, without limitation, any warranties or conditions
-   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-   PARTICULAR PURPOSE. You are solely responsible for determining the
-   appropriateness of using or redistributing the Work and assume any
-   risks associated with Your exercise of permissions under this License.
-
-8. Limitation of Liability. In no event and under no legal theory,
-   whether in tort (including negligence), contract, or otherwise,
-   unless required by applicable law (such as deliberate and grossly
-   negligent acts) or agreed to in writing, shall any Contributor be
-   liable to You for damages, including any direct, indirect, special,
-   incidental, or consequential damages of any character arising as a
-   result of this License or out of the use or inability to use the
-   Work (including but not limited to damages for loss of goodwill,
-   work stoppage, computer failure or malfunction, or any and all
-   other commercial damages or losses), even if such Contributor
-   has been advised of the possibility of such damages.
-
-9. Accepting Warranty or Additional Liability. While redistributing
-   the Work or Derivative Works thereof, You may choose to offer,
-   and charge a fee for, acceptance of support, warranty, indemnity,
-   or other liability obligations and/or rights consistent with this
-   License. However, in accepting such obligations, You may act only
-   on Your own behalf and on Your sole responsibility, not on behalf
-   of any other Contributor, and only if You agree to indemnify,
-   defend, and hold each Contributor harmless for any liability
-   incurred by, or claims asserted against, such Contributor by reason
-   of your accepting any such warranty or additional liability.
-
-END OF TERMS AND CONDITIONS
-
-APPENDIX: How to apply the Apache License to your work.
-
-   To apply the Apache License to your work, attach the following
-   boilerplate notice, with the fields enclosed by brackets "[]"
-   replaced with your own identifying information. (Don't include
-   the brackets!)  The text should be enclosed in the appropriate
-   comment syntax for the file format. We also recommend that a
-   file or class name and description of purpose be included on the
-   same "printed page" as the copyright notice for easier
-   identification within third-party archives.
-
-Copyright [yyyy] [name of copyright owner]
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-   http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-~~~~
-
-### Apache-2.0
-
-Used by:
-
-- base16ct 0.2.0 — RustCrypto Developers
+- base16ct 1.0.0 — RustCrypto Developers
 - base64ct 1.8.3 — RustCrypto Developers
 - block-buffer 0.10.4 — RustCrypto Developers
 - block-buffer 0.12.1 — RustCrypto Developers
 - const-oid 0.10.2 — RustCrypto Developers
-- const-oid 0.9.6 — RustCrypto Developers
+- cpubits 0.1.1 — RustCrypto Developers
 - cpufeatures 0.2.17 — RustCrypto Developers
 - cpufeatures 0.3.1 — RustCrypto Developers
-- crypto-bigint 0.5.5 — RustCrypto Developers
+- crypto-bigint 0.7.12 — RustCrypto Developers
 - crypto-common 0.1.6 — RustCrypto Developers
 - crypto-common 0.2.2 — RustCrypto Developers
-- der 0.7.10 — RustCrypto Developers
+- der 0.8.3 — RustCrypto Developers
 - digest 0.10.7 — RustCrypto Developers
 - digest 0.11.3 — RustCrypto Developers
-- elliptic-curve 0.13.8 — RustCrypto Developers
+- elliptic-curve 0.14.3 — RustCrypto Developers
 - hmac 0.12.1 — RustCrypto Developers
+- hmac 0.13.0 — RustCrypto Developers
 - hybrid-array 0.4.14 — RustCrypto Developers
 - md-5 0.11.0 — RustCrypto Developers
-- p256 0.13.2 — RustCrypto Developers
-- p384 0.13.1 — RustCrypto Developers; Frank Denis <github@pureftpd.org>
-- pem-rfc7468 0.7.0 — RustCrypto Developers
-- pkcs1 0.7.5 — RustCrypto Developers
-- pkcs8 0.10.2 — RustCrypto Developers
-- primeorder 0.13.6 — RustCrypto Developers
-- sec1 0.7.3 — RustCrypto Developers
+- p256 0.14.0 — RustCrypto Developers
+- p384 0.14.0 — RustCrypto Developers; Frank Denis <github@pureftpd.org>
+- pem-rfc7468 1.0.0 — RustCrypto Developers
+- pkcs1 0.8.0 — RustCrypto Developers
+- pkcs8 0.11.0 — RustCrypto Developers
+- primefield 0.14.0 — RustCrypto Developers
+- primeorder 0.14.0 — RustCrypto Developers
+- sec1 0.8.1 — RustCrypto Developers
 - sha1 0.11.0 — RustCrypto Developers
 - sha2 0.10.9 — RustCrypto Developers
 - sha2 0.11.0 — RustCrypto Developers
-- signature 2.2.0 — RustCrypto Developers
-- spki 0.7.3 — RustCrypto Developers
+- signature 3.0.0 — RustCrypto Developers
+- spki 0.8.1 — RustCrypto Developers
+- wnaf 0.14.1 — RustCrypto Developers
 
 ~~~~
                               Apache License
@@ -9513,6 +9315,7 @@ limitations under the License.
 
 Used by:
 
+- rand_core 0.10.1 — The Rand Project Developers
 - rand_core 0.6.4 — The Rand Project Developers; The Rust Project Developers
 - rand_core 0.9.5 — The Rand Project Developers; The Rust Project Developers
 
@@ -10852,7 +10655,7 @@ Used by:
 - document-features 0.2.12 — Slint Developers <info@slint.dev>
 - dunce 1.0.5 — Kornel <kornel@geekhood.net>
 - eventsource-stream 0.2.3 — Julian Popescu <jpopesculian@gmail.com>
-- fiat-crypto 0.2.9 — Fiat Crypto library authors <jgross@mit.edu>
+- fiat-crypto 0.3.0 — Fiat Crypto library authors <jgross@mit.edu>
 - ident_case 1.0.1 — Ted Driggs <ted.driggs@outlook.com>
 - indoc 2.0.7 — David Tolnay <dtolnay@gmail.com>
 - itoa 1.0.18 — David Tolnay <dtolnay@gmail.com>
@@ -10899,7 +10702,7 @@ Used by:
 - serde 1.0.229 — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
 - serde_core 1.0.229 — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
 - serde_derive 1.0.229 — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
-- serde_json 1.0.151 — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
+- serde_json 1.0.157
 - serde_path_to_error 0.1.20 — David Tolnay <dtolnay@gmail.com>
 - serde_urlencoded 0.7.1 — Anthony Ramine <n.oxyde@gmail.com>
 - shlex 1.3.0 — comex <comexk@gmail.com>; Fenhl <fenhl@fenhl.net>; Adrian Taylor <adetaylor@chromium.org>; Alex Touchet <alextouchet@outlook.com>; Daniel Parks <dp+git@oxidized.org>; Garrett Berg <googberg@gmail.com>
@@ -11192,7 +10995,47 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Used by:
 
-- ed25519-dalek 2.2.0 — isis lovecruft <isis@patternsinthevoid.net>; Tony Arcieri <bascule@gmail.com>; Michael Rosenberg <michael@mrosenberg.pub>
+- curve25519-dalek 5.1.0 — Isis Lovecruft <isis@patternsinthevoid.net>; Henry de Valence <hdevalence@hdevalence.ca>
+
+~~~~
+Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
+Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
+Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+~~~~
+
+### BSD-3-Clause
+
+Used by:
+
+- ed25519-dalek 3.0.0 — isis lovecruft <isis@patternsinthevoid.net>; Tony Arcieri <bascule@gmail.com>; Michael Rosenberg <michael@mrosenberg.pub>
 
 ~~~~
 Copyright (c) 2017-2019 isis agora lovecruft. All rights reserved.
@@ -11268,7 +11111,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Used by:
 
 - aws-lc-sys 0.45.0 — AWS-LC
-- curve25519-dalek 4.1.3 — Isis Lovecruft <isis@patternsinthevoid.net>; Henry de Valence <hdevalence@hdevalence.ca>
 
 ~~~~
 Copyright (c) <year> <owner>. 
@@ -14845,7 +14687,7 @@ SOFTWARE.
 
 Used by:
 
-- jsonwebtoken 10.3.0 — Vincent Prouillet <hello@vincentprouillet.com>
+- jsonwebtoken 12.0.0 — Vincent Prouillet <hello@vincentprouillet.com>
 
 ~~~~
 The MIT License (MIT)
@@ -14973,7 +14815,7 @@ THE SOFTWARE.
 
 Used by:
 
-- pem 3.0.6 — Jonathan Creekmore <jonathan@thecreekmores.org>
+- pem 4.0.1 — Jonathan Creekmore <jonathan@thecreekmores.org>
 
 ~~~~
 The MIT License (MIT)

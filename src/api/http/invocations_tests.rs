@@ -49,7 +49,7 @@ fn token_exp(sub: &str, tenant: &str, project: Option<&str>, roles: &[&str], ttl
             roles: roles.iter().map(|r| (*r).to_owned()).collect(),
             exp: (chrono::Utc::now() + chrono::Duration::seconds(ttl)).timestamp() as usize,
         },
-        &EncodingKey::from_secret(SECRET),
+        &EncodingKey::from_secret(SECRET).expect("non-empty HMAC secret"),
     )
     .unwrap()
 }

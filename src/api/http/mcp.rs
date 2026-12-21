@@ -741,12 +741,10 @@ fn mint_outbound_mcp_jwt(
         iat: now,
         exp: now + 300,
     };
-    encode(
-        &Header::new(Algorithm::HS256),
-        &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .map_err(|error| format!("failed to mint outbound MCP JWT: {error}"))
+    let encoding_key = EncodingKey::from_secret(secret.as_bytes())
+        .map_err(|error| format!("failed to mint outbound MCP JWT: {error}"))?;
+    encode(&Header::new(Algorithm::HS256), &claims, &encoding_key)
+        .map_err(|error| format!("failed to mint outbound MCP JWT: {error}"))
 }
 
 fn outbound_mcp_audience(server: &Value) -> Result<String, &'static str> {
@@ -2084,7 +2082,8 @@ mod tests {
                 roles: roles.into_iter().map(str::to_owned).collect(),
                 exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap()
     }
@@ -2093,7 +2092,8 @@ mod tests {
         encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap()
     }
@@ -2116,7 +2116,8 @@ mod tests {
                 roles: vec!["DA".into()],
                 exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap()
     }
@@ -2432,7 +2433,7 @@ mod tests {
         validation.validate_aud = false;
         let decoded = decode::<OutboundMcpJwtClaims>(
             token,
-            &DecodingKey::from_secret(b"outbound-mcp-test-secret"),
+            &DecodingKey::from_secret(b"outbound-mcp-test-secret").expect("non-empty HMAC secret"),
             &validation,
         )
         .unwrap();
@@ -2602,13 +2603,13 @@ mod tests {
         validation.validate_aud = false;
         let first = decode::<OutboundMcpJwtClaims>(
             &mint_outbound_mcp_jwt("catalog-server-a", &test_isolation_claims()).unwrap(),
-            &DecodingKey::from_secret(b"outbound-mcp-test-secret"),
+            &DecodingKey::from_secret(b"outbound-mcp-test-secret").expect("non-empty HMAC secret"),
             &validation,
         )
         .unwrap();
         let second = decode::<OutboundMcpJwtClaims>(
             &mint_outbound_mcp_jwt("catalog-server-b", &test_isolation_claims()).unwrap(),
-            &DecodingKey::from_secret(b"outbound-mcp-test-secret"),
+            &DecodingKey::from_secret(b"outbound-mcp-test-secret").expect("non-empty HMAC secret"),
             &validation,
         )
         .unwrap();
@@ -2619,7 +2620,7 @@ mod tests {
         verifier.set_audience(&["catalog-server-b"]);
         assert!(decode::<OutboundMcpJwtClaims>(
             &mint_outbound_mcp_jwt("catalog-server-a", &test_isolation_claims()).unwrap(),
-            &DecodingKey::from_secret(b"outbound-mcp-test-secret"),
+            &DecodingKey::from_secret(b"outbound-mcp-test-secret").expect("non-empty HMAC secret"),
             &verifier,
         )
         .is_err());
@@ -3110,7 +3111,8 @@ mod tests {
             validation.set_audience(&[expected_audience]);
             if decode::<OutboundMcpJwtClaims>(
                 token,
-                &DecodingKey::from_secret(b"outbound-mcp-test-secret"),
+                &DecodingKey::from_secret(b"outbound-mcp-test-secret")
+                    .expect("non-empty HMAC secret"),
                 &validation,
             )
             .is_err()
@@ -3158,7 +3160,8 @@ mod tests {
         assert_eq!(
             decode::<OutboundMcpJwtClaims>(
                 &bearer,
-                &DecodingKey::from_secret(b"outbound-mcp-test-secret"),
+                &DecodingKey::from_secret(b"outbound-mcp-test-secret")
+                    .expect("non-empty HMAC secret"),
                 &validation,
             )
             .unwrap()
@@ -3288,7 +3291,8 @@ mod tests {
         std::env::remove_var("MCP_JWT_SUB");
         let mut validation = Validation::new(Algorithm::HS256);
         validation.validate_aud = false;
-        let decoding_key = DecodingKey::from_secret(b"outbound-mcp-test-secret");
+        let decoding_key =
+            DecodingKey::from_secret(b"outbound-mcp-test-secret").expect("non-empty HMAC secret");
         assert_eq!(
             decode::<OutboundMcpJwtClaims>(
                 &mint_outbound_mcp_jwt("catalog-server", &test_isolation_claims()).unwrap(),
@@ -3422,7 +3426,7 @@ mod tests {
         let token = mint_outbound_mcp_jwt("catalog-server", &test_isolation_claims()).unwrap();
         let claims = decode::<OutboundMcpJwtClaims>(
             &token,
-            &DecodingKey::from_secret(b"outbound-mcp-test-secret"),
+            &DecodingKey::from_secret(b"outbound-mcp-test-secret").expect("non-empty HMAC secret"),
             &validation,
         )
         .unwrap()
@@ -4155,7 +4159,8 @@ mod tests {
                 roles: vec!["DA".into()],
                 exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
         let request = axum::http::Request::builder()
@@ -4305,7 +4310,8 @@ mod tests {
                 "roles": ["DA"],
                 "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
             }),
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
         let request = axum::http::Request::builder()
@@ -4630,7 +4636,8 @@ mod tests {
                 "roles": ["DA"],
                 "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
             }),
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
         let invoke = axum::http::Request::builder()
@@ -4718,7 +4725,8 @@ mod tests {
                 "tenant_id": "default", "project_id": "test-project", "roles": ["DA"],
                 "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
             }),
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
         for (method, uri, body) in [
@@ -4909,7 +4917,8 @@ mod tests {
             validation.validate_aud = false;
             let claims = decode::<OutboundMcpJwtClaims>(
                 token,
-                &DecodingKey::from_secret(b"outbound-mcp-test-secret"),
+                &DecodingKey::from_secret(b"outbound-mcp-test-secret")
+                    .expect("non-empty HMAC secret"),
                 &validation,
             )
             .unwrap()

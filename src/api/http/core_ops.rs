@@ -1179,7 +1179,7 @@ mod tests {
                 roles: roles.into_iter().map(str::to_owned).collect(),
                 exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             },
-            &EncodingKey::from_secret(TEST_JWT_SECRET),
+            &EncodingKey::from_secret(TEST_JWT_SECRET).expect("non-empty HMAC secret"),
         )
         .unwrap()
     }

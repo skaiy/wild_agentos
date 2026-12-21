@@ -72,7 +72,7 @@ fn token(sub: &str, tenant: &str, roles: &[&str]) -> String {
             roles: roles.iter().map(|role| role.to_string()).collect(),
             exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
         },
-        &EncodingKey::from_secret(SECRET),
+        &EncodingKey::from_secret(SECRET).expect("non-empty HMAC secret"),
     )
     .unwrap()
 }
