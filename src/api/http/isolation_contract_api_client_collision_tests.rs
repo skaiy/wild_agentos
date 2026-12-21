@@ -48,7 +48,7 @@ fn da(tenant: &str) -> String {
             roles: vec!["DA".into()],
             exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
         },
-        &EncodingKey::from_secret(SECRET),
+        &EncodingKey::from_secret(SECRET).expect("non-empty HMAC secret"),
     )
     .unwrap()
 }

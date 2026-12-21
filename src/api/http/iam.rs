@@ -550,7 +550,13 @@ pub(crate) fn verify_bearer_blocking(token: &str) -> Option<UserIdentity> {
 }
 
 fn verify_hs256_jwt(token: &str) -> Option<UserIdentity> {
-    let key = DecodingKey::from_secret(jwt_secret().as_bytes());
+    let key = match DecodingKey::from_secret(jwt_secret().as_bytes()) {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::debug!("HS256 JWT secret rejected: {}", error);
+            return None;
+        }
+    };
     let mut val = Validation::new(Algorithm::HS256);
     val.set_required_spec_claims(&["sub", "exp"]);
     match decode::<JwtClaims>(token, &key, &val) {
@@ -1104,7 +1110,8 @@ pub(crate) mod tests {
                 roles: vec!["DA".to_string()],
                 exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
         let (mut parts, _) = Request::builder()
@@ -1147,7 +1154,8 @@ pub(crate) mod tests {
                 tenant_id: "acme".to_string(),
                 exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
 
@@ -1173,7 +1181,8 @@ pub(crate) mod tests {
                 roles: vec![],
                 exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
 
@@ -1201,7 +1210,8 @@ pub(crate) mod tests {
                 roles: vec![],
                 exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
 
@@ -1226,7 +1236,8 @@ pub(crate) mod tests {
         let previous_mode = std::env::var_os("AGENTOS_AUTH_MODE");
         std::env::set_var("AGENTOS_AUTH_MODE", "hs256");
         let exp = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize;
-        let secret = EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long");
+        let secret = EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+            .expect("non-empty HMAC secret");
 
         // String `scope` plus hyphenated `gty` is the common client-credentials shape.
         #[derive(Serialize)]
@@ -1323,7 +1334,8 @@ pub(crate) mod tests {
                     roles: vec![],
                     exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
                 },
-                &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+                &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                    .expect("non-empty HMAC secret"),
             )
             .unwrap();
 

@@ -1701,7 +1701,7 @@ mod tests {
                 scope,
                 gty: grant,
             },
-            &EncodingKey::from_secret(SECRET),
+            &EncodingKey::from_secret(SECRET).expect("non-empty HMAC secret"),
         )
         .unwrap()
     }
