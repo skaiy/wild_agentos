@@ -6,12 +6,13 @@ import (
 	"strings"
 	"time"
 
+	"errors"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"go.temporal.io/sdk/client"
+	"go.temporal.io/api/serviceerror"
 
-	pb "github.com/agent-os/se-center/proto/seapp"
 	"github.com/agent-os/se-center/internal/types"
+	pb "github.com/agent-os/se-center/proto/seapp"
 )
 
 type SubmitReviewRequest struct {
@@ -60,28 +61,19 @@ func (svc *Service) SubmitReview(c *gin.Context) {
 
 	err := svc.TemporalClient.SignalWorkflow(c.Request.Context(), workflowID, req.RunID, "human-review-signal", signal)
 	if err != nil {
-		if strings.Contains(err.Error(), "already completed") || strings.Contains(err.Error(), "NOT_FOUND") {
-			log.Printf("workflow %s already completed, attempting SignalWithStart", workflowID)
-
-			_, wErr := svc.TemporalClient.SignalWithStartWorkflow(c.Request.Context(), workflowID, "human-review-signal", signal, client.StartWorkflowOptions{
-				ID:        workflowID,
-				TaskQueue: svc.TaskQueue,
-			}, "sdlc-workflow", map[string]interface{}{})
-			if wErr != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"error":   "failed to signal or start workflow",
-					"details": wErr.Error(),
-				})
-				return
-			}
-			log.Printf("workflow %s resumed via SignalWithStartWorkflow", workflowID)
-		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"error":   "failed to send temporal signal",
-				"details": err.Error(),
-			})
-			return
+		// Submitting a decision is not permission to start a replacement run.
+		status, message := http.StatusBadGateway, "Review signal outcome unknown; check the existing run before retrying"
+		var missing *serviceerror.NotFound
+		var precondition *serviceerror.FailedPrecondition
+		switch {
+		case errors.As(err, &missing):
+			status, message = http.StatusNotFound, "Review run not found or no longer open"
+		case errors.As(err, &precondition):
+			status, message = http.StatusConflict, "Review run cannot accept this decision"
 		}
+		log.Printf("review signal failed for workflow %s: %T", workflowID, err)
+		c.JSON(status, gin.H{"error": message, "message": message})
+		return
 	}
 
 	reviewID := uuid.New().String()
@@ -185,11 +177,11 @@ func (svc *Service) SubmitReviewGeneric(c *gin.Context) {
 	reviewID := uuid.New().String()
 
 	instance := &types.StageInstanceMeta{
-		StageID:   reviewID,
-		TaskID:    req.TaskID,
-		Name:      "human_review",
-		Status:    types.StageStatusHumanReview,
-		StartedAt: time.Now(),
+		StageID:    reviewID,
+		TaskID:     req.TaskID,
+		Name:       "human_review",
+		Status:     types.StageStatusHumanReview,
+		StartedAt:  time.Now(),
 		DurationMs: 0,
 	}
 
@@ -217,11 +209,11 @@ func (svc *Service) GetReviewHistory(c *gin.Context) {
 
 	history := []gin.H{
 		{
-			"review_id": stageID + "-rev-001",
-			"stage_id":  stageID,
-			"decision":  "pending",
-			"reviewer":  "system",
-			"comments":  []string{},
+			"review_id":  stageID + "-rev-001",
+			"stage_id":   stageID,
+			"decision":   "pending",
+			"reviewer":   "system",
+			"comments":   []string{},
 			"created_at": time.Now().Add(-1 * time.Hour).Format(time.RFC3339),
 		},
 	}
@@ -234,11 +226,11 @@ func (svc *Service) ListReviewsHistory(c *gin.Context) {
 
 	reviews := []gin.H{
 		{
-			"review_id": stageID + "-rev-001",
-			"stage_id":  stageID,
-			"approved":  true,
-			"reviewer":  "system",
-			"comments":  []string{},
+			"review_id":  stageID + "-rev-001",
+			"stage_id":   stageID,
+			"approved":   true,
+			"reviewer":   "system",
+			"comments":   []string{},
 			"created_at": time.Now().Add(-1 * time.Hour).Format(time.RFC3339),
 		},
 	}

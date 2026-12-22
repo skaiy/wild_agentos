@@ -412,6 +412,7 @@ pub struct HyperspaceEngineImpl {
     inner: Mutex<EngineInner>,
     metadata: JsonLdMetadataIndex,
     health: HealthCounters,
+    incomplete_recovery: bool,
     iri_registry: Mutex<IriRegistry>,
     wal: EngineWal,
     data_dir: PathBuf,
@@ -453,7 +454,7 @@ impl HyperspaceEngineImpl {
         let metadata = JsonLdMetadataIndex::new();
         let iri_registry = IriRegistry::new();
 
-        let engine = Self {
+        let mut engine = Self {
             inner: Mutex::new(EngineInner {
                 index,
                 store,
@@ -461,6 +462,7 @@ impl HyperspaceEngineImpl {
             }),
             metadata,
             health: HealthCounters::default(),
+            incomplete_recovery: false,
             iri_registry: Mutex::new(iri_registry),
             wal,
             data_dir: dir.to_owned(),
@@ -470,7 +472,7 @@ impl HyperspaceEngineImpl {
 
         // Try loading snapshot first (faster than full WAL replay)
         let snapshot_path = dir.join("index.snapshot");
-        if snapshot_path.exists() {
+        if snapshot_path.try_exists()? {
             match snapshot::load_snapshot(&snapshot_path) {
                 Ok(snap) => {
                     info!(
@@ -478,6 +480,11 @@ impl HyperspaceEngineImpl {
                         snap.nodes.len(),
                         snap.clock
                     );
+                    if snap.dimension != dim {
+                        return Err(EngineError::storage(
+                            "snapshot dimension differs from configuration",
+                        ));
+                    }
                     let mut inner = engine.inner.lock().unwrap();
                     let metric_kind = inner.index.metric().kind();
                     inner.index.import_nodes(snap.nodes.clone());
@@ -485,10 +492,14 @@ impl HyperspaceEngineImpl {
                     // Populate VectorStore from HNSW node data
                     for (node_id, node_opt) in snap.nodes.iter().enumerate() {
                         if let Some(node) = node_opt {
-                            let vec =
-                                EmbeddingVector::new_unchecked(node.coords.clone(), metric_kind);
+                            if node.metric_tag != metric_kind as u32 {
+                                return Err(EngineError::storage(
+                                    "snapshot metric differs from configuration",
+                                ));
+                            }
+                            let vec = node.to_embedding(metric_kind);
                             let bytes = vec.as_bytes();
-                            let _ = inner.store.set(node_id as u32, &bytes);
+                            inner.store.set(node_id as u32, &bytes)?;
                         }
                     }
                     if let Ok(mut reg) = engine.iri_registry.lock() {
@@ -515,8 +526,7 @@ impl HyperspaceEngineImpl {
                     drop(inner);
                 }
                 Err(e) => {
-                    engine.health.record_corruption();
-                    warn!("Failed to load snapshot, falling back to WAL replay: {e}");
+                    return Err(e);
                 }
             }
         }
@@ -529,14 +539,47 @@ impl HyperspaceEngineImpl {
         Ok(engine)
     }
 
+    fn write_vector(
+        &self,
+        iri: &str,
+        vector: EmbeddingVector,
+        jsonld: Value,
+        op: impl FnOnce(u32, String) -> WalOp,
+    ) -> Result<u32, EngineError> {
+        let bytes = vector.as_bytes();
+        let wal_record = WalRecord::encode(iri, &bytes, Some(&jsonld))?;
+        let mut inner = self.inner.lock().unwrap();
+        if vector.coords.len() != self.dim || vector.metric != inner.index.metric().kind() {
+            return Err(EngineError::InvalidVector(
+                "dimension or metric differs from engine configuration".into(),
+            ));
+        }
+        let mut reg = self.iri_registry.lock().unwrap();
+        let id = reg.resolve(iri).unwrap_or(reg.next_id);
+        let before = self.entry_presence(&inner, id);
+        let ts = inner.clock + 1;
+        // Keep WAL append and in-memory application under one lock so two
+        // writers cannot interleave the record identity and payload.
+        self.wal.append(&op(id, iri.to_owned()), ts, &wal_record)?;
+        reg.register(iri);
+        inner.clock = ts;
+        inner.store.set(id, &bytes)?;
+        inner.index.insert(id, vector);
+        self.metadata.index(id, &jsonld);
+        self.metadata.undelete(id);
+        let after = self.entry_presence(&inner, id);
+        self.health.apply_entry_change(before, after);
+
+        Ok(id)
+    }
+
     /// Recover state by replaying WAL records into store, index, and metadata.
-    fn recover(&self) -> Result<(), EngineError> {
+    fn recover(&mut self) -> Result<(), EngineError> {
         let mut inner = self.inner.lock().unwrap();
 
-        let mut total = 0;
-        for wal_path in self.wal.pending_paths()? {
-            total += EngineWal::replay(&wal_path, |op, ts, data| {
-                inner.clock = inner.clock.max(ts);
+        self.wal.recover_after(inner.clock, |op, ts, data| {
+                if ts <= inner.clock { return Err(EngineError::storage("out-of-order WAL clock")); }
+                inner.clock = ts;
                 match op {
                     WalOp::Insert { id, .. } | WalOp::Upsert { id, .. } => {
                         let record = match WalRecord::decode(data) {
@@ -548,12 +591,13 @@ impl HyperspaceEngineImpl {
                                     error = %error,
                                     "Unreadable durable vector record; retrieval will remain unavailable"
                                 );
-                                return;
+                                return Ok(());
                             }
                         };
                         let (vector_bytes, iri, payload) = match record {
                             Some(record) => (record.vector, Some(record.iri), record.payload),
                             None => {
+                                self.incomplete_recovery = true;
                                 warn!(
                                     id,
                                     "Recovered legacy vector record without text or metadata"
@@ -568,7 +612,7 @@ impl HyperspaceEngineImpl {
                                 error = %error,
                                 "Invalid recovered vector record; retrieval will remain unavailable"
                             );
-                            return;
+                            return Ok(());
                         }
                         if !vector_bytes.is_empty() {
                             let dim = (vector_bytes.len().saturating_sub(12)) / 8;
@@ -613,11 +657,8 @@ impl HyperspaceEngineImpl {
                     }
                     WalOp::MetadataUpdate { .. } => {}
                 }
-            })?;
-        }
-
-        info!("WAL replay complete: {} entries", total);
-        Ok(())
+                Ok(())
+        })
     }
 
     fn scan_persistence_health(&self) -> PersistenceHealth {
@@ -733,31 +774,7 @@ impl HyperspaceEngine for HyperspaceEngineImpl {
         vector: EmbeddingVector,
         jsonld: Value,
     ) -> Result<u32, EngineError> {
-        let bytes = vector.as_bytes();
-        let wal_record = WalRecord::encode(iri, &bytes, Some(&jsonld))?;
-        let mut inner = self.inner.lock().unwrap();
-        let mut reg = self.iri_registry.lock().unwrap();
-        let id = reg.register(iri);
-        let before = self.entry_presence(&inner, id);
-        inner.clock += 1;
-        // Keep WAL append and in-memory application under one lock so two
-        // writers cannot interleave the record identity and payload.
-        self.wal.append(
-            &WalOp::Insert {
-                id,
-                iri: iri.to_string(),
-            },
-            inner.clock,
-            &wal_record,
-        )?;
-        inner.store.set(id, &bytes)?;
-        inner.index.insert(id, vector);
-        self.metadata.index(id, &jsonld);
-        self.metadata.undelete(id);
-        let after = self.entry_presence(&inner, id);
-        self.health.apply_entry_change(before, after);
-
-        Ok(id)
+        self.write_vector(iri, vector, jsonld, |id, iri| WalOp::Insert { id, iri })
     }
 
     // ── Upsert ──────────────────────────────────────────────────────────────
@@ -768,29 +785,7 @@ impl HyperspaceEngine for HyperspaceEngineImpl {
         vector: EmbeddingVector,
         jsonld: Value,
     ) -> Result<u32, EngineError> {
-        let bytes = vector.as_bytes();
-        let wal_record = WalRecord::encode(iri, &bytes, Some(&jsonld))?;
-        let mut inner = self.inner.lock().unwrap();
-        let mut reg = self.iri_registry.lock().unwrap();
-        let id = reg.register(iri);
-        let before = self.entry_presence(&inner, id);
-        inner.clock += 1;
-        self.wal.append(
-            &WalOp::Upsert {
-                id,
-                iri: iri.to_string(),
-            },
-            inner.clock,
-            &wal_record,
-        )?;
-        inner.store.set(id, &bytes)?;
-        inner.index.insert(id, vector);
-        self.metadata.index(id, &jsonld);
-        self.metadata.undelete(id);
-        let after = self.entry_presence(&inner, id);
-        self.health.apply_entry_change(before, after);
-
-        Ok(id)
+        self.write_vector(iri, vector, jsonld, |id, iri| WalOp::Upsert { id, iri })
     }
 
     // ── Delete ──────────────────────────────────────────────────────────────
@@ -1072,12 +1067,17 @@ impl HyperspaceEngine for HyperspaceEngineImpl {
     async fn checkpoint(&self) -> Result<(), EngineError> {
         let snapshot_path = self.data_dir.join("index.snapshot");
 
+        let inner = self.inner.lock().unwrap();
+        if self.incomplete_recovery || self.health.report().corrupt_count != 0 {
+            return Err(EngineError::storage(
+                "checkpoint refused: incomplete recovery; retain existing WAL for repair",
+            ));
+        }
         // Phase 1: Rotate WAL (current → frozen, new active is empty)
         self.wal.rotate()?;
 
         // Phase 2: Build snapshot from current state
         let (nodes, clock, iri_entries, forward_entries, deleted_ids) = {
-            let inner = self.inner.lock().unwrap();
             let reg = self.iri_registry.lock().unwrap();
 
             let nodes = inner.index.export_nodes();
@@ -1127,6 +1127,7 @@ impl HyperspaceEngine for HyperspaceEngineImpl {
     // ── Vacuum ──────────────────────────────────────────────────────────────
 
     async fn vacuum(&self) -> Result<(), EngineError> {
+        let _inner = self.inner.lock().unwrap();
         let cleaned = self.metadata.vacuum();
         info!(
             "Vacuum complete: cleaned {} entries from metadata indexes",

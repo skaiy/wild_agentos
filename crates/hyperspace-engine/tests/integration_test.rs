@@ -518,3 +518,228 @@ async fn test_vacuum_with_multiple_ops() {
         assert_ne!(hit.id, 10, "id 10 (v:9) was deleted");
     }
 }
+
+#[tokio::test]
+async fn filter_misses_never_widen_a_search() {
+    use hyperspace_engine::filter::JsonLdFilter as F;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = setup(dir.path());
+    let query = v(vec![1., 0., 0., 0.]);
+    engine
+        .insert(
+            "doc",
+            query.clone(),
+            json!({"named_graph":"old", "tag":"old", "rank":1}),
+        )
+        .await
+        .unwrap();
+    engine
+        .upsert(
+            "doc",
+            query.clone(),
+            json!({"named_graph":"new", "tag":"new", "rank":2}),
+        )
+        .await
+        .unwrap();
+    let mut reader = engine.searcher();
+    for filter in [
+        F::NamedGraph("absent".into()),
+        F::Must(vec![F::tag("tag", "new"), F::NamedGraph("absent".into())]),
+        F::NamedGraph("old".into()),
+        F::MustNot(vec![F::NamedGraph("new".into()), F::tag("tag", "absent")]),
+        F::Range {
+            key: "rank".into(),
+            gte: Some(1.),
+            lte: Some(1.),
+        },
+    ] {
+        let f = &[filter];
+        assert!(
+            engine.search(&query, 8, f).await.unwrap().is_empty(),
+            "{f:?}"
+        );
+        assert!(reader.search_with_filter(&query, 8, f).is_empty());
+        assert!(engine
+            .hybrid_search(Some(&query), Some(&query), 8, 0.5, f)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    assert_eq!(
+        engine
+            .search(&query, 8, &[F::NamedGraph("new".into())])
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn strict_wal_survives_process_kill() {
+    const ENV: &str = "HYPERSPACE_TEST_CRASH_WRITER_DIR";
+    let q = v(vec![0., 1., 0., 0.]);
+    if let Some(dir) = std::env::var_os(ENV) {
+        let eng = setup(Path::new(&dir));
+        eng.insert("base", q.clone(), json!({"stage":0}))
+            .await
+            .unwrap();
+        if Path::new(&dir).join("with-snapshot").exists() {
+            eng.checkpoint().await.unwrap();
+        }
+        eng.upsert("向量:二", q.clone(), json!({"stage":1}))
+            .await
+            .unwrap();
+        eng.delete("base").await.unwrap();
+        // No engine Drop, checkpoint or harness cleanup.
+        unsafe {
+            libc::raise(libc::SIGKILL);
+        }
+        unreachable!();
+    }
+    use std::os::unix::process::ExitStatusExt;
+    for snapshot in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        if snapshot {
+            std::fs::write(dir.path().join("with-snapshot"), []).unwrap();
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "strict_wal_survives_process_kill"])
+            .env(ENV, dir.path())
+            .status()
+            .unwrap();
+        assert_eq!(child.signal(), Some(libc::SIGKILL));
+        // A completed rotation before snapshot publication is another valid disk state.
+        let wal = hyperspace_engine::wal::EngineWal::open(dir.path(), WalSyncMode::Strict).unwrap();
+        wal.rotate().unwrap();
+        drop(wal);
+        for _ in 0..2 {
+            let eng = setup(dir.path());
+            assert_eq!(eng.count().await.unwrap(), 1);
+            assert_eq!(eng.resolve_iri("向量:二").await.unwrap(), Some(2));
+            assert_eq!(
+                eng.get_payload("向量:二").await.unwrap(),
+                Some(json!({"stage":1}))
+            );
+            assert_eq!(
+                eng.get_vector("向量:二").await.unwrap().unwrap().coords,
+                q.coords
+            );
+            assert!(eng.get_vector("base").await.unwrap().is_none());
+            eng.checkpoint().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn recovery_preserves_evidence_and_only_repairs_incomplete_active_tail() {
+    use hyperspace_engine::wal::{EngineWal, WalOp};
+    use std::fs;
+    fn open(dir: &Path) -> Result<HyperspaceEngineImpl, hyperspace_engine::error::EngineError> {
+        HyperspaceEngineImpl::open(
+            dir,
+            WalSyncMode::Strict,
+            4,
+            Box::new(CosineMetric),
+            HnswConfig::default(),
+        )
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("active.wal");
+    let eng = setup(dir.path());
+    eng.insert("original", v(vec![1.; 4]), json!({"revision":1}))
+        .await
+        .unwrap();
+    drop(eng);
+    let good = fs::read(&path).unwrap();
+    let mut damaged = good.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&path, &damaged).unwrap();
+    assert!(open(dir.path()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+    let mut torn = good.clone();
+    torn.extend_from_slice(&good[..10]);
+    fs::write(&path, torn).unwrap();
+    let eng = open(dir.path()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), good);
+    eng.checkpoint().await.unwrap();
+    drop(eng);
+    // A snapshot prefix already covers historical records with no HSR1 payload.
+    let wal = EngineWal::open(dir.path(), WalSyncMode::Strict).unwrap();
+    let old = WalOp::Insert {
+        id: 1,
+        iri: String::new(),
+    };
+    wal.append(&old, 1, &v(vec![1.; 4]).as_bytes()).unwrap();
+    wal.rotate().unwrap();
+    drop(wal);
+    let eng = open(dir.path()).unwrap();
+    assert_eq!(
+        eng.get_payload("original").await.unwrap(),
+        Some(json!({"revision":1}))
+    );
+    drop(eng);
+    let wal = EngineWal::open(dir.path(), WalSyncMode::Strict).unwrap();
+    wal.append(&old, 2, &v(vec![2.; 4]).as_bytes()).unwrap();
+    drop(wal);
+    let legacy = fs::read(&path).unwrap();
+    let degraded = open(dir.path()).unwrap();
+    assert!(degraded.checkpoint().await.is_err());
+    drop(degraded);
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+    fs::write(dir.path().join("index.snapshot"), b"broken").unwrap();
+    assert!(open(dir.path())
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("Snapshot"));
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+}
+
+#[test]
+fn concurrent_checkpoint_and_writes_retain_acknowledged_ids() {
+    use std::sync::{Arc, Barrier};
+    let dir = tempfile::tempdir().unwrap();
+    let eng = setup(dir.path());
+    let barrier = Arc::new(Barrier::new(4));
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            let eng = &eng;
+            let barrier = Arc::clone(&barrier);
+            scope.spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        barrier.wait();
+                        for n in 0..8 {
+                            if writer == 3 {
+                                eng.checkpoint().await.unwrap();
+                                continue;
+                            }
+                            eng.upsert(&format!("item:{writer}:{n}"), v(vec![0.25; 4]), json!(n))
+                                .await
+                                .unwrap();
+                        }
+                    })
+            });
+        }
+    });
+    drop(eng);
+    let eng = setup(dir.path());
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            assert_eq!(eng.count().await.unwrap(), 24);
+            for w in 0..3 {
+                for n in 0..8 {
+                    assert_eq!(
+                        eng.get_payload(&format!("item:{w}:{n}")).await.unwrap(),
+                        Some(json!(n))
+                    );
+                }
+            }
+        });
+}

@@ -254,12 +254,33 @@ pub(crate) fn migrate_legacy_agent_graphs(
                 .and_then(|p| p.get("id").and_then(|v| v.as_str()).map(String::from))
         });
 
+        use sha2::{Digest, Sha256};
+        let migration_source = hex::encode(Sha256::digest(
+            json!([
+                agent.get("tenant_id"),
+                agent.get("project_id"),
+                agent.get("id"),
+                agent_name,
+                kg
+            ])
+            .to_string()
+            .as_bytes(),
+        ));
+        let covering_pack_id = covering_pack_id.or_else(|| {
+            packs
+                .iter()
+                .find(|p| p["legacy_migration_source"].as_str() == Some(migration_source.as_str()))
+                .and_then(|p| p["id"].as_str())
+                .map(str::to_owned)
+        });
+
         let target_pack_id = match covering_pack_id {
             Some(pid) => pid,
             None => {
                 let new_id = uuid::Uuid::new_v4().hyphenated().to_string();
                 let mut pack = json!({
                     "id": new_id.clone(),
+                    "legacy_migration_source": migration_source,
                     "name": format!("{}（图谱迁移）", agent_name),
                     "description": "由旧「绑定知识图谱」自动迁移生成",
                     "version": "1.0.0",
@@ -1416,6 +1437,27 @@ mod tests {
         assert!(crate::utils::atomic_file::write_file_atomically(&path, b"[]").is_err());
         assert_eq!(std::fs::read(path.join("keep")).unwrap(), b"original");
         assert!(leftover_temporaries(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn interrupted_named_graph_migration_reuses_persisted_pack() {
+        let source = json!({"id":"a","name":"operator","knowledge_graph":"urn:custom:handbook"});
+        let mut packs = vec![];
+        let mut first = vec![source.clone()];
+        assert_eq!(
+            migrate_legacy_agent_graphs(&mut first, &mut packs),
+            (true, true)
+        );
+        let mut after_restart = vec![source];
+        assert_eq!(
+            migrate_legacy_agent_graphs(&mut after_restart, &mut packs),
+            (true, false)
+        );
+        assert_eq!(
+            first[0]["knowledge_pack_ids"],
+            after_restart[0]["knowledge_pack_ids"]
+        );
+        assert_eq!(packs.len(), 1);
     }
 
     #[test]

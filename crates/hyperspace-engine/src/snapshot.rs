@@ -81,9 +81,10 @@ pub fn save_snapshot(path: &Path, snapshot: &EngineSnapshot) -> Result<(), Engin
     fs::rename(&tmp_path, path)?;
 
     // Sync the directory to persist the rename metadata
+    #[cfg(unix)]
     if let Some(parent) = path.parent() {
         let dir_f = File::open(parent)?;
-        dir_f.sync_all().ok();
+        dir_f.sync_all()?;
     }
 
     info!(

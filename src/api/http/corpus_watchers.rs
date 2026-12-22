@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::corpus_jobs::{
-    enqueue_online_corpus_job, CorpusSource, CreateOnlineCorpusJobRequest, OnlineCorpusJobState,
-    OnlineCorpusJobStore,
+    enqueue_online_corpus_job, CorpusSource, CreateOnlineCorpusJobRequest,
+    EnqueueOnlineCorpusJobError, OnlineCorpusJobStore,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -29,6 +29,7 @@ pub(crate) struct WatcherTickReport {
     pub reused: usize,
     pub saturated: usize,
     pub invalid: usize,
+    pub storage_errors: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,22 +45,20 @@ fn watcher_cursors_path() -> PathBuf {
     super::data_dir().join("online_corpus_watcher_cursors.json")
 }
 
-fn load_watcher_cursors() -> BTreeSet<WatcherCursor> {
-    std::fs::read_to_string(watcher_cursors_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+fn load_watcher_cursors() -> std::io::Result<BTreeSet<WatcherCursor>> {
+    let path = watcher_cursors_path();
+    match std::fs::read(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(error) => Err(error),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+        }),
+    }
 }
 
 fn save_watcher_cursors(cursors: &BTreeSet<WatcherCursor>) -> Result<(), String> {
-    let path = watcher_cursors_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(cursors).map_err(|error| error.to_string())?;
-    std::fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
-    std::fs::rename(&temporary, &path).map_err(|error| error.to_string())
+    crate::utils::atomic_file::write_json_catalog(&watcher_cursors_path(), cursors)
+        .map_err(|error| error.to_string())
 }
 
 fn registration_cursor(registration: &OnlineCorpusWatcherRegistration) -> WatcherCursor {
@@ -107,19 +106,38 @@ fn registration_claims(
 pub(crate) async fn tick_online_corpus_watchers(
     store: &OnlineCorpusJobStore,
     settings: &OnlineCorpusWatcherSettings,
+    next: &mut usize,
 ) -> WatcherTickReport {
     let mut report = WatcherTickReport::default();
     if !settings.enabled {
         return report;
     }
 
-    let mut cursors = load_watcher_cursors();
-    for registration in settings
-        .registrations
-        .iter()
-        .filter(|registration| registration.enabled)
-        .take(settings.max_concurrent_polls)
-    {
+    let mut cursors = match load_watcher_cursors() {
+        Ok(cursors) => cursors,
+        Err(error) => {
+            tracing::error!(%error, "watcher cursor unavailable; skipping tick");
+            report.storage_errors += 1;
+            return report;
+        }
+    };
+    let registrations = &settings.registrations;
+    if registrations.is_empty() {
+        return report;
+    }
+    // This offset schedules polls, not job progress. Only durable cursors and
+    // scoped idempotency keys decide whether work has been accepted.
+    for _ in 0..registrations.len() {
+        let i = *next % registrations.len();
+        *next = (i + 1) % registrations.len();
+        let registration = &registrations[i];
+        if !registration.enabled {
+            continue;
+        }
+        if report.considered == settings.max_concurrent_polls {
+            *next = i;
+            break;
+        }
         report.considered += 1;
         let cursor = registration_cursor(registration);
         if cursors.contains(&cursor) {
@@ -134,27 +152,6 @@ pub(crate) async fn tick_online_corpus_watchers(
             }
         };
 
-        let queued = store
-            .read()
-            .await
-            .iter()
-            .filter(|job| {
-                job.tenant_id == claims.tenant_id()
-                    && job.project_id == claims.project_id()
-                    && job.state == OnlineCorpusJobState::Queued
-            })
-            .count();
-        if queued >= settings.queue_capacity {
-            report.saturated += 1;
-            tracing::warn!(
-                watcher_id = %registration.id,
-                queue_capacity = settings.queue_capacity,
-                queued,
-                "online corpus watcher queue is saturated"
-            );
-            continue;
-        }
-
         let request = CreateOnlineCorpusJobRequest {
             source: CorpusSource {
                 id: registration.source_id.clone(),
@@ -164,7 +161,9 @@ pub(crate) async fn tick_online_corpus_watchers(
             idempotency_key: Some(watcher_idempotency_key(registration)),
             watcher_id: Some(registration.id.clone()),
         };
-        match enqueue_online_corpus_job(store, &claims, request).await {
+        match enqueue_online_corpus_job(store, &claims, request, Some(settings.queue_capacity))
+            .await
+        {
             Ok(result) => {
                 if result.reused {
                     report.reused += 1;
@@ -173,10 +172,23 @@ pub(crate) async fn tick_online_corpus_watchers(
                 }
                 cursors.insert(cursor);
                 if let Err(error) = save_watcher_cursors(&cursors) {
+                    report.storage_errors += 1;
                     // The job's idempotency key makes this retry-safe after a
                     // cursor persistence failure.
                     tracing::error!(watcher_id = %registration.id, error, "online corpus watcher cursor was not persisted");
                 }
+            }
+            Err(EnqueueOnlineCorpusJobError::Full) => {
+                report.saturated += 1;
+                tracing::warn!(
+                    watcher_id = %registration.id,
+                    queue_capacity = settings.queue_capacity,
+                    "online corpus watcher queue is saturated"
+                );
+            }
+            Err(EnqueueOnlineCorpusJobError::Store(error)) => {
+                report.storage_errors += 1;
+                tracing::error!(watcher_id = %registration.id, %error, "watcher job not persisted");
             }
             Err(error) => {
                 report.invalid += 1;
@@ -198,6 +210,7 @@ pub(crate) async fn run_online_corpus_watcher_scheduler(
         return;
     }
     let mut interval = tokio::time::interval(Duration::from_secs(settings.poll_interval_seconds));
+    let mut next = 0;
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => {
@@ -205,8 +218,8 @@ pub(crate) async fn run_online_corpus_watcher_scheduler(
                 return;
             }
             _ = interval.tick() => {
-                let report = tick_online_corpus_watchers(&store, &settings).await;
-                if report.saturated > 0 || report.invalid > 0 {
+                let report = tick_online_corpus_watchers(&store, &settings, &mut next).await;
+                if report.saturated > 0 || report.invalid > 0 || report.storage_errors > 0 {
                     tracing::warn!(
                         ?report,
                         "online corpus watcher tick completed with deferred registrations"
@@ -223,7 +236,7 @@ pub(crate) async fn run_online_corpus_watcher_scheduler(
 #[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
-    use crate::api::http::TEST_ENV_LOCK;
+    use crate::api::http::{corpus_jobs::OnlineCorpusJobState, TEST_ENV_LOCK};
     use std::sync::Arc;
 
     fn registration(version: &str) -> OnlineCorpusWatcherRegistration {
@@ -257,6 +270,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cursor_corruption_blocks_writes_and_poll_budget_does_not_starve_later_sources() {
+        let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let old = std::env::var_os("AGENTOS_DATA_DIR");
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", dir.path());
+        let store = Arc::new(tokio::sync::RwLock::new(Vec::new()));
+        let settings = OnlineCorpusWatcherSettings {
+            max_concurrent_polls: 1,
+            registrations: vec![
+                registration_for_scope("invalid", "broken", "1", "a/b", "p"),
+                registration("v1"),
+                registration("v2"),
+            ],
+            ..Default::default()
+        };
+        let mut next = 0;
+        let path = watcher_cursors_path();
+        std::fs::write(&path, b"[").unwrap();
+        let report = tick_online_corpus_watchers(&store, &settings, &mut next).await;
+        assert_eq!(report.storage_errors, 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"[");
+        assert!(store.read().await.is_empty());
+        std::fs::remove_file(&path).unwrap();
+        for _ in 0..6 {
+            let r = tick_online_corpus_watchers(&store, &settings, &mut next).await;
+            assert_eq!(r.considered, 1);
+        }
+        assert_eq!(store.read().await.len(), 2);
+        assert_eq!(load_watcher_cursors().unwrap().len(), 2);
+        if let Some(v) = old {
+            std::env::set_var("AGENTOS_DATA_DIR", v)
+        } else {
+            std::env::remove_var("AGENTOS_DATA_DIR")
+        }
+    }
+
+    #[tokio::test]
+    async fn saturated_queue_still_reuses_an_already_accepted_watcher_job() {
+        let _lock = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", temp.path());
+        let store = Arc::new(tokio::sync::RwLock::new(vec![]));
+        let settings = OnlineCorpusWatcherSettings {
+            queue_capacity: 1,
+            registrations: vec![registration("v1")],
+            ..Default::default()
+        };
+        assert_eq!(
+            tick_online_corpus_watchers(&store, &settings, &mut 0)
+                .await
+                .enqueued,
+            1
+        );
+        std::fs::remove_file(watcher_cursors_path()).unwrap();
+        let report = tick_online_corpus_watchers(&store, &settings, &mut 0).await;
+        assert_eq!(report.reused, 1);
+        assert_eq!(report.saturated, 0);
+        assert_eq!(store.read().await.len(), 1);
+        std::env::remove_var("AGENTOS_DATA_DIR");
+    }
+
+    #[tokio::test]
     async fn watchers_default_on_enqueue_once_and_survive_restart() {
         let _lock = TEST_ENV_LOCK
             .lock()
@@ -271,13 +348,13 @@ mod tests {
 
         assert!(settings.enabled);
         assert_eq!(
-            tick_online_corpus_watchers(&store, &settings)
+            tick_online_corpus_watchers(&store, &settings, &mut 0)
                 .await
                 .enqueued,
             1
         );
         assert_eq!(
-            tick_online_corpus_watchers(&store, &settings)
+            tick_online_corpus_watchers(&store, &settings, &mut 0)
                 .await
                 .enqueued,
             0
@@ -288,7 +365,7 @@ mod tests {
             super::super::corpus_jobs::load_online_corpus_jobs().expect("online corpus jobs"),
         ));
         assert_eq!(
-            tick_online_corpus_watchers(&restarted_store, &settings)
+            tick_online_corpus_watchers(&restarted_store, &settings, &mut 0)
                 .await
                 .enqueued,
             0
@@ -309,14 +386,14 @@ mod tests {
             registrations: vec![registration("v1")],
             ..Default::default()
         };
-        tick_online_corpus_watchers(&store, &enabled).await;
+        tick_online_corpus_watchers(&store, &enabled, &mut 0).await;
         let disabled = OnlineCorpusWatcherSettings {
             enabled: false,
             registrations: vec![registration("v2")],
             ..Default::default()
         };
         assert_eq!(
-            tick_online_corpus_watchers(&store, &disabled).await,
+            tick_online_corpus_watchers(&store, &disabled, &mut 0).await,
             WatcherTickReport::default()
         );
         assert_eq!(store.read().await.len(), 1);
@@ -325,7 +402,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            tick_online_corpus_watchers(&store, &reenabled)
+            tick_online_corpus_watchers(&store, &reenabled, &mut 0)
                 .await
                 .enqueued,
             1
@@ -377,7 +454,7 @@ mod tests {
             ..Default::default()
         };
 
-        let report = tick_online_corpus_watchers(&store, &settings).await;
+        let report = tick_online_corpus_watchers(&store, &settings, &mut 0).await;
         assert_eq!(report.enqueued, 2);
         assert_eq!(report.reused, 1);
         assert_eq!(report.invalid, 1, "unsafe watcher scope must fail closed");
@@ -431,7 +508,7 @@ mod tests {
             ..Default::default()
         };
 
-        let report = tick_online_corpus_watchers(&store, &settings).await;
+        let report = tick_online_corpus_watchers(&store, &settings, &mut 0).await;
         assert_eq!(report.enqueued, 1);
         assert_eq!(report.saturated, 1);
         assert_eq!(store.read().await.len(), 1);
@@ -484,7 +561,7 @@ mod tests {
         assert_eq!(registration.project_id, "project-config");
 
         let store = Arc::new(tokio::sync::RwLock::new(vec![]));
-        let report = tick_online_corpus_watchers(&store, &settings).await;
+        let report = tick_online_corpus_watchers(&store, &settings, &mut 0).await;
         assert_eq!(report.enqueued, 1);
         let jobs = store.read().await;
         assert_eq!(jobs.len(), 1);
@@ -518,7 +595,7 @@ mod tests {
         }))
         .unwrap();
         let store = Arc::new(tokio::sync::RwLock::new(vec![]));
-        tick_online_corpus_watchers(&store, &settings).await;
+        tick_online_corpus_watchers(&store, &settings, &mut 0).await;
         assert_eq!(settings.registrations[0].tenant_id, "tenant-original");
         assert_eq!(settings.registrations[0].project_id, "project-original");
         let jobs = store.read().await;
@@ -546,7 +623,7 @@ mod tests {
         };
         let store = Arc::new(tokio::sync::RwLock::new(vec![]));
         assert_eq!(
-            tick_online_corpus_watchers(&store, &settings)
+            tick_online_corpus_watchers(&store, &settings, &mut 0)
                 .await
                 .enqueued,
             1

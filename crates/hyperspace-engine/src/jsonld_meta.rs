@@ -285,6 +285,9 @@ impl JsonLdMetadataIndex {
         let lte_q = lte.map(|v| (v * 1000.0) as i64).unwrap_or(i64::MAX);
 
         let mut result = RoaringBitmap::new();
+        if gte_q > lte_q {
+            return None;
+        }
         for (_k, bm) in tree.range(gte_q..=lte_q) {
             result |= bm;
         }
@@ -435,6 +438,10 @@ mod tests {
         assert!(bm.contains(1));
         assert!(bm.contains(3));
         assert!(!bm.contains(2));
+
+        assert!(idx
+            .ids_for_numeric_range("importance", Some(0.9), Some(0.1))
+            .is_none());
     }
 
     #[test]

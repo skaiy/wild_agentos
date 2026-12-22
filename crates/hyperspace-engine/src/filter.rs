@@ -155,7 +155,7 @@ pub fn compile_filter(f: &JsonLdFilter) -> CompiledFilter {
             if inner.len() == 1 {
                 CompiledFilter::Not(Box::new(inner.into_iter().next().unwrap()))
             } else {
-                CompiledFilter::Not(Box::new(CompiledFilter::And(inner)))
+                CompiledFilter::Not(Box::new(CompiledFilter::Or(inner)))
             }
         }
     }
@@ -420,6 +420,23 @@ mod tests {
         let cf = compile_filter(&filter);
         let bm = cf.evaluate(&meta).unwrap();
         assert!(!bm.contains(1));
+        assert!(bm.contains(2));
+        assert!(!bm.contains(3));
+    }
+
+    #[test]
+    fn must_not_excludes_records_matching_any_listed_condition() {
+        let meta = setup_test_index();
+        let filter = JsonLdFilter::MustNot(vec![
+            JsonLdFilter::tag("tags", "important"),
+            JsonLdFilter::tag("tags", "absent"),
+        ]);
+        let cf = compile_filter(&filter);
+        let bm = cf.evaluate(&meta).unwrap();
+        assert!(
+            !bm.contains(1),
+            "a record matching one excluded tag must be dropped"
+        );
         assert!(bm.contains(2));
         assert!(!bm.contains(3));
     }
