@@ -55,21 +55,21 @@ jobs:
     - name: Check formatting
       run: cargo fmt --check
     - name: Lint workspace
-      run: cargo clippy --workspace -- -D warnings
+      run: cargo clippy --locked --workspace -- -D warnings
     - name: Build
-      run: cargo build --workspace --verbose
+      run: cargo build --locked --workspace --verbose
     - name: Fresh-install smoke (bundled config.yaml, empty data dirs)
       run: ./scripts/smoke_fresh_install.sh target/debug/wild-agent-os-core
     - name: Run tool description lint
-      run: cargo test --lib tool_description_lint --verbose
+      run: cargo test --locked --lib tool_description_lint --verbose
     - name: Run isolation contract golden suite
-      run: cargo test --workspace isolation_contract --verbose
+      run: cargo test --locked --workspace isolation_contract --verbose
     - name: Run chat vision and isolation contract gate
-      run: cargo test --lib api::http::chat --verbose
+      run: cargo test --locked --lib api::http::chat --verbose
     - name: Run online corpus fail-closed isolation gate
-      run: cargo test --workspace isolation_contract_online_corpus --verbose
+      run: cargo test --locked --workspace isolation_contract_online_corpus --verbose
     - name: Run materialization production-write gate
-      run: cargo test --workspace isolation_contract_materialization --verbose
+      run: cargo test --locked --workspace isolation_contract_materialization --verbose
     - name: Run functional golden evaluation suite
       run: ./scripts/test_golden.sh
     - name: Run offline tool-selection golden evaluation
@@ -78,7 +78,7 @@ jobs:
     - name: Run private deployment micro-benchmark
       run: ./scripts/bench_private_deploy.sh --micro
     - name: Run tests
-      run: cargo test --workspace --verbose
+      run: cargo test --locked --workspace --verbose
 
   knowledge-pack-gate:
     name: EV-repair knowledge example pack gate
@@ -108,6 +108,6 @@ jobs:
     - name: Cache Cargo artifacts
       uses: Swatinem/rust-cache@v2
     - name: Verify passing package fixture
-      run: cargo test --lib skill_package_gate_accepts_green_fixture_and_publishes --verbose
+      run: cargo test --locked --lib skill_package_gate_accepts_green_fixture_and_publishes --verbose
     - name: Verify failing package fixture is blocked
-      run: cargo test --lib skill_package_gate_rejects_red_fixture_without_publishing --verbose
+      run: cargo test --locked --lib skill_package_gate_rejects_red_fixture_without_publishing --verbose

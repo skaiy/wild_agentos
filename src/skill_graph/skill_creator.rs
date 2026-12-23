@@ -854,7 +854,11 @@ Search the internet for information
 
     #[test]
     fn test_create_from_definition() {
-        let config = SkillCreatorConfig::default();
+        let output = tempfile::tempdir().unwrap();
+        let config = SkillCreatorConfig {
+            output_dir: output.path().to_owned(),
+            ..Default::default()
+        };
         let gateway = Arc::new(
             UnifiedGateway::new(&crate::config::GatewaySettings {
                 base_url: "http://localhost:3000".to_string(),
@@ -891,6 +895,11 @@ Search the internet for information
         let created = creator.create_from_definition(def, None).unwrap();
 
         assert_eq!(created.skill_iri, "iri://skills/test_skill");
+        let persisted: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(output.path().join("test_skill/skill.jsonld")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(persisted, created.json_ld);
         assert_eq!(created.name, "test_skill");
         assert!(created.json_ld.get("@id").is_some());
     }

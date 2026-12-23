@@ -237,8 +237,11 @@ impl HyperspaceStore {
     /// An unavailable provider must fail the operation rather than silently
     /// substituting a placeholder vector.
     async fn get_query_embedding(&self, text: &str) -> Result<Vec<f32>, CoreError> {
-        let embedding = self.embed.embed(text).await.map_err(|error| {
-            warn!(error = %error, "Embedding service failed; vector operation rejected");
+        let embedding = self.embed.embed(text).await.map_err(|_| {
+            warn!(
+                provider = self.embed.provider(),
+                "Embedding service failed; vector operation rejected"
+            );
             CoreError::StorageError {
                 message: "embedding provider unavailable".into(),
             }
@@ -1041,10 +1044,11 @@ mod tests {
         }
     }
 
-    fn setup_store() -> HyperspaceStore {
+    fn setup_store() -> (tempfile::TempDir, HyperspaceStore) {
         let dir = tempfile::tempdir().unwrap();
         let embed = Arc::new(FallbackEmbeddingService::new());
-        HyperspaceStore::open(dir.path(), embed).unwrap()
+        let store = HyperspaceStore::open(dir.path(), embed).unwrap();
+        (dir, store)
     }
 
     struct UnavailableEmbedding;
@@ -1057,6 +1061,33 @@ mod tests {
 
         fn dimension(&self) -> usize {
             128
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_failure_or_wrong_dimension_does_not_write() {
+        struct InvalidProvider;
+        #[async_trait::async_trait]
+        impl EmbeddingService for InvalidProvider {
+            fn dimension(&self) -> usize {
+                4
+            }
+            async fn embed(&self, text: &str) -> Result<Vec<f32>, String> {
+                if text == "short" {
+                    Ok(vec![0.25; 3])
+                } else {
+                    Err("raw upstream body".into())
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = HyperspaceStore::open(dir.path(), Arc::new(InvalidProvider)).unwrap();
+        for text in ["down", "short"] {
+            let err = store.upsert("iri", text, &[]).await.unwrap_err();
+            assert!(!err.to_string().contains("raw upstream body"));
+            assert!(store.search(text, 2).await.is_err());
+            assert_eq!(store.count().await.unwrap(), 0);
+            assert_eq!(store.resolve_iri("iri").await.unwrap(), None);
         }
     }
 
@@ -1088,7 +1119,7 @@ mod tests {
 
     #[tokio::test]
     async fn exact_matches_scan_large_scoped_library_without_embeddings() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let claims = IsolationClaims::from_verified("tenant-a", "project-a", "actor-a").unwrap();
         let foreign = IsolationClaims::from_verified("tenant-b", "project-a", "actor-b").unwrap();
         for index in 0..5_001 {
@@ -1126,7 +1157,7 @@ mod tests {
 
     #[tokio::test]
     async fn exact_matches_report_when_scan_cap_is_exceeded() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let claims = IsolationClaims::from_verified("tenant-a", "project-a", "actor-a").unwrap();
         for index in 0..=EXACT_SCAN_RECORD_LIMIT {
             store
@@ -1153,7 +1184,7 @@ mod tests {
 
     #[tokio::test]
     async fn exact_matches_report_truncation_without_exact_hits() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let claims = IsolationClaims::from_verified("tenant-a", "project-a", "actor-a").unwrap();
         for index in 0..3 {
             store
@@ -1182,7 +1213,7 @@ mod tests {
 
     #[tokio::test]
     async fn exact_scan_metadata_scope_keeps_own_match_visible_after_foreign_cap() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let own = IsolationClaims::from_verified("tenant-a", "project-a", "actor-a").unwrap();
         let foreign = IsolationClaims::from_verified("tenant-b", "project-a", "actor-b").unwrap();
         for index in 0..EXACT_SCAN_RECORD_LIMIT {
@@ -1218,7 +1249,7 @@ mod tests {
 
     #[tokio::test]
     async fn exact_matches_rank_equality_before_contains_stably() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let claims = IsolationClaims::from_verified("tenant-a", "project-a", "actor-a").unwrap();
         for (id, text) in [
             ("contains-first", "prefix fault code 2033 suffix"),
@@ -1246,7 +1277,7 @@ mod tests {
 
     #[tokio::test]
     async fn exact_token_text_ranks_before_containing_text() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let claims = IsolationClaims::from_verified("tenant-a", "project-a", "actor-a").unwrap();
         store
             .upsert_with_claims(
@@ -1275,7 +1306,7 @@ mod tests {
 
     #[tokio::test]
     async fn exact_matches_normalize_separator_tokens_in_document_text() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let claims = IsolationClaims::from_verified("tenant-a", "project-a", "actor-a").unwrap();
         // fictional
         store
@@ -1302,7 +1333,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_upsert_and_count() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store.upsert("v:1", "hello world", &[]).await.unwrap();
         store.upsert("v:2", "foo bar baz", &[]).await.unwrap();
         assert_eq!(store.count().await.unwrap(), 2);
@@ -1310,7 +1341,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_search_returns_results() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store
             .upsert("s:1", "rust async programming", &[])
             .await
@@ -1326,7 +1357,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_search_empty_store() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let results = store.search("nothing", 10).await.unwrap();
         assert!(results.is_empty());
     }
@@ -1356,7 +1387,7 @@ mod tests {
 
     #[tokio::test]
     async fn vector_writes_invalidate_cached_ownership_health() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let key = "vector://tenant/project#kb-a";
         store.cache_ownership_health_if_current(key.into(), store.ownership_generation(key), true);
         store
@@ -1370,7 +1401,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store.upsert("d:1", "delete me", &[]).await.unwrap();
         assert_eq!(store.count().await.unwrap(), 1);
         store.delete("d:1").await.unwrap();
@@ -1379,14 +1410,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_delete_nonexistent_returns_error() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let result = store.delete("nonexistent").await;
         assert!(result.is_err());
     }
 
     #[tokio::test]
     async fn test_search_by_tags() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store
             .upsert("t:1", "rust code", &["lang:rust".into()])
             .await
@@ -1406,14 +1437,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_search_by_tags_empty() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let results = store.search_by_tags(&[], 10).await.unwrap();
         assert!(results.is_empty());
     }
 
     #[tokio::test]
     async fn test_search_with_filter_importance() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store
             .upsert_with_metadata("a:1", "important doc", &[], Some(0.9), None, None)
             .await
@@ -1431,7 +1462,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_search_with_filter_types() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store
             .upsert_with_metadata("c:1", "code", &[], None, Some(&["Code".into()]), None)
             .await
@@ -1449,7 +1480,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_hybrid_search() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store
             .upsert("h:1", "urgent bug fix", &["urgent".into()])
             .await
@@ -1469,7 +1500,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_upsert_replaces_existing() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store.upsert("u:1", "first version", &[]).await.unwrap();
         store.upsert("u:1", "updated version", &[]).await.unwrap();
         assert_eq!(store.count().await.unwrap(), 1);
@@ -1477,7 +1508,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_scored_entry_fields() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store
             .upsert_with_metadata(
                 "e:1",
@@ -1504,7 +1535,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_search_filter_is_empty() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store.upsert("f:1", "item", &[]).await.unwrap();
         let filter = HybridSearchFilter::new();
         let results = store.search_with_filter("item", &filter, 10).await.unwrap();
@@ -1602,7 +1633,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_upsert_with_tenant_tags_vector() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store
             .upsert_with_tenant("tv:1", "battery repair doc", &[], "acme")
             .await
@@ -1623,7 +1654,7 @@ mod tests {
 
     #[test]
     fn stale_ownership_scan_cannot_restore_a_cache_entry_after_invalidation() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let key = "vector://tenant/project#kb-a";
         let scan_generation = store.ownership_generation(key);
         store.invalidate_ownership_cache();
@@ -1637,7 +1668,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_tenant_filter_isolates_entries() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         store
             .upsert_with_tenant("ti:1", "acme battery data", &[], "acme")
             .await
@@ -1668,7 +1699,7 @@ mod tests {
 
     #[tokio::test]
     async fn claims_namespace_prevents_cross_tenant_recall() {
-        let store = setup_store();
+        let (_dir, store) = setup_store();
         let tenant_a = IsolationClaims::from_verified("tenant-a", "project-1", "agent-a").unwrap();
         let tenant_b = IsolationClaims::from_verified("tenant-b", "project-1", "agent-b").unwrap();
 

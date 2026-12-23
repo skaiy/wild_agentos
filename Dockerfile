@@ -73,6 +73,7 @@ FROM ${DISTROLESS}cc-debian12:nonroot@${DISTROLESS_DIGEST} AS runtime
 COPY --from=builder --chown=10001:10001 /out/app /app
 COPY --from=builder /build/target/release/wild-agent-os-core /usr/local/bin/wild-agent-os-core
 COPY --chown=10001:10001 config.yaml /app/config.yaml
+COPY --chown=10001:10001 src/templates/templates /app/src/templates/templates
 
 WORKDIR /app
 

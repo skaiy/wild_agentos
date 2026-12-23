@@ -424,19 +424,19 @@ pub fn build_router(
     let mut loaded_packs = require_catalog("knowledge_packs", load_knowledge_packs());
     let (agents_migrated, packs_migrated) =
         migrate_legacy_agent_graphs(&mut loaded_agents, &mut loaded_packs);
-    if agents_migrated {
-        if let Err(error) = save_user_agents(&loaded_agents) {
-            tracing::error!(
-                error = %error,
-                "Failed to persist migrated user agents; preserving legacy fields requires operator attention"
+    // Publish the target pack before dropping the legacy agent reference. A
+    // restart between these writes must find the same pack and retry cleanly.
+    if packs_migrated {
+        if let Err(error) = save_knowledge_packs(&loaded_packs) {
+            panic!(
+                "refusing to start: migrated knowledge packs could not be saved ({error}). Agents still keep the legacy graph reference so the next start can retry."
             );
         }
     }
-    if packs_migrated {
-        if let Err(error) = save_knowledge_packs(&loaded_packs) {
-            tracing::error!(
-                error = %error,
-                "Failed to persist migrated knowledge packs; migration will retry at next startup"
+    if agents_migrated {
+        if let Err(error) = save_user_agents(&loaded_agents) {
+            panic!(
+                "refusing to start: migrated user agents could not be saved ({error}). The target pack is already persisted and will be reused on the next start."
             );
         }
     }

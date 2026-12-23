@@ -440,8 +440,9 @@ fn test_skill_creator_register_axure_to_vue2() {
     def.approach =
         "三阶段流程：Playwright 信息提取 → LLM 驱动的 Vue2 编码 → 自动化验证与迭代修正".to_string();
 
+    let output = tempfile::tempdir().unwrap();
     let config = SkillCreatorConfig {
-        output_dir: std::path::PathBuf::from("/tmp/agent_os_test_skills"),
+        output_dir: output.path().to_owned(),
         auto_register: true,
         validate_before_register: true,
         default_security_level: "high".to_string(),
@@ -542,8 +543,9 @@ fn test_skill_creator_register_axure_vue2_refactor() {
         "六阶段流程：环境搭建 → 分析规划 → 资产重构 → 组件重构 → 样式迁移 → 像素级验证与迭代"
             .to_string();
 
+    let output = tempfile::tempdir().unwrap();
     let config = SkillCreatorConfig {
-        output_dir: std::path::PathBuf::from("/tmp/agent_os_test_skills"),
+        output_dir: output.path().to_owned(),
         auto_register: true,
         validate_before_register: true,
         default_security_level: "normal".to_string(),
@@ -590,8 +592,9 @@ fn test_skill_creator_register_axure_vue2_refactor() {
 fn test_skill_creator_two_skills_coexist() {
     let (graph_store, registry) = create_skill_creator_components();
 
+    let output = tempfile::tempdir().unwrap();
     let config = SkillCreatorConfig {
-        output_dir: std::path::PathBuf::from("/tmp/agent_os_test_skills"),
+        output_dir: output.path().to_owned(),
         auto_register: true,
         validate_before_register: true,
         default_security_level: "normal".to_string(),
@@ -732,8 +735,9 @@ fn test_tool_executor_convert_skill_refactor() {
 fn test_skill_creator_json_ld_validity() {
     let (graph_store, registry) = create_skill_creator_components();
 
+    let output = tempfile::tempdir().unwrap();
     let config = SkillCreatorConfig {
-        output_dir: std::path::PathBuf::from("/tmp/agent_os_test_skills"),
+        output_dir: output.path().to_owned(),
         auto_register: true,
         validate_before_register: true,
         default_security_level: "normal".to_string(),
@@ -811,8 +815,9 @@ fn test_skill_creator_json_ld_validity() {
 fn test_skill_creator_disclosure_levels() {
     let (graph_store, registry) = create_skill_creator_components();
 
+    let output = tempfile::tempdir().unwrap();
     let config = SkillCreatorConfig {
-        output_dir: std::path::PathBuf::from("/tmp/agent_os_test_skills"),
+        output_dir: output.path().to_owned(),
         auto_register: true,
         validate_before_register: true,
         default_security_level: "normal".to_string(),
