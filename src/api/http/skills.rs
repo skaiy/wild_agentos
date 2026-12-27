@@ -2566,7 +2566,8 @@ version: \"2.0.0\"\n\
                 tenant_id: "platform".into(),
                 project_id: Some("ops".into()),
                 roles: vec![super::super::iam::PLATFORM_ADMIN_ROLE.into()],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &jsonwebtoken::EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes())
                 .expect("non-empty HMAC secret"),
@@ -2627,7 +2628,8 @@ version: \"2.0.0\"\n\
                 tenant_id: tenant_id.into(),
                 project_id: Some(project_id.into()),
                 roles: vec![],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &jsonwebtoken::EncodingKey::from_secret(TEST_JWT_SECRET.as_bytes())
                 .expect("non-empty HMAC secret"),

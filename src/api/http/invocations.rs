@@ -442,12 +442,12 @@ fn parse_deadline(value: &Value) -> Result<String, ApiError> {
     let Some(text) = value.as_str() else {
         return Err(invalid_request("deadline must be an RFC 3339 string"));
     };
-    let Ok(at) = chrono::DateTime::parse_from_rfc3339(text) else {
+    let Ok(at) = text.parse::<jiff::Timestamp>() else {
         return Err(invalid_request(
             "deadline must be RFC 3339 with a UTC offset",
         ));
     };
-    if at.with_timezone(&chrono::Utc) <= chrono::Utc::now() {
+    if at <= jiff::Timestamp::now() {
         return Err(invalid_request("deadline must be in the future"));
     }
     Ok(text.to_string())
@@ -1057,7 +1057,7 @@ pub(crate) async fn events_invocation_handler(
                                 let data = json!({
                                     "invocation_id": id,
                                     "revision": last_revision,
-                                    "at": chrono::Utc::now().to_rfc3339(),
+                                    "at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                                     "message": message,
                                     "source": event.source_agent_iri,
                                 });
@@ -1072,7 +1072,7 @@ pub(crate) async fn events_invocation_handler(
                             let data = json!({
                                 "invocation_id": id,
                                 "revision": last_revision,
-                                "at": chrono::Utc::now().to_rfc3339(),
+                                "at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                             });
                             yield Ok(Event::default()
                                 .event("resync")
@@ -1208,7 +1208,7 @@ mod progress_filter_tests {
             source_agent_iri: source.into(),
             payload: "{}".into(),
             payload_json_ld: String::new(),
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
             sequence: 1,
             type_mask: 0,
             priority: EventPriority::Normal,

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{debug, info};
@@ -81,12 +81,12 @@ pub enum EvolutionApproval {
     Pending,
     Approved {
         approver: String,
-        approved_at: chrono::DateTime<chrono::Utc>,
+        approved_at: jiff::Timestamp,
         comment: Option<String>,
     },
     Rejected {
         reviewer: String,
-        rejected_at: chrono::DateTime<chrono::Utc>,
+        rejected_at: jiff::Timestamp,
         reason: String,
     },
 }
@@ -179,8 +179,8 @@ pub struct EvolutionProposal {
     #[serde(default)]
     pub preimages: HashMap<String, SkillGraphNode>,
     pub status: EvolutionProposalStatus,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
+    pub updated_at: jiff::Timestamp,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -249,7 +249,7 @@ impl EvolutionProposalStore {
             );
         }
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let proposal = EvolutionProposal {
             proposal_id: uuid::Uuid::new_v4().to_string(),
             idempotency_key: idempotency_key.trim().to_string(),
@@ -340,11 +340,11 @@ impl EvolutionProposalStore {
         }
         proposal.suggestion.approval = EvolutionApproval::Approved {
             approver: approver.trim().to_string(),
-            approved_at: Utc::now(),
+            approved_at: Timestamp::now(),
             comment,
         };
         proposal.status = EvolutionProposalStatus::Approved;
-        proposal.updated_at = Utc::now();
+        proposal.updated_at = Timestamp::now();
         self.save(&proposal)?;
         Ok(proposal)
     }
@@ -503,7 +503,7 @@ impl EvolutionProposalStore {
         }
 
         proposal.status = EvolutionProposalStatus::Validated;
-        proposal.updated_at = Utc::now();
+        proposal.updated_at = Timestamp::now();
         self.save(&proposal)?;
         Ok(proposal)
     }
@@ -541,7 +541,7 @@ impl EvolutionProposalStore {
             Some(EvolutionPatch::Methodology { .. })
         ) {
             proposal.status = EvolutionProposalStatus::Committed;
-            proposal.updated_at = Utc::now();
+            proposal.updated_at = Timestamp::now();
             self.save(&proposal)?;
             return Ok(proposal);
         }
@@ -596,7 +596,7 @@ impl EvolutionProposalStore {
             .preimages
             .insert(source_iri.clone(), source_before.clone());
         proposal.status = EvolutionProposalStatus::Applying;
-        proposal.updated_at = Utc::now();
+        proposal.updated_at = Timestamp::now();
         self.save(&proposal)?;
 
         let write_result = if is_removal {
@@ -628,7 +628,7 @@ impl EvolutionProposalStore {
             } else {
                 EvolutionProposalStatus::Failed
             };
-            proposal.updated_at = Utc::now();
+            proposal.updated_at = Timestamp::now();
             self.save(&proposal)?;
             return match write_result {
                 Err(error) => Err(error),
@@ -642,7 +642,7 @@ impl EvolutionProposalStore {
         }
 
         proposal.status = EvolutionProposalStatus::Committed;
-        proposal.updated_at = Utc::now();
+        proposal.updated_at = Timestamp::now();
         self.save(&proposal)?;
         Ok(proposal)
     }
@@ -672,7 +672,7 @@ impl EvolutionProposalStore {
                 .unwrap_or(false);
             if applied {
                 proposal.status = EvolutionProposalStatus::Committed;
-                proposal.updated_at = Utc::now();
+                proposal.updated_at = Timestamp::now();
                 self.save(&proposal)?;
                 report.committed += 1;
                 continue;
@@ -682,14 +682,14 @@ impl EvolutionProposalStore {
                 | Some(EvolutionPatch::RemoveLink { source_iri, .. }) => source_iri,
                 Some(EvolutionPatch::Methodology { .. }) => {
                     proposal.status = EvolutionProposalStatus::Committed;
-                    proposal.updated_at = Utc::now();
+                    proposal.updated_at = Timestamp::now();
                     self.save(&proposal)?;
                     report.committed += 1;
                     continue;
                 }
                 None => {
                     proposal.status = EvolutionProposalStatus::Failed;
-                    proposal.updated_at = Utc::now();
+                    proposal.updated_at = Timestamp::now();
                     self.save(&proposal)?;
                     report.failed += 1;
                     continue;
@@ -697,7 +697,7 @@ impl EvolutionProposalStore {
             };
             let Some(preimage) = proposal.preimages.get(source_iri).cloned() else {
                 proposal.status = EvolutionProposalStatus::Failed;
-                proposal.updated_at = Utc::now();
+                proposal.updated_at = Timestamp::now();
                 self.save(&proposal)?;
                 report.failed += 1;
                 continue;
@@ -709,7 +709,7 @@ impl EvolutionProposalStore {
                 proposal.status = EvolutionProposalStatus::Failed;
                 report.failed += 1;
             }
-            proposal.updated_at = Utc::now();
+            proposal.updated_at = Timestamp::now();
             self.save(&proposal)?;
         }
         Ok(report)
@@ -1027,7 +1027,7 @@ impl SkillEvolutionEngine {
 
                 let event = CausalEvent {
                     event_id,
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     skill_iri: skill_iri.to_string(),
                     error_class: error_class.clone(),
                     error_signature: error_hash.clone(),
@@ -1065,7 +1065,7 @@ impl SkillEvolutionEngine {
         // ── Path B: Legacy inline analysis (fallback) ──
         let event = CausalEvent {
             event_id,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             skill_iri: skill_iri.to_string(),
             error_class: error_class.clone(),
             error_signature: error_hash.clone(),
@@ -1084,7 +1084,10 @@ impl SkillEvolutionEngine {
                 if link.link_type == SkillLinkType::Prerequisite {
                     for past_event in self.event_history.iter().rev() {
                         if past_event.skill_iri == link.target_iri
-                            && (Utc::now() - past_event.timestamp).num_seconds() < 60
+                            && Timestamp::now()
+                                .duration_since(past_event.timestamp)
+                                .as_secs()
+                                < 60
                         {
                             self.causal_model
                                 .record_propagation(&link.target_iri, skill_iri);
@@ -1314,7 +1317,7 @@ impl SkillEvolutionEngine {
         let mut approved = suggestion.clone();
         approved.approval = EvolutionApproval::Approved {
             approver: approver.trim().to_string(),
-            approved_at: Utc::now(),
+            approved_at: Timestamp::now(),
             comment,
         };
         Ok(approved)
@@ -1334,7 +1337,7 @@ impl SkillEvolutionEngine {
         let mut rejected = suggestion.clone();
         rejected.approval = EvolutionApproval::Rejected {
             reviewer: reviewer.trim().to_string(),
-            rejected_at: Utc::now(),
+            rejected_at: Timestamp::now(),
             reason: reason.trim().to_string(),
         };
         Ok(rejected)
@@ -2299,7 +2302,7 @@ mod tests {
             }),
             approval: EvolutionApproval::Approved {
                 approver: "reviewer:test".into(),
-                approved_at: chrono::Utc::now(),
+                approved_at: jiff::Timestamp::now(),
                 comment: None,
             },
         };
@@ -2430,7 +2433,7 @@ mod tests {
             }),
             approval: EvolutionApproval::Approved {
                 approver: "reviewer:test".into(),
-                approved_at: Utc::now(),
+                approved_at: Timestamp::now(),
                 comment: None,
             },
         };
@@ -2985,7 +2988,7 @@ mod tests {
         applying
             .preimages
             .insert("iri://skills/a".into(), preimage.clone());
-        applying.updated_at = Utc::now();
+        applying.updated_at = Timestamp::now();
         l0.store(
             &format!("{}{}", EvolutionProposalStore::PREFIX, applying.proposal_id),
             &serde_json::to_string(&applying).unwrap(),

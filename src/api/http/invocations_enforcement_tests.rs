@@ -447,7 +447,9 @@ async fn deadline_while_queued_fails_with_deadline_exceeded() {
     assert_eq!(s1, StatusCode::ACCEPTED);
     wait_calls(&h.calls, 1).await;
 
-    let deadline = (chrono::Utc::now() + chrono::Duration::milliseconds(250)).to_rfc3339();
+    let deadline = (jiff::Timestamp::now() + jiff::SignedDuration::from_millis(250))
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let (s2, b2) = create_prompt(&h, &auth, json!({"prompt": "soon", "deadline": deadline})).await;
     assert_eq!(s2, StatusCode::ACCEPTED, "{b2}");
     let id2 = b2["id"].as_str().unwrap().to_string();

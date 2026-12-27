@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::core::sa::TaskComplexity;
 use crate::memory::l1_session::cosine_similarity;
@@ -27,7 +27,7 @@ pub struct RelevanceTracker {
     /// 0.0 = no decay, 0.5 = moderate decay, 1.0 = aggressive decay
     time_decay_lambda: f64,
     /// Timestamp of the last input, used to compute elapsed time for decay
-    last_input_time: Option<DateTime<Utc>>,
+    last_input_time: Option<Timestamp>,
 }
 
 impl RelevanceTracker {
@@ -61,10 +61,10 @@ impl RelevanceTracker {
     /// relevance_score [0, 1], with time decay applied
     pub fn on_new_input(&mut self, embedding: &[f32]) -> f64 {
         // Compute elapsed time since last input for decay
-        let now = Utc::now();
+        let now = Timestamp::now();
         let elapsed_hours = self
             .last_input_time
-            .map(|t| (now - t).num_minutes() as f64 / 60.0)
+            .map(|t| now.duration_since(t).as_mins() as f64 / 60.0)
             .unwrap_or(0.0);
         self.last_input_time = Some(now);
 

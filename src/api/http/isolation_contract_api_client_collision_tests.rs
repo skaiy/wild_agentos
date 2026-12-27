@@ -46,7 +46,8 @@ fn da(tenant: &str) -> String {
             tenant_id: tenant.into(),
             project_id: Some("project".into()),
             roles: vec!["DA".into()],
-            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                as usize,
         },
         &EncodingKey::from_secret(SECRET).expect("non-empty HMAC secret"),
     )

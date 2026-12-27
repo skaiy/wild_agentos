@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
@@ -44,7 +44,7 @@ pub struct AdvisoryNode {
     pub advisory_type: String,
     pub severity: String,
     pub content: Value,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,7 +63,7 @@ pub struct Experience {
     pub pattern: String,
     pub success_rating: f32,
     pub tags: Vec<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone)]
@@ -118,9 +118,9 @@ impl PerceptionConfig {
 }
 
 pub struct ProactiveEngine {
-    cache: HashMap<String, (DateTime<Utc>, Value)>,
+    cache: HashMap<String, (Timestamp, Value)>,
     pub(crate) config: PerceptionConfig,
-    anomaly_history: Vec<(String, DateTime<Utc>)>,
+    anomaly_history: Vec<(String, Timestamp)>,
     l0: Arc<L0Store>,
     #[allow(dead_code)]
     event_bus: Arc<EventBus>,
@@ -183,17 +183,17 @@ impl ProactiveEngine {
 
         if let Some(when) = node.get("task:when") {
             if let Some(deadline_str) = when.get("task:deadline").and_then(|v| v.as_str()) {
-                if let Ok(deadline) = deadline_str.parse::<DateTime<Utc>>() {
-                    let now = Utc::now();
+                if let Ok(deadline) = deadline_str.parse::<Timestamp>() {
+                    let now = Timestamp::now();
                     let reminder_duration = when
                         .get("task:reminderBefore")
                         .and_then(|v| v.as_str())
                         .and_then(parse_iso8601_duration)
-                        .unwrap_or(chrono::Duration::hours(1));
-                    let until = deadline.signed_duration_since(now);
-                    if until.num_seconds() > 0 && until <= reminder_duration {
+                        .unwrap_or(jiff::SignedDuration::from_hours(1));
+                    let until = deadline.duration_since(now);
+                    if until.as_secs() > 0 && until <= reminder_duration {
                         alerts.push("DEADLINE_APPROACHING".to_string());
-                    } else if until.num_seconds() <= 0 {
+                    } else if until.as_secs() <= 0 {
                         alerts.push("DEADLINE_EXCEEDED".to_string());
                     }
                 }
@@ -284,15 +284,15 @@ impl ProactiveEngine {
 
     fn is_cached(&self, key: &str) -> bool {
         self.cache.get(key).is_some_and(|(ts, _)| {
-            Utc::now().signed_duration_since(*ts).num_seconds() < self.config.cache_ttl_seconds
+            Timestamp::now().duration_since(*ts).as_secs() < self.config.cache_ttl_seconds
         })
     }
 
     fn evict_cache(&mut self) {
         if self.cache.len() > self.config.cache_max_entries && self.config.cache_max_entries > 0 {
-            let now = Utc::now();
+            let now = Timestamp::now();
             self.cache.retain(|_, (ts, _)| {
-                now.signed_duration_since(*ts).num_seconds() < self.config.cache_ttl_seconds
+                now.duration_since(*ts).as_secs() < self.config.cache_ttl_seconds
             });
             while self.cache.len() > self.config.cache_max_entries {
                 let oldest_key = self
@@ -310,10 +310,9 @@ impl ProactiveEngine {
     }
 
     fn evict_anomaly_history(&mut self) {
-        let now = Utc::now();
+        let now = Timestamp::now();
         self.anomaly_history.retain(|(_, ts)| {
-            now.signed_duration_since(*ts).num_seconds()
-                < self.config.anomaly_dedup_window_seconds * 2
+            now.duration_since(*ts).as_secs() < self.config.anomaly_dedup_window_seconds * 2
         });
         let max_history = self.config.cache_max_entries.max(1000);
         if self.anomaly_history.len() > max_history {
@@ -347,7 +346,7 @@ impl ProactiveEngine {
             .collect();
 
         let val = serde_json::to_value(&analysis).unwrap_or_default();
-        self.cache.insert(key, (Utc::now(), val));
+        self.cache.insert(key, (Timestamp::now(), val));
         self.evict_cache();
 
         info!(task = %task_iri, complexity = %analysis.complexity, "Task analyzed");
@@ -363,7 +362,7 @@ impl ProactiveEngine {
                     advisory_type: "complexity_warning".to_string(),
                     severity: "medium".to_string(),
                     content: json!({"message": format!("Plan has {} sub-tasks (threshold: {}), consider parallelization", sub_tasks.len(), self.config.complex_subtask_threshold)}),
-                    created_at: Utc::now(),
+                    created_at: Timestamp::now(),
                 });
             }
         }
@@ -382,7 +381,7 @@ impl ProactiveEngine {
 
         if self.anomaly_history.iter().any(|(d, t)| {
             d == desc
-                && Utc::now().signed_duration_since(*t).num_seconds()
+                && Timestamp::now().duration_since(*t).as_secs()
                     < self.config.anomaly_dedup_window_seconds
         }) {
             return InterventionPlan {
@@ -393,7 +392,8 @@ impl ProactiveEngine {
                 should_interrupt: false,
             };
         }
-        self.anomaly_history.push((desc.to_string(), Utc::now()));
+        self.anomaly_history
+            .push((desc.to_string(), Timestamp::now()));
 
         warn!(task = %task_iri, anomaly = %desc, "Progress anomaly detected");
         InterventionPlan {
@@ -420,7 +420,7 @@ impl ProactiveEngine {
                 advisory_type: "check_failure".to_string(),
                 severity: "high".to_string(),
                 content: json!({"message": "Check failed, review required", "details": check_result}),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
             });
         }
         None
@@ -460,7 +460,7 @@ impl ProactiveEngine {
                 pattern: format!("task_{}", status),
                 success_rating: if status == "success" { 0.9 } else { 0.1 },
                 tags,
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
             };
 
             let iri = format!("iri://experience/{}", experience.experience_id);
@@ -494,8 +494,8 @@ impl ProactiveEngine {
                     content,
                     importance: experience.success_rating,
                     access_count: 0,
-                    created_at: Utc::now(),
-                    last_accessed: Utc::now(),
+                    created_at: Timestamp::now(),
+                    last_accessed: Timestamp::now(),
                     tags: experience.tags.clone(),
                     metadata: serde_json::Map::new(),
                     mesi_state: MesiState::Shared,
@@ -671,7 +671,7 @@ impl ProactiveEngine {
             advisory_type: "user_feedback".to_string(),
             severity: "medium".to_string(),
             content: feedback.clone(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -748,7 +748,7 @@ impl ProactiveEngine {
     }
 }
 
-fn parse_iso8601_duration(s: &str) -> Option<chrono::Duration> {
+fn parse_iso8601_duration(s: &str) -> Option<jiff::SignedDuration> {
     let s = s.strip_prefix("PT")?;
     let mut hours: i64 = 0;
     let mut minutes: i64 = 0;
@@ -769,9 +769,9 @@ fn parse_iso8601_duration(s: &str) -> Option<chrono::Duration> {
         }
     }
     Some(
-        chrono::Duration::hours(hours)
-            + chrono::Duration::minutes(minutes)
-            + chrono::Duration::seconds(secs),
+        jiff::SignedDuration::from_hours(hours)
+            + jiff::SignedDuration::from_mins(minutes)
+            + jiff::SignedDuration::from_secs(secs),
     )
 }
 
@@ -1067,11 +1067,11 @@ mod tests_5w2h {
     fn test_check_5w2h_constraints_deadline_approaching() {
         with_l0_5w2h(|store| {
             let engine = ProactiveEngine::new(store.clone(), test_event_bus());
-            let deadline = Utc::now() + chrono::Duration::minutes(30);
+            let deadline = Timestamp::now() + jiff::SignedDuration::from_mins(30);
             let json_ld = serde_json::json!({
                 "@type": "task:5W2H",
                 "task:when": {
-                    "task:deadline": deadline.to_rfc3339(),
+                    "task:deadline": deadline.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                     "task:reminderBefore": "PT1H"
                 }
             });
@@ -1112,11 +1112,11 @@ mod tests_5w2h {
     fn test_check_5w2h_constraints_custom_reminder() {
         with_l0_5w2h(|store| {
             let engine = ProactiveEngine::new(store.clone(), test_event_bus());
-            let deadline = Utc::now() + chrono::Duration::minutes(20);
+            let deadline = Timestamp::now() + jiff::SignedDuration::from_mins(20);
             let json_ld = serde_json::json!({
                 "@type": "task:5W2H",
                 "task:when": {
-                    "task:deadline": deadline.to_rfc3339(),
+                    "task:deadline": deadline.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                     "task:reminderBefore": "PT30M"
                 }
             });

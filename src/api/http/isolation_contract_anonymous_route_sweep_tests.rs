@@ -606,7 +606,8 @@ fn jwt_for(tenant: &str, roles: &[&str], project: &str) -> String {
             tenant_id: tenant.into(),
             project_id: Some(project.into()),
             roles: roles.iter().map(|role| (*role).into()).collect(),
-            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                as usize,
         },
         &jsonwebtoken::EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
             .expect("non-empty HMAC secret"),

@@ -1108,7 +1108,8 @@ pub(crate) mod tests {
                 tenant_id: "acme".to_string(),
                 project_id: None,
                 roles: vec!["DA".to_string()],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -1152,7 +1153,8 @@ pub(crate) mod tests {
             &LegacyJwtClaims {
                 sub: "service".to_string(),
                 tenant_id: "acme".to_string(),
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -1179,7 +1181,8 @@ pub(crate) mod tests {
                 tenant_id: "acme".to_string(),
                 project_id: Some(String::new()),
                 roles: vec![],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -1208,7 +1211,8 @@ pub(crate) mod tests {
                 tenant_id: "acme".to_string(),
                 project_id: Some("research_1".to_string()),
                 roles: vec![],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -1235,7 +1239,8 @@ pub(crate) mod tests {
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let previous_mode = std::env::var_os("AGENTOS_AUTH_MODE");
         std::env::set_var("AGENTOS_AUTH_MODE", "hs256");
-        let exp = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize;
+        let exp =
+            (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second() as usize;
         let secret = EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
             .expect("non-empty HMAC secret");
 
@@ -1332,7 +1337,8 @@ pub(crate) mod tests {
                     tenant_id: "acme".to_string(),
                     project_id: Some(project_id.to_string()),
                     roles: vec![],
-                    exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                    exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                        as usize,
                 },
                 &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                     .expect("non-empty HMAC secret"),
@@ -1527,7 +1533,8 @@ rOaa4PuObG218MVBl8eR9G5Ni7YF7jSktxKJi14QJr2E00x2h4Ih
                 roles: vec!["DA".to_string()],
                 iss: "https://issuer.example.test".to_string(),
                 aud: "wild-agent-os".to_string(),
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY.as_bytes()).unwrap(),
         )
@@ -1557,7 +1564,8 @@ rOaa4PuObG218MVBl8eR9G5Ni7YF7jSktxKJi14QJr2E00x2h4Ih
                 roles: vec![],
                 iss: "https://issuer.example.test".to_string(),
                 aud: "another-service".to_string(),
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY.as_bytes()).unwrap(),
         )
@@ -1576,7 +1584,8 @@ rOaa4PuObG218MVBl8eR9G5Ni7YF7jSktxKJi14QJr2E00x2h4Ih
                 roles: vec![],
                 iss: "https://issuer.example.test".to_string(),
                 aud: "wild-agent-os".to_string(),
-                exp: (chrono::Utc::now() - chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY.as_bytes()).unwrap(),
         )
@@ -1594,7 +1603,7 @@ rOaa4PuObG218MVBl8eR9G5Ni7YF7jSktxKJi14QJr2E00x2h4Ih
                 "roles": [],
                 "iss": "https://issuer.example.test",
                 "aud": "wild-agent-os",
-                "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
+                "exp": (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second(),
             }),
             &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY.as_bytes()).unwrap(),
         )

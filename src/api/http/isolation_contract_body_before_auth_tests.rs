@@ -225,7 +225,8 @@ fn token(tenant: &str, roles: &[&str]) -> String {
             tenant_id: tenant.into(),
             project_id: Some("project-a".into()),
             roles: roles.iter().map(|role| role.to_string()).collect(),
-            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                as usize,
         },
         &EncodingKey::from_secret(SECRET).expect("non-empty HMAC secret"),
     )

@@ -1,6 +1,6 @@
 use crate::core::CoreError;
 use crate::skill_graph::types::*;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -47,7 +47,7 @@ pub enum ConditionOperator {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConflictReport {
     pub report_id: String,
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: Timestamp,
     pub total_conflicts: usize,
     pub by_severity: HashMap<String, usize>,
     pub by_type: HashMap<String, usize>,
@@ -66,7 +66,7 @@ impl ConflictReport {
     pub fn new() -> Self {
         Self {
             report_id: format!("report:{}", uuid::Uuid::new_v4()),
-            generated_at: Utc::now(),
+            generated_at: Timestamp::now(),
             total_conflicts: 0,
             by_severity: HashMap::new(),
             by_type: HashMap::new(),

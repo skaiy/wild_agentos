@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -118,7 +118,7 @@ impl TimelineStore {
 
         let meta = SnapshotMeta {
             snapshot_id: snapshot_id.clone(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             label: label.to_string(),
             skill_count: skills.len(),
             hyperedge_count: hyperedges.len(),
@@ -129,7 +129,7 @@ impl TimelineStore {
 
         let snapshot = GraphSnapshot {
             snapshot_id: snapshot_id.clone(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             label: label.to_string(),
             skills,
             hyperedges,
@@ -483,7 +483,7 @@ mod tests {
 
         let snap = GraphSnapshot {
             snapshot_id: snap_id.clone(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             label: "pre-rollback".to_string(),
             skills: vec![
                 SkillGraphNode::new("iri://skills/a", "Skill A", "Test A"),
@@ -542,7 +542,7 @@ mod tests {
     fn test_full_diff() {
         let from = GraphSnapshot {
             snapshot_id: "snap-1".to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             label: "from".to_string(),
             skills: vec![
                 SkillGraphNode::new("iri://skills/a", "A", "A"),

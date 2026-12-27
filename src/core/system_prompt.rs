@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SystemPromptRegion {
@@ -67,21 +67,21 @@ impl SystemPromptRegion {
 
 /// Build the Time Awareness section text showing current time and session context
 pub fn build_time_awareness_text(task_start_time: Option<&str>) -> String {
-    let now = Utc::now();
-    let now_str = now.format("%Y-%m-%d %H:%M:%S UTC").to_string();
+    let now = Timestamp::now();
+    let now_str = now.strftime("%Y-%m-%d %H:%M:%S UTC").to_string();
     let mut parts = vec![
         format!("- Current time: {}", now_str),
         "- All timestamps in the system use UTC timezone".to_string(),
     ];
     if let Some(start) = task_start_time {
         parts.push(format!("- Task started at: {}", start));
-        // Calculate elapsed time using DateTime::parse_from_rfc3339, convert to Utc for subtraction
-        if let Ok(start_dt) = DateTime::parse_from_rfc3339(start) {
-            let start_utc = start_dt.with_timezone(&Utc);
-            let elapsed = now - start_utc;
-            let hours = elapsed.num_hours();
-            let mins = elapsed.num_minutes() % 60;
-            let secs = elapsed.num_seconds() % 60;
+        // Calculate elapsed time using parse_rfc3339, convert to Utc for subtraction
+        if let Ok(start_dt) = start.parse::<jiff::Timestamp>() {
+            let start_utc = start_dt;
+            let elapsed = now.duration_since(start_utc);
+            let hours = elapsed.as_hours();
+            let mins = elapsed.as_mins() % 60;
+            let secs = elapsed.as_secs() % 60;
             if hours > 0 {
                 parts.push(format!("- Elapsed time: {}h {}m {}s", hours, mins, secs));
             } else if mins > 0 {

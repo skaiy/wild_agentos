@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::batch::vocabulary::{EntityTypeConfig, IntentTypeConfig, RelationTypeConfig};
@@ -182,7 +182,7 @@ pub struct WindowEntry {
     pub message_id: String,
     pub role: String,
     pub content: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub estimated_intent: Option<String>,
     #[serde(default)]
     pub metadata: HashMap<String, String>,
@@ -195,7 +195,7 @@ pub struct WindowEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractionResult {
     pub batch_id: String,
-    pub extracted_at: DateTime<Utc>,
+    pub extracted_at: Timestamp,
 
     pub entities: Vec<ExtractedEntity>,
     pub relations: Vec<ExtractedRelation>,
@@ -283,10 +283,10 @@ pub enum TriggerReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowStatus {
     pub entry_count: usize,
-    pub oldest: Option<DateTime<Utc>>,
-    pub newest: Option<DateTime<Utc>>,
+    pub oldest: Option<Timestamp>,
+    pub newest: Option<Timestamp>,
     pub has_summary: bool,
-    pub last_trigger: Option<DateTime<Utc>>,
+    pub last_trigger: Option<Timestamp>,
 }
 
 // ============================================================
@@ -322,7 +322,7 @@ impl PromptContext {
 pub struct EmphasisItem {
     pub text: String,
     pub importance: f64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 // ============================================================

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::Mutex;
 use serde::Serialize;
 
@@ -35,7 +35,7 @@ pub struct MockDurableExecutor {
 #[derive(Debug)]
 struct MockInner {
     instances: HashMap<InvocationId, Instance>,
-    now: DateTime<Utc>,
+    now: Timestamp,
     drift: bool,
     pause: Option<Arc<ResumePause>>,
     #[cfg(test)]
@@ -80,28 +80,28 @@ enum EventKind {
         claims_snapshot_digest: ContentDigest,
         definition_digest: ContentDigest,
         policy_digest: ContentDigest,
-        deadline: Option<DateTime<Utc>>,
+        deadline: Option<Timestamp>,
         input_ref: Option<String>,
         workflow_name: String,
         workflow_compatibility_version: u32,
         engine: EngineIdentity,
         run_id: String,
-        at: DateTime<Utc>,
+        at: Timestamp,
     },
     Cancel {
-        at: DateTime<Utc>,
+        at: Timestamp,
     },
     Approval {
         staging_id: String,
         outcome: ApprovalOutcome,
-        at: DateTime<Utc>,
+        at: Timestamp,
     },
     DeadlineFired {
-        at: DateTime<Utc>,
+        at: Timestamp,
     },
     Completed {
         phase: RecordedTerminal,
-        at: DateTime<Utc>,
+        at: Timestamp,
     },
 }
 
@@ -122,7 +122,7 @@ enum RecordedTerminal {
 struct Fold {
     phase: DurablePhase,
     approvals: Vec<RecordedApproval>,
-    deadline: Option<DateTime<Utc>>,
+    deadline: Option<Timestamp>,
     claims_snapshot_digest: ContentDigest,
     definition_digest: ContentDigest,
     policy_digest: ContentDigest,
@@ -131,7 +131,7 @@ struct Fold {
     engine: EngineIdentity,
     run_id: String,
     input_ref_digest: Option<ContentDigest>,
-    completed_at: Option<DateTime<Utc>>,
+    completed_at: Option<Timestamp>,
     activity_count: u64,
 }
 
@@ -157,7 +157,7 @@ impl MockDurableExecutor {
             capabilities,
             inner: Arc::new(Mutex::new(MockInner {
                 instances: HashMap::new(),
-                now: Utc::now(),
+                now: Timestamp::now(),
                 drift: false,
                 pause: None,
                 #[cfg(test)]
@@ -176,13 +176,13 @@ impl MockDurableExecutor {
     /// Moves the clock the deadline check reads. Replay uses the value
     /// captured at the start of the call, not a second read.
     #[cfg(test)]
-    pub fn set_time(&self, now: DateTime<Utc>) {
+    pub fn set_time(&self, now: Timestamp) {
         self.inner.lock().now = now;
     }
 
     /// Clock reading used for a new decision. Folds of recorded history do
     /// not call this again.
-    pub fn now(&self) -> DateTime<Utc> {
+    pub fn now(&self) -> Timestamp {
         self.inner.lock().now
     }
 
@@ -368,7 +368,7 @@ impl DurableExecutor for MockDurableExecutor {
     async fn purge(
         &self,
         claims: &IsolationClaims,
-        before: DateTime<Utc>,
+        before: Timestamp,
     ) -> Result<PurgeReport, DurableError> {
         self.ensure(true)?;
         let digest = claims_snapshot_digest(claims);
@@ -450,7 +450,7 @@ impl MockInner {
     fn replay(
         &mut self,
         ids: &[InvocationId],
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<ResumeReport, DurableError> {
         let drift = std::mem::take(&mut self.drift);
         let mut plans = Vec::with_capacity(ids.len());
@@ -516,7 +516,7 @@ struct ReplayPlan {
     timer_resolved: bool,
 }
 
-fn started_event(request: &DurableStart, run_id: &str, at: DateTime<Utc>) -> HistoryEvent {
+fn started_event(request: &DurableStart, run_id: &str, at: Timestamp) -> HistoryEvent {
     HistoryEvent {
         kind: EventKind::Started {
             claims_snapshot_digest: request.claims_snapshot_digest.clone(),
@@ -535,7 +535,7 @@ fn started_event(request: &DurableStart, run_id: &str, at: DateTime<Utc>) -> His
 
 /// Pure projection. `drift` appends an extra event so a second call can
 /// disagree; callers compare the two vectors and drop both when they differ.
-fn project(events: &[HistoryEvent], now: DateTime<Utc>, drift: bool) -> Vec<HistoryEvent> {
+fn project(events: &[HistoryEvent], now: Timestamp, drift: bool) -> Vec<HistoryEvent> {
     let mut projected = events.to_vec();
     let current = fold(&projected);
     if matches!(current.phase, DurablePhase::Running)
@@ -562,7 +562,7 @@ fn project(events: &[HistoryEvent], now: DateTime<Utc>, drift: bool) -> Vec<Hist
 fn apply_signal(
     events: &[HistoryEvent],
     signal: &DurableSignal,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Vec<HistoryEvent>, ()> {
     let current = fold(events);
     match signal {

@@ -408,7 +408,7 @@ impl OntologyStore {
     fn backup_meta_graph(&self) -> Result<std::path::PathBuf, String> {
         let dir = crate::api::http::data_dir().join("ontology_backups");
         std::fs::create_dir_all(&dir).map_err(|e| format!("创建备份目录失败: {}", e))?;
-        let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S%3f");
+        let ts = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S%3f");
         let path = dir.join(format!("meta-{}.nq", ts));
         let g = NamedNodeRef::new(META_GRAPH).map_err(|e| e.to_string())?;
         let buf = self

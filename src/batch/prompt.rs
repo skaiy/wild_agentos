@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 use tracing::warn;
 
@@ -14,7 +14,7 @@ use crate::templates::TemplateEngine;
 
 pub struct CachedPrompt {
     pub content: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub source: PromptSource,
 }
 
@@ -27,7 +27,7 @@ pub struct DynamicPromptEngine {
     #[allow(dead_code)]
     prompt_cache: HashMap<String, CachedPrompt>,
     #[allow(dead_code)]
-    cache_ttl: chrono::Duration,
+    cache_ttl: jiff::SignedDuration,
 }
 
 impl DynamicPromptEngine {
@@ -37,7 +37,7 @@ impl DynamicPromptEngine {
             prompt_builder: SystemPromptBuilder::new(),
             l0_store,
             prompt_cache: HashMap::new(),
-            cache_ttl: chrono::Duration::minutes(30),
+            cache_ttl: jiff::SignedDuration::from_mins(30),
         }
     }
 
@@ -89,7 +89,7 @@ impl DynamicPromptEngine {
                     .iter()
                     .map(|e| format!(
                         "[{}] {}: {}",
-                        e.timestamp.format("%H:%M:%S"),
+                        e.timestamp.strftime("%H:%M:%S"),
                         e.role,
                         e.content
                     ))
@@ -146,7 +146,7 @@ impl DynamicPromptEngine {
                     .iter()
                     .map(|e| format!(
                         "[{}] {}: {}",
-                        e.timestamp.format("%H:%M:%S"),
+                        e.timestamp.strftime("%H:%M:%S"),
                         e.role,
                         e.content
                     ))
@@ -395,7 +395,7 @@ Output strict JSON only.
                     "- [importance={:.2}] {} ({})",
                     r.importance,
                     r.text,
-                    r.created_at.format("%Y-%m-%d")
+                    r.created_at.strftime("%Y-%m-%d")
                 )
             })
             .collect::<Vec<_>>()

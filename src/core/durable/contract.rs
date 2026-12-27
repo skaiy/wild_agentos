@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use super::mock::MockDurableExecutor;
 use super::{
@@ -23,15 +23,15 @@ fn claims(actor: &str) -> IsolationClaims {
     IsolationClaims::from_verified("acme", "research_1", actor).unwrap()
 }
 
-fn past_deadline() -> DateTime<Utc> {
-    Utc::now() - Duration::days(1)
+fn past_deadline() -> Timestamp {
+    Timestamp::now() - SignedDuration::from_hours((1) * 24)
 }
 
-fn future_deadline() -> DateTime<Utc> {
-    Utc::now() + Duration::days(1)
+fn future_deadline() -> Timestamp {
+    Timestamp::now() + SignedDuration::from_hours((1) * 24)
 }
 
-fn request(id: &str, owner: &IsolationClaims, deadline: Option<DateTime<Utc>>) -> DurableStart {
+fn request(id: &str, owner: &IsolationClaims, deadline: Option<Timestamp>) -> DurableStart {
     DurableStart {
         invocation_id: InvocationId::new(id).unwrap(),
         claims_snapshot_digest: claims_snapshot_digest(owner),
@@ -415,7 +415,10 @@ async fn purge_is_claims_scoped_and_keeps_non_terminal_instances(
     executor.start(foreign.clone()).await.unwrap();
 
     let too_early = executor
-        .purge(&owner, Utc::now() - Duration::days(2))
+        .purge(
+            &owner,
+            Timestamp::now() - SignedDuration::from_hours((2) * 24),
+        )
         .await
         .unwrap();
     assert!(too_early.purged.is_empty());
@@ -425,7 +428,7 @@ async fn purge_is_claims_scoped_and_keeps_non_terminal_instances(
     executor.query_status(&done.invocation_id).await.unwrap();
 
     let purged = executor
-        .purge(&owner, Utc::now() + Duration::hours(1))
+        .purge(&owner, Timestamp::now() + SignedDuration::from_hours(1))
         .await
         .unwrap();
     assert_eq!(purged.purged, vec![done.invocation_id.clone()]);
@@ -447,14 +450,14 @@ async fn purge_is_claims_scoped_and_keeps_non_terminal_instances(
     executor.query_status(&foreign.invocation_id).await.unwrap();
 
     let second = executor
-        .purge(&owner, Utc::now() + Duration::hours(1))
+        .purge(&owner, Timestamp::now() + SignedDuration::from_hours(1))
         .await
         .unwrap();
     assert!(second.purged.is_empty());
     assert_eq!(second.retained_non_terminal, 1);
 
     let foreign_purge = executor
-        .purge(&other, Utc::now() + Duration::hours(1))
+        .purge(&other, Timestamp::now() + SignedDuration::from_hours(1))
         .await
         .unwrap();
     assert_eq!(foreign_purge.purged, vec![foreign.invocation_id]);
@@ -738,7 +741,7 @@ async fn versioning_gap_refuses_mutation_and_does_not_start() {
         vec![DurableCapability::Versioning]
     );
     assert_eq!(
-        missing_of(exec.purge(&owner, Utc::now()).await.unwrap_err()),
+        missing_of(exec.purge(&owner, Timestamp::now()).await.unwrap_err()),
         vec![DurableCapability::Versioning]
     );
     assert!(matches!(
@@ -791,13 +794,17 @@ async fn due_timer_resolves_once_on_resume_without_an_activity() {
     let exec = MockDurableExecutor::new();
     let start_at = exec.now();
     let owner = claims("owner");
-    let start = request("inv_timer", &owner, Some(start_at + Duration::seconds(60)));
+    let start = request(
+        "inv_timer",
+        &owner,
+        Some(start_at + SignedDuration::from_secs(60)),
+    );
     exec.start(start.clone()).await.unwrap();
     assert_eq!(
         exec.query_status(&start.invocation_id).await.unwrap().phase,
         DurablePhase::Running
     );
-    exec.set_time(start_at + Duration::seconds(61));
+    exec.set_time(start_at + SignedDuration::from_secs(61));
     assert_eq!(
         exec.query_status(&start.invocation_id).await.unwrap().phase,
         DurablePhase::Running
@@ -831,7 +838,7 @@ async fn recorded_cancel_wins_over_a_later_deadline() {
     let start = request(
         "inv_cancel_deadline",
         &owner,
-        Some(start_at + Duration::seconds(60)),
+        Some(start_at + SignedDuration::from_secs(60)),
     );
     exec.start(start.clone()).await.unwrap();
     exec.signal(&start.invocation_id, DurableSignal::Cancel)
@@ -841,7 +848,7 @@ async fn recorded_cancel_wins_over_a_later_deadline() {
     assert_eq!(cancelled.phase, DurablePhase::Cancelled);
     let digest = cancelled.history_digest.clone();
 
-    exec.set_time(start_at + Duration::seconds(120));
+    exec.set_time(start_at + SignedDuration::from_secs(120));
     let report = exec.resume_all_for_tenant(&owner).await.unwrap();
     assert_eq!(report.already_terminal, vec![start.invocation_id.clone()]);
     assert!(report.timer_resolved.is_empty());
@@ -859,14 +866,14 @@ async fn purge_treats_before_as_exclusive() {
     let start = request(
         "inv_boundary",
         &owner,
-        Some(completed_at - Duration::seconds(1)),
+        Some(completed_at - SignedDuration::from_secs(1)),
     );
     exec.start(start.clone()).await.unwrap();
     let keep = exec.purge(&owner, completed_at).await.unwrap();
     assert!(keep.purged.is_empty());
     assert_eq!(keep.retained_terminal, 1);
     let dropped = exec
-        .purge(&owner, completed_at + Duration::milliseconds(1))
+        .purge(&owner, completed_at + SignedDuration::from_millis(1))
         .await
         .unwrap();
     assert_eq!(dropped.purged, vec![start.invocation_id]);
@@ -910,7 +917,7 @@ async fn nondeterministic_replay_fails_closed() {
     );
 
     let purge = exec
-        .purge(&owner, Utc::now() + Duration::hours(1))
+        .purge(&owner, Timestamp::now() + SignedDuration::from_hours(1))
         .await
         .unwrap();
     assert!(purge.purged.is_empty());

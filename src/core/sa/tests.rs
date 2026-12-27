@@ -212,7 +212,7 @@ mod tests {
                 phase: CyclePhase::Completed,
                 iteration: 1,
                 max_iterations: 10,
-                started_at: chrono::Utc::now() - chrono::Duration::hours(2),
+                started_at: jiff::Timestamp::now() - jiff::SignedDuration::from_hours(2),
                 phase_history: vec![],
                 task_completed: true,
                 experience_hints: vec![],

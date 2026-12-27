@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Source type for perception entries
@@ -34,7 +34,7 @@ pub struct PerceptionEntry {
     pub content: String,
     pub detail_iri: Option<String>,
     pub priority: u8, // 0-9, 9=highest
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub consumed: bool,
 }
 
@@ -46,7 +46,7 @@ impl PerceptionEntry {
             content: content.into(),
             detail_iri: None,
             priority: 5,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             consumed: false,
         }
     }
@@ -94,7 +94,7 @@ pub struct PerceptionStore {
     global: Arc<Mutex<Vec<PerceptionEntry>>>,
     /// Dedup cache: source+content → last write time, used for 60-second dedup
     #[allow(clippy::type_complexity)]
-    dedup_cache: Arc<Mutex<HashMap<(PerceptionSource, String), DateTime<Utc>>>>,
+    dedup_cache: Arc<Mutex<HashMap<(PerceptionSource, String), Timestamp>>>,
 }
 
 impl PerceptionStore {
@@ -112,9 +112,9 @@ impl PerceptionStore {
         let dedup_key = (entry.source, entry.content.clone());
         {
             let mut dedup = self.dedup_cache.lock().expect("dedup_cache lock poisoned");
-            let now = Utc::now();
+            let now = Timestamp::now();
             if let Some(last) = dedup.get(&dedup_key) {
-                if now.signed_duration_since(*last).num_seconds() < 60 {
+                if now.duration_since(*last).as_secs() < 60 {
                     return; // dedup
                 }
             }
@@ -130,9 +130,9 @@ impl PerceptionStore {
         let dedup_key = (entry.source, entry.content.clone());
         {
             let mut dedup = self.dedup_cache.lock().expect("dedup_cache lock poisoned");
-            let now = Utc::now();
+            let now = Timestamp::now();
             if let Some(last) = dedup.get(&dedup_key) {
-                if now.signed_duration_since(*last).num_seconds() < 60 {
+                if now.duration_since(*last).as_secs() < 60 {
                     return;
                 }
             }
@@ -244,8 +244,8 @@ impl PerceptionStore {
     /// Evict expired dedup cache entries (older than 120 seconds)
     pub fn evict_dedup_cache(&self) {
         let mut dedup = self.dedup_cache.lock().expect("dedup_cache lock poisoned");
-        let now = Utc::now();
-        dedup.retain(|_, last| now.signed_duration_since(*last).num_seconds() < 120);
+        let now = Timestamp::now();
+        dedup.retain(|_, last| now.duration_since(*last).as_secs() < 120);
     }
 }
 
@@ -626,7 +626,7 @@ mod tests {
             let mut dedup = store.dedup_cache.lock().unwrap();
             dedup.insert(
                 (PerceptionSource::System, "old".to_string()),
-                Utc::now() - chrono::Duration::seconds(130),
+                Timestamp::now() - jiff::SignedDuration::from_secs(130),
             );
         }
 

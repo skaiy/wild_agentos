@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
@@ -40,7 +40,7 @@ pub struct PdcaCheckpointEnvelope {
     pub step: PdcaStepKind,
     pub claims: ClaimsSnapshot,
     pub advertised_tools: Vec<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// Verified PDCA state reconstructed from a task's immutable envelopes.
@@ -59,7 +59,7 @@ pub struct CheckpointData {
     pub name: String,
     pub node_count: i32,
     pub total_size_bytes: i32,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub tags: Vec<String>,
     pub nodes_json: String,
     pub session_messages_json: String,
@@ -161,7 +161,7 @@ fn is_cp_form_checkpoint(iri: &str) -> bool {
 
 /// Newest `created_at` wins. On a tie, `cp/{uuid}` wins over `seq_`, then the
 /// IRI string breaks any remaining tie.
-fn session_checkpoint_rank(checkpoint: &CheckpointData) -> (DateTime<Utc>, u8, String) {
+fn session_checkpoint_rank(checkpoint: &CheckpointData) -> (Timestamp, u8, String) {
     let form = u8::from(is_cp_form_checkpoint(&checkpoint.checkpoint_iri));
     (
         checkpoint.created_at,
@@ -238,7 +238,7 @@ impl CheckpointManager {
             step,
             claims: claims.into(),
             advertised_tools: advertised_tools.to_vec(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         };
         let content = serde_json::to_string(&envelope).map_err(|e| CoreError::Internal {
             message: format!("Failed to serialize PDCA envelope: {}", e),
@@ -350,7 +350,7 @@ impl CheckpointManager {
             name: name.to_string(),
             node_count,
             total_size_bytes,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             tags: tags.to_vec(),
             nodes_json: nodes_json.to_string(),
             session_messages_json: session_messages_json.to_string(),
@@ -443,7 +443,7 @@ impl CheckpointManager {
             name: name.to_string(),
             node_count,
             total_size_bytes: total,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             tags: tags.to_vec(),
             nodes_json: nodes_json.to_string(),
             session_messages_json: session_messages_json.to_string(),
@@ -1056,7 +1056,7 @@ mod tests {
         iri: &str,
         task: &str,
         name: &str,
-        created_at: DateTime<Utc>,
+        created_at: Timestamp,
     ) -> CheckpointData {
         CheckpointData {
             checkpoint_iri: iri.to_string(),
@@ -1098,8 +1098,8 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let (l0, manager) = open_persisted(dir.path());
         let task = "iri://task/mixed-history";
-        let older = Utc::now() - chrono::Duration::seconds(30);
-        let newer = older + chrono::Duration::seconds(10);
+        let older = Timestamp::now() - jiff::SignedDuration::from_secs(30);
+        let newer = older + jiff::SignedDuration::from_secs(10);
         let raw = raw_task_path(task);
         let seq_iri = format!("iri://checkpoint/{raw}/seq_0");
         let legacy_cp_iri = format!(
@@ -1121,7 +1121,7 @@ mod tests {
         let latest = manager.restore_latest(task).unwrap().unwrap();
         assert_eq!(latest.name, "cp-newer");
 
-        let even_newer = newer + chrono::Duration::seconds(10);
+        let even_newer = newer + jiff::SignedDuration::from_secs(10);
         l0.store(
             &seq_iri,
             &serde_json::to_string(&checkpoint_record(&seq_iri, task, "seq-newest", even_newer))

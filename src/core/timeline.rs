@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::memory::hyperspace_store::{HybridSearchFilter, HyperspaceStore, ScoredEntry};
 use crate::skill_graph::graph_store::SkillGraphStore;
@@ -11,9 +11,9 @@ use crate::skill_graph::types::SkillGraphNode;
 #[derive(Debug, Clone, Copy)]
 pub struct TimeRange {
     /// Include entries created / stored at or after this instant.
-    pub after: Option<DateTime<Utc>>,
+    pub after: Option<Timestamp>,
     /// Include entries created / stored before or at this instant.
-    pub before: Option<DateTime<Utc>>,
+    pub before: Option<Timestamp>,
 }
 
 impl TimeRange {
@@ -25,7 +25,7 @@ impl TimeRange {
     }
 
     /// Only entries at or after `after`.
-    pub fn after(after: DateTime<Utc>) -> Self {
+    pub fn after(after: Timestamp) -> Self {
         Self {
             after: Some(after),
             before: None,
@@ -33,7 +33,7 @@ impl TimeRange {
     }
 
     /// Only entries before or at `before`.
-    pub fn before(before: DateTime<Utc>) -> Self {
+    pub fn before(before: Timestamp) -> Self {
         Self {
             after: None,
             before: Some(before),
@@ -41,7 +41,7 @@ impl TimeRange {
     }
 
     /// Entries whose timestamp lies in `[after, before]`.
-    pub fn range(after: DateTime<Utc>, before: DateTime<Utc>) -> Self {
+    pub fn range(after: Timestamp, before: Timestamp) -> Self {
         Self {
             after: Some(after),
             before: Some(before),
@@ -50,16 +50,16 @@ impl TimeRange {
 
     /// `after` bound as a Unix-epoch seconds f64 (for Hyperspace `stored_at`).
     pub fn after_unix_secs(&self) -> Option<f64> {
-        self.after.map(|dt| dt.timestamp() as f64)
+        self.after.map(|dt| dt.as_second() as f64)
     }
 
     /// `before` bound as a Unix-epoch seconds f64 (for Hyperspace `stored_at`).
     pub fn before_unix_secs(&self) -> Option<f64> {
-        self.before.map(|dt| dt.timestamp() as f64)
+        self.before.map(|dt| dt.as_second() as f64)
     }
 
     /// True when `dt` falls within the range (or the range side is unset).
-    pub fn contains(&self, dt: &DateTime<Utc>) -> bool {
+    pub fn contains(&self, dt: &Timestamp) -> bool {
         if let Some(after) = self.after {
             if *dt < after {
                 return false;
@@ -100,12 +100,12 @@ impl TimelineEntry {
     }
 
     /// Best-effort timestamp for sort / display.
-    pub fn timestamp(&self) -> Option<DateTime<Utc>> {
+    pub fn timestamp(&self) -> Option<Timestamp> {
         match self {
             TimelineEntry::Skill(s) => Some(s.created_at),
             TimelineEntry::Vector(v) => v
                 .stored_at
-                .and_then(|ts| DateTime::from_timestamp(ts as i64, 0)),
+                .and_then(|ts| jiff::Timestamp::from_second(ts as i64).ok()),
         }
     }
 }
@@ -133,7 +133,7 @@ impl SkillGraphStore {
     ///
     /// A skill with `last_used_at == None` is considered stale (never used).
     /// This is the primary API for LLRU cold-data discovery.
-    pub fn query_unused_since(&self, cutoff: &DateTime<Utc>) -> Vec<SkillGraphNode> {
+    pub fn query_unused_since(&self, cutoff: &Timestamp) -> Vec<SkillGraphNode> {
         self.list_all_skills()
             .into_iter()
             .filter(|s| {
@@ -188,10 +188,10 @@ impl HyperspaceStore {
 /// Each entry's score is multiplied by `exp(-λ * hours_since_stored)`.
 /// Entries without a `stored_at` timestamp are not penalised.
 pub fn apply_time_decay(entries: &mut [ScoredEntry], decay_lambda: f64) {
-    let now = Utc::now();
+    let now = Timestamp::now();
     for entry in entries.iter_mut() {
         if let Some(stored_at) = entry.stored_at {
-            let age_secs = now.timestamp() as f64 - stored_at;
+            let age_secs = now.as_second() as f64 - stored_at;
             let age_hours = age_secs / 3600.0;
             if age_hours > 0.0 {
                 entry.score *= (-decay_lambda * age_hours).exp() as f32;
@@ -212,40 +212,40 @@ mod tests {
 
     #[test]
     fn test_time_range_contains() {
-        let now = Utc::now();
-        let earlier = now - chrono::Duration::hours(2);
-        let later = now + chrono::Duration::hours(2);
+        let now = Timestamp::now();
+        let earlier = now - jiff::SignedDuration::from_hours(2);
+        let later = now + jiff::SignedDuration::from_hours(2);
 
         let range = TimeRange::range(earlier, later);
         assert!(range.contains(&now));
-        assert!(!range.contains(&(earlier - chrono::Duration::hours(1))));
-        assert!(!range.contains(&(later + chrono::Duration::hours(1))));
+        assert!(!range.contains(&(earlier - jiff::SignedDuration::from_hours(1))));
+        assert!(!range.contains(&(later + jiff::SignedDuration::from_hours(1))));
     }
 
     #[test]
     fn test_time_range_after_only() {
-        let now = Utc::now();
-        let cutoff = now - chrono::Duration::hours(1);
+        let now = Timestamp::now();
+        let cutoff = now - jiff::SignedDuration::from_hours(1);
         let range = TimeRange::after(cutoff);
         assert!(range.contains(&now));
-        assert!(!range.contains(&(cutoff - chrono::Duration::hours(1))));
+        assert!(!range.contains(&(cutoff - jiff::SignedDuration::from_hours(1))));
     }
 
     #[test]
     fn test_time_range_before_only() {
-        let now = Utc::now();
-        let cutoff = now + chrono::Duration::hours(1);
+        let now = Timestamp::now();
+        let cutoff = now + jiff::SignedDuration::from_hours(1);
         let range = TimeRange::before(cutoff);
         assert!(range.contains(&now));
-        assert!(!range.contains(&(cutoff + chrono::Duration::hours(1))));
+        assert!(!range.contains(&(cutoff + jiff::SignedDuration::from_hours(1))));
     }
 
     #[test]
     fn test_time_range_unix_secs() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let range = TimeRange::after(now);
         let unix = range.after_unix_secs().unwrap();
-        assert!((unix - now.timestamp() as f64).abs() < 1.0);
+        assert!((unix - now.as_second() as f64).abs() < 1.0);
     }
 
     #[test]
@@ -264,7 +264,7 @@ mod tests {
         let stale = SkillGraphNode::new("iri://stale", "Stale", "Never used");
         let _ = store.register_skill(stale);
 
-        let cutoff = Utc::now() - chrono::Duration::minutes(1);
+        let cutoff = Timestamp::now() - jiff::SignedDuration::from_mins(1);
         let unused = store.query_unused_since(&cutoff);
         assert_eq!(unused.len(), 1);
         assert_eq!(unused[0].skill_iri, "iri://stale");
@@ -280,7 +280,7 @@ mod tests {
             tags: vec![],
             importance: None,
             jsonld_types: vec![],
-            stored_at: Some(Utc::now().timestamp() as f64),
+            stored_at: Some(Timestamp::now().as_second() as f64),
         }];
         apply_time_decay(&mut entries, 0.0);
         assert!((entries[0].score - 0.9).abs() < 0.01);
@@ -288,7 +288,8 @@ mod tests {
 
     #[test]
     fn test_apply_time_decay_with_age() {
-        let two_hours_ago = (Utc::now() - chrono::Duration::hours(2)).timestamp() as f64;
+        let two_hours_ago =
+            (Timestamp::now() - jiff::SignedDuration::from_hours(2)).as_second() as f64;
         let mut entries = vec![
             ScoredEntry {
                 iri: "old".into(),
@@ -308,7 +309,7 @@ mod tests {
                 tags: vec![],
                 importance: None,
                 jsonld_types: vec![],
-                stored_at: Some(Utc::now().timestamp() as f64),
+                stored_at: Some(Timestamp::now().as_second() as f64),
             },
         ];
         apply_time_decay(&mut entries, 0.5);

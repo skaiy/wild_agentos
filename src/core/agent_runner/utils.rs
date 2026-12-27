@@ -287,7 +287,7 @@ impl super::AgentRunner {
                 "content": content,
                 "task_iri": task_iri,
                 "agent_id": agent_id,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 "permanent": true
             });
 
@@ -525,7 +525,11 @@ impl super::AgentRunner {
         node = node.with_property("agent_role".to_string(), Value::String(role.to_string()));
         node = node.with_property(
             "timestamp".to_string(),
-            Value::String(chrono::Utc::now().to_rfc3339()),
+            Value::String(
+                jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string(),
+            ),
         );
 
         node.to_json().ok()
@@ -635,7 +639,7 @@ impl super::AgentRunner {
         {
             let session_start = session
                 .created_at()
-                .format("%Y-%m-%d %H:%M:%S UTC")
+                .strftime("%Y-%m-%d %H:%M:%S UTC")
                 .to_string();
             let time_text = build_time_awareness_text(Some(&session_start));
             prompt_builder.set_region(SystemPromptRegion::TimeAwareness, time_text);

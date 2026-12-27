@@ -3,7 +3,7 @@ use crate::memory::l0_store::L0Store;
 use crate::memory::l2_blackboard::Blackboard;
 use crate::skill_graph::types::*;
 use crate::CoreConfig;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -52,7 +52,7 @@ pub struct BootstrapResult {
     pub skill_name: String,
     pub operation: BootstrapOperation,
     pub quality_score: f32,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub storage_tier: StorageTier,
 }
 
@@ -183,7 +183,7 @@ impl BootstrapEngine {
             skill_name,
             operation: BootstrapOperation::Learn,
             quality_score: request.quality_score,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             storage_tier: self.config.storage_tier_default,
         })
     }
@@ -241,7 +241,7 @@ impl BootstrapEngine {
             skill_name: reduced_name,
             operation: BootstrapOperation::Reduce,
             quality_score,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             storage_tier: StorageTier::L2Blackboard,
         })
     }
@@ -633,7 +633,7 @@ mod tests {
             skill_name: "Test Skill".to_string(),
             operation: BootstrapOperation::Learn,
             quality_score: 0.9,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             storage_tier: StorageTier::L0Permanent,
         };
 

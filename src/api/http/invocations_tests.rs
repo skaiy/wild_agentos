@@ -47,7 +47,8 @@ fn token_exp(sub: &str, tenant: &str, project: Option<&str>, roles: &[&str], ttl
             tenant_id: tenant.into(),
             project_id: project.map(str::to_owned),
             roles: roles.iter().map(|r| (*r).to_owned()).collect(),
-            exp: (chrono::Utc::now() + chrono::Duration::seconds(ttl)).timestamp() as usize,
+            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_secs(ttl)).as_second()
+                as usize,
         },
         &EncodingKey::from_secret(SECRET).expect("non-empty HMAC secret"),
     )
@@ -367,8 +368,9 @@ async fn create_returns_202_queued_and_echoes_request_verbatim() {
     let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _env = env(true);
     let h = harness();
-    let deadline = (chrono::Utc::now() + chrono::Duration::hours(1))
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    let deadline = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1))
+        .strftime("%Y-%m-%dT%H:%M:%S%:z")
+        .to_string();
     let metadata = json!({"run": "r-1:create", "nested": {"list": [1, 2.5, null, {"k": true}]}});
     let body = json!({
         "prompt": "summarize",
@@ -441,7 +443,9 @@ async fn create_validation_rejects_without_persisting() {
         json!({"id": "agent-b", "tenant_id": "tenant-b", "project_id": "project-a"}),
     ]);
     let sha = "a".repeat(64);
-    let past = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
+    let past = (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(1))
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let mut many_keys = serde_json::Map::new();
     for i in 0..65 {
         many_keys.insert(format!("k{i}"), json!(i));

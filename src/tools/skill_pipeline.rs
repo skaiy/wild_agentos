@@ -221,7 +221,9 @@ impl TenantPromotionReview {
     pub fn completed(reviewer: impl Into<String>) -> Self {
         Self {
             reviewer: reviewer.into(),
-            reviewed_at: chrono::Utc::now().to_rfc3339(),
+            reviewed_at: jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string(),
             security_reviewed: true,
             isolation_reviewed: true,
             side_effect_reviewed: true,
@@ -990,7 +992,9 @@ pub fn run_pipeline(
     publish: Box<PublishFn<'_>>,
 ) -> PipelineRun {
     let started = Instant::now();
-    let started_at = chrono::Utc::now().to_rfc3339();
+    let started_at = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
 
     let mut stages = Vec::with_capacity(5);
     stages.push(lint_stage(skill, ctx));

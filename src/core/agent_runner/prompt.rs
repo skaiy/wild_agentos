@@ -271,8 +271,10 @@ discover relevant on-demand tools.
                     }
                     if let Some(ref when) = snapshot.when {
                         if let Some(ref deadline) = when.deadline {
-                            context_data
-                                .insert("five_w2h_deadline".to_string(), deadline.to_rfc3339());
+                            context_data.insert(
+                                "five_w2h_deadline".to_string(),
+                                deadline.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
+                            );
                         }
                     }
                     if let Some(ref where_) = snapshot.where_ {
@@ -308,8 +310,10 @@ discover relevant on-demand tools.
                     }
                     if let Some(ref when) = snapshot.when {
                         if let Some(ref deadline) = when.deadline {
-                            context_data
-                                .insert("five_w2h_deadline".to_string(), deadline.to_rfc3339());
+                            context_data.insert(
+                                "five_w2h_deadline".to_string(),
+                                deadline.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
+                            );
                         }
                     }
                     if let Some(ref where_) = snapshot.where_ {

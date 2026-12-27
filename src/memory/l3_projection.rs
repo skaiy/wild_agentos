@@ -83,7 +83,7 @@ pub struct MaterializedView {
     pub cache_key: String,
     pub result_json: String,
     pub dependent_nodes: Vec<String>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
     pub is_valid: bool,
 }
 
@@ -976,7 +976,7 @@ impl ProjectionEngine {
             cache_key: cache_key.clone(),
             result_json: result.clone(),
             dependent_nodes: dependent_nodes.clone(),
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
             is_valid: true,
         };
         self.materialized_cache

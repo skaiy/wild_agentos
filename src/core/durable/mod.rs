@@ -30,7 +30,7 @@ mod mock;
 use std::fmt;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -275,7 +275,7 @@ pub struct DurableStart {
     pub claims_snapshot_digest: ContentDigest,
     pub definition_digest: ContentDigest,
     pub policy_digest: ContentDigest,
-    pub deadline: Option<DateTime<Utc>>,
+    pub deadline: Option<Timestamp>,
     pub input_ref: Option<String>,
     pub workflow_name: String,
     pub workflow_compatibility_version: u32,
@@ -439,7 +439,7 @@ pub struct DurableStatus {
     pub workflow_name: String,
     pub workflow_compatibility_version: u32,
     pub engine: EngineIdentity,
-    pub deadline: Option<DateTime<Utc>>,
+    pub deadline: Option<Timestamp>,
     pub approvals: Vec<RecordedApproval>,
     pub history_digest: ContentDigest,
     pub activity_count: u64,
@@ -538,7 +538,7 @@ pub trait DurableExecutor: Send + Sync {
     async fn purge(
         &self,
         claims: &IsolationClaims,
-        before: DateTime<Utc>,
+        before: Timestamp,
     ) -> Result<PurgeReport, DurableError>;
 }
 

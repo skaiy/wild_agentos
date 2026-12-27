@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
 use crate::isolation::IsolationClaims;
@@ -112,7 +112,9 @@ pub fn report(
             tenant_id: claims.tenant_id().to_owned(),
             project_id: claims.project_id().to_owned(),
         },
-        generated_at: Utc::now().to_rfc3339(),
+        generated_at: Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
         evidence: HealthEvidence {
             reviewed_extractions,
             quality_gate_reports: reports.len(),
@@ -250,15 +252,15 @@ fn production_type_counts(
 }
 
 fn stale_drafts(drafts: Vec<PendingTypeDraft>, stale_after_hours: i64) -> StaleDraftHealth {
-    let now = Utc::now();
-    let cutoff = now - Duration::hours(stale_after_hours);
+    let now = Timestamp::now();
+    let cutoff = now - SignedDuration::from_hours(stale_after_hours);
     let mut stale = Vec::new();
     let mut expired = Vec::new();
     for draft in drafts {
-        let created = DateTime::parse_from_rfc3339(&draft.created_at).ok();
-        let expires = DateTime::parse_from_rfc3339(&draft.expires_at).ok();
+        let created = draft.created_at.parse::<jiff::Timestamp>().ok();
+        let expires = draft.expires_at.parse::<jiff::Timestamp>().ok();
         let age_hours = created
-            .map(|created| (now - created.with_timezone(&Utc)).num_hours())
+            .map(|created| now.duration_since(created).as_hours())
             .unwrap_or_default();
         let view = StaleTypeDraft {
             draft_id: draft.draft_id,
@@ -267,15 +269,9 @@ fn stale_drafts(drafts: Vec<PendingTypeDraft>, stale_after_hours: i64) -> StaleD
             expires_at: draft.expires_at,
             age_hours,
         };
-        if expires
-            .map(|expires| expires.with_timezone(&Utc) <= now)
-            .unwrap_or(true)
-        {
+        if expires.map(|expires| expires <= now).unwrap_or(true) {
             expired.push(view);
-        } else if created
-            .map(|created| created.with_timezone(&Utc) <= cutoff)
-            .unwrap_or(true)
-        {
+        } else if created.map(|created| created <= cutoff).unwrap_or(true) {
             stale.push(view);
         }
     }

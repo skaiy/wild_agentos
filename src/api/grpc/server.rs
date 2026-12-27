@@ -587,7 +587,7 @@ impl AgentOSService {
                     }
 
                     // Archive cold skills (L2→L0, last_used > 48 hours ago)
-                    let cutoff = chrono::Utc::now() - chrono::Duration::hours(48);
+                    let cutoff = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(48);
                     match sg_clone.archive_cold_skills(&cutoff) {
                         Ok(archived) => {
                             if archived > 0 {
@@ -601,7 +601,7 @@ impl AgentOSService {
                     }
 
                     // Re-index stale skills (updated_at > 4 hours ago)
-                    let stale_age = chrono::Duration::hours(4);
+                    let stale_age = jiff::SignedDuration::from_hours(4);
                     let reindexed = sg_clone.reindex_stale_skills(&stale_age);
                     if reindexed > 0 {
                         tracing::info!(
@@ -1759,7 +1759,7 @@ fn convert_event_bus_to_grpc(
     use crate::core::execution_event::ExecutionEvent as CoreExecutionEvent;
 
     let event_type = EventType::from_str(&event.event_type);
-    let timestamp = event.timestamp.timestamp_millis();
+    let timestamp = event.timestamp.as_millisecond();
 
     let kind = match event_type {
         EventType::PlanStarted => {

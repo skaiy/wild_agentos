@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tokio::sync::Notify;
 
 use super::invocations_store::{Invocation, InvocationBudget, InvocationUsage};
@@ -314,20 +314,18 @@ pub(crate) fn budget_is_exceeded(budget: &InvocationBudget, usage: &InvocationUs
 }
 
 /// Parses an RFC 3339 deadline into UTC. `None` if unparsable.
-pub(crate) fn parse_deadline_utc(raw: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
+pub(crate) fn parse_deadline_utc(raw: &str) -> Option<Timestamp> {
+    raw.parse::<jiff::Timestamp>().ok()
 }
 
 /// Duration until `deadline` from now; `None` if already past or unparsable.
 pub(crate) fn duration_until_deadline(raw: &str) -> Option<std::time::Duration> {
     let deadline = parse_deadline_utc(raw)?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     if deadline <= now {
         return Some(std::time::Duration::ZERO);
     }
-    let millis = (deadline - now).num_milliseconds();
+    let millis = deadline.duration_since(now).as_millis();
     if millis <= 0 {
         return Some(std::time::Duration::ZERO);
     }

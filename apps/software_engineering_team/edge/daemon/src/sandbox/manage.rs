@@ -88,7 +88,7 @@ impl SandboxManager {
         let response = self.docker.create_container(Some(options), config).await?;
         self.docker.start_container::<String>(&response.id, None).await?;
 
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string();
         let instance = SandboxInstance {
             container_id: response.id.clone(),
             task_id: task_id.to_string(),

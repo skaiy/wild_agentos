@@ -731,7 +731,7 @@ fn mint_outbound_mcp_jwt(
     if tenant_id.trim().is_empty() || project_id.trim().is_empty() {
         return Err("verified isolation claims must include tenant_id and project_id".to_string());
     }
-    let now = chrono::Utc::now().timestamp() as usize;
+    let now = jiff::Timestamp::now().as_second() as usize;
     let claims = OutboundMcpJwtClaims {
         iss: mcp_env("MCP_JWT_ISSUER", Some("wild-agentos-core"))?,
         aud: audience.to_string(),
@@ -2080,7 +2080,8 @@ mod tests {
                 tenant_id: "test-tenant".into(),
                 project_id: Some("test-project".into()),
                 roles: roles.into_iter().map(str::to_owned).collect(),
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -2114,7 +2115,8 @@ mod tests {
                 tenant_id: tenant_id.into(),
                 project_id: project_id.map(str::to_owned),
                 roles: vec!["DA".into()],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -2128,7 +2130,8 @@ mod tests {
             tenant_id: "test-tenant".into(),
             project_id: Some("test-project".into()),
             roles: vec![],
-            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                as usize,
         })
         .unwrap()
         .isolation_claims()
@@ -2757,7 +2760,7 @@ mod tests {
             "sub": "test-user",
             "tenant_id": "test-tenant",
             "roles": ["DA"],
-            "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            "exp": (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second() as usize,
         }));
         let response = invoke(without_project).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -2774,7 +2777,7 @@ mod tests {
             "sub": "test-user",
             "project_id": "default",
             "roles": ["DA"],
-            "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            "exp": (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second() as usize,
         }));
         assert_eq!(
             invoke(without_tenant).await.status(),
@@ -2785,7 +2788,7 @@ mod tests {
             "tenant_id": "test-tenant",
             "project_id": "",
             "roles": ["DA"],
-            "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            "exp": (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second() as usize,
         }));
         let response = invoke(empty_project).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -2805,7 +2808,7 @@ mod tests {
             "tenant_id": "test-tenant",
             "project_id": "default",
             "roles": ["DA"],
-            "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            "exp": (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second() as usize,
         }));
         assert_eq!(invoke(explicit_default).await.status(), StatusCode::OK);
         assert_eq!(requests.load(Ordering::SeqCst), 1);
@@ -4157,7 +4160,8 @@ mod tests {
                 tenant_id: "test-tenant".into(),
                 project_id: None,
                 roles: vec!["DA".into()],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -4208,7 +4212,8 @@ mod tests {
             tenant_id: "test-tenant".into(),
             project_id: None,
             roles: vec!["DA".into()],
-            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                as usize,
         })
         .expect("verified JWT claims should produce an identity");
         assert_eq!(
@@ -4308,7 +4313,7 @@ mod tests {
                 "sub": "test-user",
                 "project_id": "test-project",
                 "roles": ["DA"],
-                "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
+                "exp": (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second(),
             }),
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -4634,7 +4639,7 @@ mod tests {
                 "sub": "test-user",
                 "project_id": "test-project",
                 "roles": ["DA"],
-                "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
+                "exp": (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second(),
             }),
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -4723,7 +4728,7 @@ mod tests {
             &Header::default(),
             &json!({
                 "tenant_id": "default", "project_id": "test-project", "roles": ["DA"],
-                "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
+                "exp": (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second(),
             }),
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -4841,9 +4846,9 @@ mod tests {
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some("test-rsa".into());
         for claims in [
-            json!({"sub":"test","tenant_id":"default","project_id":"default","roles":["DA"],"iss":"https://wrong.example.test","aud":"wild-agent-os","exp":(chrono::Utc::now()+chrono::Duration::hours(1)).timestamp()}),
-            json!({"sub":"test","tenant_id":"default","project_id":"default","roles":["DA"],"iss":"https://issuer.example.test","aud":"wrong-audience","exp":(chrono::Utc::now()+chrono::Duration::hours(1)).timestamp()}),
-            json!({"sub":"test","tenant_id":"default","project_id":"default","roles":["DA"],"iss":"https://issuer.example.test","exp":(chrono::Utc::now()+chrono::Duration::hours(1)).timestamp()}),
+            json!({"sub":"test","tenant_id":"default","project_id":"default","roles":["DA"],"iss":"https://wrong.example.test","aud":"wild-agent-os","exp":(jiff::Timestamp::now()+jiff::SignedDuration::from_hours(1)).as_second()}),
+            json!({"sub":"test","tenant_id":"default","project_id":"default","roles":["DA"],"iss":"https://issuer.example.test","aud":"wrong-audience","exp":(jiff::Timestamp::now()+jiff::SignedDuration::from_hours(1)).as_second()}),
+            json!({"sub":"test","tenant_id":"default","project_id":"default","roles":["DA"],"iss":"https://issuer.example.test","exp":(jiff::Timestamp::now()+jiff::SignedDuration::from_hours(1)).as_second()}),
         ] {
             let token = encode(
                 &header,

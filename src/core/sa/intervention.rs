@@ -763,7 +763,7 @@ Notes:
         let event = ExecutionEvent {
             event_id: format!("evt_{}", uuid::Uuid::new_v4().hyphenated()),
             task_iri: task_iri.to_string(),
-            timestamp: chrono::Utc::now().timestamp_millis(),
+            timestamp: jiff::Timestamp::now().as_millisecond(),
             event: ExecutionEventKind::Thought(Thought {
                 agent_id: "SA".into(),
                 thought: thought.to_string(),
@@ -787,7 +787,7 @@ Notes:
 mod tests {
     use super::matching_approval_result;
     use crate::core::event_bus::{Event, EventPriority};
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     fn approval_event(task_iri: &str, payload_task: &str, request_id: &str) -> Event {
         Event {
@@ -802,7 +802,7 @@ mod tests {
             })
             .to_string(),
             payload_json_ld: "{}".to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             sequence: 1,
             type_mask: 0,
             priority: EventPriority::High,

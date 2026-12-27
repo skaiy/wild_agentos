@@ -212,7 +212,7 @@ const ERR_INVALID_QUERY: &str = "invalid_query";
 // Timestamp rule:
 // a JSON integer, or a string of digits, below 1_000_000_000_000 is seconds;
 // at or above that threshold it is milliseconds and is divided by 1000.
-// An RFC 3339 string is converted with chrono and then the same window
+// An RFC 3339 string is converted with jiff and then the same window
 // is applied. The stored `ts` is always seconds. `received_at` is the
 // server clock at accept time and is not taken from the client.
 //
@@ -983,8 +983,9 @@ fn parse_ts_string(text: &str) -> Result<i64, ItemError> {
     if let Ok(parsed) = text.trim().parse::<i64>() {
         return Ok(parsed);
     }
-    chrono::DateTime::parse_from_rfc3339(text.trim())
-        .map(|parsed| parsed.timestamp())
+    text.trim()
+        .parse::<jiff::Timestamp>()
+        .map(|parsed| parsed.as_second())
         .map_err(|_| ItemError::field(ERR_TS_INVALID, FIELD_TS))
 }
 

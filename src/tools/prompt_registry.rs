@@ -12,8 +12,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
-use chrono::Utc;
 use dashmap::DashMap;
+use jiff::Timestamp;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -60,7 +60,9 @@ impl PromptVersion {
             canary_percent: 0,
             canary_tenant_ids: vec![],
             canary_roles: vec![],
-            created_at: Utc::now().to_rfc3339(),
+            created_at: Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string(),
         }
     }
 }
@@ -152,7 +154,9 @@ impl PromptRegistry {
         if v.id.is_empty() {
             v.id = Uuid::new_v4().hyphenated().to_string();
         }
-        v.created_at = Utc::now().to_rfc3339();
+        v.created_at = Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string();
         v.is_active = false;
         let id = v.id.clone();
         self.versions.insert(id.clone(), v);

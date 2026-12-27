@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
@@ -58,7 +58,7 @@ pub struct SignatureInfo {
     pub algorithm: String,
     pub public_key: String,
     pub signature: String,
-    pub signed_at: DateTime<Utc>,
+    pub signed_at: Timestamp,
     pub signer_id: Option<String>,
     pub certificate_chain: Vec<String>,
 }
@@ -69,7 +69,7 @@ impl SignatureInfo {
             algorithm: algorithm.to_string(),
             public_key: public_key.to_string(),
             signature: signature.to_string(),
-            signed_at: Utc::now(),
+            signed_at: Timestamp::now(),
             signer_id: None,
             certificate_chain: Vec::new(),
         }
@@ -131,8 +131,8 @@ pub struct SecurityPolicy {
     pub max_risk_score: f32,
     pub require_signature: bool,
     pub audit_enabled: bool,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 impl SecurityPolicy {
@@ -152,8 +152,8 @@ impl SecurityPolicy {
             max_risk_score: 0.5,
             require_signature: false,
             audit_enabled: true,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -235,7 +235,7 @@ pub struct SecurityContext {
     pub agent_role: String,
     pub task_iri: Option<String>,
     pub requested_permissions: Vec<SkillPermission>,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 impl SecurityContext {
@@ -245,7 +245,7 @@ impl SecurityContext {
             agent_role: agent_role.to_string(),
             task_iri: None,
             requested_permissions: Vec::new(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         }
     }
 

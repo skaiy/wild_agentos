@@ -339,7 +339,9 @@ pub(crate) async fn publish_package_handler(
         publisher_project_id: claims.project_id().to_string(),
         functions: request.functions,
         skills: request.skills,
-        published_at: chrono::Utc::now().to_rfc3339(),
+        published_at: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
     };
     packages.push(package.clone());
     if let Err(error) = save(packages_path(), &packages) {
@@ -452,7 +454,9 @@ pub(crate) async fn install_package_handler(
         previous_version: None,
         tenant_id: claims.tenant_id().into(),
         project_id: claims.project_id().into(),
-        installed_at: chrono::Utc::now().to_rfc3339(),
+        installed_at: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
     });
     if let Err(error) = save(installations_path(), &installations) {
         return catalog_error("market_installations", error);
@@ -507,7 +511,9 @@ pub(crate) async fn rollback_package_handler(
     };
     let current = std::mem::replace(&mut installation.version, previous_version);
     installation.previous_version = Some(current);
-    installation.installed_at = chrono::Utc::now().to_rfc3339();
+    installation.installed_at = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     if let Err(error) = save(installations_path(), &installations) {
         return catalog_error("market_installations", error);
     }
@@ -567,7 +573,9 @@ pub(crate) async fn upgrade_package_handler(
     }
     installation.previous_version = Some(installation.version.clone());
     installation.version = package.version.clone();
-    installation.installed_at = chrono::Utc::now().to_rfc3339();
+    installation.installed_at = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     if let Err(error) = save(installations_path(), &installations) {
         return catalog_error("market_installations", error);
     }
@@ -813,7 +821,8 @@ mod tests {
                 tenant_id: "tenant-a".into(),
                 project_id: Some("project-a".into()),
                 roles: vec!["DA".into()],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &jsonwebtoken::EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),

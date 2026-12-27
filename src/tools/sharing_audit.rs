@@ -12,7 +12,7 @@
 //! - No SPARQL inserts (keeps independent of Oxigraph)
 //! - flush_to_store is a future option, currently memory-only
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -203,7 +203,7 @@ pub struct SharingAuditEntry {
     pub share_type: String,
     pub permission: String,
     pub ttl_seconds: Option<u64>,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 /// Share audit log
@@ -247,7 +247,7 @@ impl SharingAuditLog {
             share_type: share_type.to_string(),
             permission: permission.to_string(),
             ttl_seconds,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         });
     }
 
@@ -262,7 +262,7 @@ impl SharingAuditLog {
             share_type: String::new(),
             permission: String::new(),
             ttl_seconds: None,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         });
     }
 
@@ -277,7 +277,7 @@ impl SharingAuditLog {
             share_type: String::new(),
             permission: String::new(),
             ttl_seconds: None,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         });
     }
 

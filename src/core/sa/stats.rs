@@ -15,10 +15,9 @@ impl SupervisorAgent {
     }
 
     pub fn cleanup_expired_cycles(&mut self, max_age_secs: i64) {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         self.active_cycles.retain(|_, cycle| {
-            now.signed_duration_since(cycle.started_at).num_seconds() < max_age_secs
-                || !cycle.task_completed
+            now.duration_since(cycle.started_at).as_secs() < max_age_secs || !cycle.task_completed
         });
     }
 

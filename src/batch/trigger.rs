@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::RwLock;
 use tokio::sync::broadcast;
 use tracing::{debug, warn};
@@ -19,7 +19,7 @@ pub struct CronSchedule {
 impl CronSchedule {
     /// Parse a cron-ish expression and compute the next trigger time.
     /// Supports simplified format: "*/N * * * * *" (seconds granularity)
-    pub fn next_after(&self, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn next_after(&self, from: Timestamp) -> Option<Timestamp> {
         parse_cron_next(&self.expression, from)
     }
 }
@@ -27,7 +27,7 @@ impl CronSchedule {
 /// Parse a simplified cron expression and return the next occurrence after `from`.
 /// Format: "sec min hour day month weekday"
 /// We only support "*/N" and fixed numbers at the seconds position for batch usage.
-fn parse_cron_next(expression: &str, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
+fn parse_cron_next(expression: &str, from: Timestamp) -> Option<Timestamp> {
     let parts: Vec<&str> = expression.split_whitespace().collect();
     if parts.is_empty() {
         return None;
@@ -46,7 +46,7 @@ fn parse_cron_next(expression: &str, from: DateTime<Utc>) -> Option<DateTime<Utc
     }
 
     // Find the next multiple of interval_secs from the epoch
-    let timestamp = from.timestamp();
+    let timestamp = from.as_second();
     let remainder = timestamp % interval_secs;
     let next = if remainder == 0 {
         timestamp
@@ -61,13 +61,13 @@ fn parse_cron_next(expression: &str, from: DateTime<Utc>) -> Option<DateTime<Utc
         next
     };
 
-    DateTime::from_timestamp(next, 0)
+    jiff::Timestamp::from_second(next).ok()
 }
 
 pub struct TriggerSystem {
     triggers: Vec<TriggerConfig>,
     window: Arc<RwLock<SlidingWindow>>,
-    last_execution: DateTime<Utc>,
+    last_execution: Timestamp,
     cron_schedules: Vec<CronSchedule>,
 }
 
@@ -88,7 +88,7 @@ impl TriggerSystem {
         Self {
             triggers,
             window,
-            last_execution: Utc::now(),
+            last_execution: Timestamp::now(),
             cron_schedules,
         }
     }
@@ -110,9 +110,11 @@ impl TriggerSystem {
                 TriggerType::CronSchedule(_) => {
                     for cron in &self.cron_schedules {
                         if let Some(next) = cron.next_after(self.last_execution) {
-                            if next <= Utc::now() {
+                            if next <= Timestamp::now() {
                                 reasons.push(TriggerReason::TimeElapsed {
-                                    elapsed_secs: (Utc::now() - self.last_execution).num_seconds()
+                                    elapsed_secs: Timestamp::now()
+                                        .duration_since(self.last_execution)
+                                        .as_secs()
                                         as u64,
                                     max_secs: 0,
                                 });
@@ -188,19 +190,19 @@ impl TriggerSystem {
         });
     }
 
-    pub fn next_scheduled_run(&self) -> Option<DateTime<Utc>> {
-        let now = Utc::now();
+    pub fn next_scheduled_run(&self) -> Option<Timestamp> {
+        let now = Timestamp::now();
         self.cron_schedules
             .iter()
             .filter_map(|c| c.next_after(now))
             .min()
     }
 
-    pub fn last_execution(&self) -> DateTime<Utc> {
+    pub fn last_execution(&self) -> Timestamp {
         self.last_execution
     }
 
-    pub fn update_last_execution(&mut self, time: DateTime<Utc>) {
+    pub fn update_last_execution(&mut self, time: Timestamp) {
         self.last_execution = time;
     }
 }
@@ -211,11 +213,11 @@ mod tests {
 
     #[test]
     fn test_cron_next_after() {
-        let base = DateTime::from_timestamp(1000, 0).unwrap(); // some known timestamp
+        let base = jiff::Timestamp::from_second(1000).ok().unwrap(); // some known timestamp
 
         // */5 seconds
         let next = parse_cron_next("*/5", base).unwrap();
-        let diff = next.timestamp() - base.timestamp();
+        let diff = next.as_second() - base.as_second();
         assert!(
             diff > 0 && diff <= 5,
             "Expected next within 5s, got diff={}",
@@ -223,17 +225,17 @@ mod tests {
         );
 
         // */10 seconds
-        let base2 = DateTime::from_timestamp(1003, 0).unwrap();
+        let base2 = jiff::Timestamp::from_second(1003).ok().unwrap();
         let next2 = parse_cron_next("*/10", base2).unwrap();
-        assert_eq!(next2.timestamp() % 10, 0, "Should land on a multiple of 10");
+        assert_eq!(next2.as_second() % 10, 0, "Should land on a multiple of 10");
     }
 
     #[test]
     fn test_cron_at_exact_second() {
-        let base = DateTime::from_timestamp(100, 0).unwrap();
+        let base = jiff::Timestamp::from_second(100).ok().unwrap();
         let next = parse_cron_next("*/30", base).unwrap();
         assert_eq!(
-            next.timestamp(),
+            next.as_second(),
             120,
             "Next multiple of 30 after 100 is 120"
         );
@@ -241,7 +243,7 @@ mod tests {
 
     #[test]
     fn test_cron_invalid_expression() {
-        let base = Utc::now();
+        let base = Timestamp::now();
         assert!(parse_cron_next("", base).is_none());
         assert!(parse_cron_next("invalid", base).is_none());
     }

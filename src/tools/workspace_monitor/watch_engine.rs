@@ -306,7 +306,7 @@ impl WatchEngine {
                 let payload = serde_json::json!({
                     "path": path,
                     "kind": event_type_str,
-                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                    "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 })
                 .to_string();
                 match &rt_handle {
@@ -479,7 +479,7 @@ impl WatchEngine {
                     let payload = serde_json::json!({
                         "path": path,
                         "kind": "WORKSPACE_FILE_MODIFIED",
-                        "timestamp": chrono::Utc::now().to_rfc3339(),
+                        "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                     });
                     let _ = event_bus
                         .emit(

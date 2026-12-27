@@ -253,7 +253,7 @@ impl SemanticCore {
             "@type": "Task",
             "user_input": user_input,
             "status": "pending",
-            "created_at": chrono::Utc::now().to_rfc3339(),
+            "created_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
             "parent_task": parent_task_iri,
             "user_id": user_id,
             "session_id": session_id,

@@ -311,7 +311,9 @@ fn append_audit_event(
     error_classification: Option<CorpusJobErrorClassification>,
 ) {
     job.audit_events.push(CorpusJobAuditEvent {
-        at: chrono::Utc::now().to_rfc3339(),
+        at: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
         event: event.into(),
         attempt: job.attempt_summary.attempts,
         error_classification,
@@ -396,7 +398,9 @@ pub(crate) async fn enqueue_online_corpus_job(
         return Err(EnqueueOnlineCorpusJobError::Full);
     }
 
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let job = OnlineCorpusJob {
         id: uuid::Uuid::new_v4().simple().to_string(),
         source: request.source,
@@ -817,7 +821,9 @@ async fn run_job_ke_primitives(
                 gate_status: report.review_status.clone(),
                 report_json: serde_json::to_string(&report)
                     .map_err(|error| format!("serialize gate report: {error}"))?,
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string(),
                 decision: "pending".into(),
             };
             kg.create_extraction_review_for_claims(claims, &review)?;
@@ -901,7 +907,9 @@ async fn record_job_links_for_claims(
     };
     let mut next = jobs.clone();
     next[index].links = links;
-    next[index].updated_at = chrono::Utc::now().to_rfc3339();
+    next[index].updated_at = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     append_audit_event(
         &mut next[index],
         "provenance_recorded",
@@ -974,7 +982,9 @@ pub(crate) async fn transition_job_for_claims(
         return Err(JobTransitionError::IllegalTransition);
     }
     let mut next = jobs.clone();
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     {
         let job = &mut next[index];
         job.state = next_state;
@@ -1117,7 +1127,8 @@ mod tests {
                 tenant_id: tenant.into(),
                 project_id: Some(project.into()),
                 roles: vec![],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),

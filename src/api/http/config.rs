@@ -772,7 +772,7 @@ fn vector_store_backup_name() -> String {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     format!(
         "vector_store.bak-{}-{}",
-        chrono::Utc::now().format("%Y%m%d%H%M%S%9f"),
+        jiff::Timestamp::now().strftime("%Y%m%d%H%M%S%9f"),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     )
 }
@@ -1270,8 +1270,8 @@ mod tests {
                             tenant_id: "test-tenant".to_string(),
                             project_id: Some("test-project".to_string()),
                             roles: vec!["DA".to_string()],
-                            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp()
-                                as usize,
+                            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1))
+                                .as_second() as usize,
                         },
                         &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                             .expect("non-empty HMAC secret"),
@@ -1341,7 +1341,8 @@ mod tests {
                     tenant_id: "test-tenant".to_string(),
                     project_id: project.map(str::to_string),
                     roles: roles.into_iter().map(str::to_string).collect(),
-                    exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                    exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                        as usize,
                 },
                 &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                     .expect("non-empty HMAC secret"),

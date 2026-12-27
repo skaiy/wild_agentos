@@ -192,9 +192,13 @@ pub(crate) fn create_entity_resolution_suggestion_from_staging(
                 "SELECT ?same WHERE {{ <{source_iri}> <{OWL_SAME_AS}> <{}> }} LIMIT 1",
                 result.target_iri
             )),
-            created_at: chrono::Utc::now().to_rfc3339(),
-            expires_at: (chrono::Utc::now() + chrono::Duration::hours(ACTION_APPROVAL_TTL_HOURS))
-                .to_rfc3339(),
+            created_at: jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string(),
+            expires_at: (jiff::Timestamp::now()
+                + jiff::SignedDuration::from_hours(ACTION_APPROVAL_TTL_HOURS))
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
         },
     )?;
     Ok(Some(approval_id))
@@ -333,9 +337,13 @@ pub(crate) async fn create_entity_resolution_suggestion_handler(
             "SELECT ?same WHERE {{ <{}> <{}> <{}> }} LIMIT 1",
             request.source_iri, OWL_SAME_AS, target_iri
         )),
-        created_at: chrono::Utc::now().to_rfc3339(),
-        expires_at: (chrono::Utc::now() + chrono::Duration::hours(ACTION_APPROVAL_TTL_HOURS))
-            .to_rfc3339(),
+        created_at: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
+        expires_at: (jiff::Timestamp::now()
+            + jiff::SignedDuration::from_hours(ACTION_APPROVAL_TTL_HOURS))
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string(),
     };
     if let Err(error) = kg.create_action_approval_for_claims(claims, &approval) {
         let _ = kg.drop_staging_for_claims(claims, &approval_id);
@@ -1007,7 +1015,9 @@ pub(crate) async fn quality_gate_handler(
         },
         gate_status: report.review_status.clone(),
         report_json: serde_json::to_string(&report).unwrap_or_default(),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
         decision: "pending".into(),
     };
     if let Err(error) = persist_quality_gate_report(&kg, claims, &report) {
@@ -1629,13 +1639,15 @@ async fn create_type_draft(
                 .into_response()
         }
     };
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let draft = PendingTypeDraft {
         draft_id: uuid::Uuid::new_v4().simple().to_string(),
         source: source.to_string(),
         bundle,
-        created_at: now.to_rfc3339(),
-        expires_at: (now + chrono::Duration::hours(TYPE_DRAFT_TTL_HOURS)).to_rfc3339(),
+        created_at: now.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
+        expires_at: (now + jiff::SignedDuration::from_hours(TYPE_DRAFT_TTL_HOURS))
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
     };
     match kg.create_type_draft_for_claims(claims, &draft) {
         Ok(()) => {
@@ -1796,8 +1808,10 @@ pub(crate) async fn create_schema_induction_type_draft_handler(
 }
 
 fn type_draft_expired(draft: &PendingTypeDraft) -> bool {
-    chrono::DateTime::parse_from_rfc3339(&draft.expires_at)
-        .map(|expires| expires <= chrono::Utc::now())
+    draft
+        .expires_at
+        .parse::<jiff::Timestamp>()
+        .map(|expires| expires <= jiff::Timestamp::now())
         .unwrap_or(true)
 }
 
@@ -1992,7 +2006,9 @@ pub(crate) async fn promote_type_draft_handler(
     }
     let audit = TypePromotionAudit {
         audit_id: uuid::Uuid::new_v4().simple().to_string(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
         draft_id: &draft.draft_id,
         actor_id: claims.actor_id(),
         tenant_id: claims.tenant_id(),
@@ -2419,7 +2435,9 @@ async fn emit_materialization_audit(
         anchor,
         decision,
         error,
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
     };
     let payload = match serde_json::to_string(&event) {
         Ok(payload) => payload,
@@ -2455,7 +2473,9 @@ async fn emit_action_audit(
     decision: &str,
     violations: &[String],
 ) {
-    let timestamp = chrono::Utc::now().to_rfc3339();
+    let timestamp = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     if let Ok(kg) = KnowledgeGraphStore::with_shared_store(state.kg_store.clone()) {
         if let Err(error) = kg.record_action_audit_provenance(
             claims, action_id, staging_id, decision, violations, &timestamp,
@@ -2699,7 +2719,7 @@ fn commit_via_staging(
     statements: &[ClaimsGraphUpdate],
     strategy: ActionCommitStrategy,
     action_id: &str,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
     guardrails: &ontology_guardrails::EffectiveGuardrails,
 ) -> Result<StagingCommitOutcome, (StatusCode, String, Vec<String>, Option<String>)> {
     let staging_id = uuid::Uuid::new_v4().simple().to_string();
@@ -2750,8 +2770,10 @@ fn commit_via_staging(
             staging_graph: staging,
             action_id: action_id.to_string(),
             anchor_query: None,
-            created_at: now.to_rfc3339(),
-            expires_at: (now + chrono::Duration::hours(ACTION_APPROVAL_TTL_HOURS)).to_rfc3339(),
+            created_at: now.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
+            expires_at: (now + jiff::SignedDuration::from_hours(ACTION_APPROVAL_TTL_HOURS))
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string(),
         };
         if let Err(e) = kg.create_action_approval_for_claims(claims, &approval) {
             let _ = kg.drop_staging_for_claims(claims, &approval.staging_id);
@@ -2785,8 +2807,10 @@ fn commit_via_staging(
 }
 
 fn approval_is_expired(approval: &PendingActionApproval) -> bool {
-    chrono::DateTime::parse_from_rfc3339(&approval.expires_at)
-        .map(|expires_at| expires_at <= chrono::Utc::now())
+    approval
+        .expires_at
+        .parse::<jiff::Timestamp>()
+        .map(|expires_at| expires_at <= jiff::Timestamp::now())
         .unwrap_or(true)
 }
 
@@ -3048,12 +3072,17 @@ pub(crate) async fn invoke_action_handler(
     };
 
     // 2. 前置条件 + 3. 组装 side-effect 写回 SPARQL（按动作分派）。
-    let now = chrono::Utc::now();
-    let (statements, result_meta) =
-        match build_action_effects(&action_id, &req, &kg, claims, &now.to_rfc3339()) {
-            Ok(v) => v,
-            Err((code, msg)) => return (code, Json(json!({ "error": msg }))),
-        };
+    let now = jiff::Timestamp::now();
+    let (statements, result_meta) = match build_action_effects(
+        &action_id,
+        &req,
+        &kg,
+        claims,
+        &now.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
+    ) {
+        Ok(v) => v,
+        Err((code, msg)) => return (code, Json(json!({ "error": msg }))),
+    };
 
     if req.dry_run {
         // dry runs deliberately have no staging graph and therefore no audit
@@ -3444,7 +3473,8 @@ mod ontology_crud_tests {
                 tenant_id: tenant.to_string(),
                 project_id: Some(project.to_string()),
                 roles: vec![],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
                 .expect("non-empty HMAC secret"),
@@ -3491,8 +3521,12 @@ mod ontology_crud_tests {
                     suggested_links: vec![],
                     warnings: vec![],
                 },
-                created_at: chrono::Utc::now().to_rfc3339(),
-                expires_at: (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+                created_at: jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string(),
+                expires_at: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1))
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string(),
             },
         )
         .unwrap();
@@ -4490,7 +4524,9 @@ mod ontology_crud_tests {
                 staging_graph: kg.staging_graph_iri_for_claims(&claims, "blocked").unwrap(),
                 gate_status: "blocked".into(),
                 report_json: "{}".into(),
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string(),
                 decision: "pending".into(),
             },
         )
@@ -4580,7 +4616,9 @@ mod ontology_crud_tests {
                     .unwrap(),
                 gate_status: "failed".into(),
                 report_json: "{}".into(),
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string(),
                 decision: "approved".into(),
             },
         )
@@ -5748,7 +5786,7 @@ mod ontology_action_tests {
             &stmts,
             ActionCommitStrategy::Auto,
             "GenerateRepairOrder",
-            chrono::Utc::now(),
+            jiff::Timestamp::now(),
             &guardrails,
         )
         .expect("护栏应通过并提交");
@@ -5817,7 +5855,7 @@ mod ontology_action_tests {
             &[foreign],
             ActionCommitStrategy::Auto,
             "GenerateRepairOrder",
-            chrono::Utc::now(),
+            jiff::Timestamp::now(),
             &guardrails,
         )
         .unwrap_err();
@@ -5855,7 +5893,7 @@ mod ontology_action_tests {
             &[permitted_by_default],
             ActionCommitStrategy::Auto,
             "GenerateRepairOrder",
-            chrono::Utc::now(),
+            jiff::Timestamp::now(),
             &guardrails,
         )
         .unwrap_err();
@@ -5897,7 +5935,7 @@ mod ontology_action_tests {
             &[write],
             ActionCommitStrategy::Auto,
             "GenerateRepairOrder",
-            chrono::Utc::now(),
+            jiff::Timestamp::now(),
             &guardrails,
         )
         .unwrap_err();

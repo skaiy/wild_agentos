@@ -204,7 +204,8 @@ fn jwt(roles: &[&str], project_id: Option<&str>) -> String {
             tenant_id: "tenant-a".into(),
             project_id: project_id.map(str::to_owned),
             roles: roles.iter().map(|role| (*role).to_owned()).collect(),
-            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                as usize,
         },
         &EncodingKey::from_secret(TEST_JWT_SECRET).expect("non-empty HMAC secret"),
     )
@@ -218,7 +219,7 @@ fn jwt_without_tenant(roles: &[&str]) -> String {
             "sub": "test-user",
             "roles": roles,
             "project_id": "project-a",
-            "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
+            "exp": (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second(),
         }),
         &EncodingKey::from_secret(TEST_JWT_SECRET).expect("non-empty HMAC secret"),
     )
