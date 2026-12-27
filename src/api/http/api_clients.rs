@@ -365,23 +365,17 @@ pub(crate) async fn delete_api_client_handler(
     }
     let clients_snapshot = clients.clone();
     let keys_snapshot = keys.clone();
-    clients.retain(|c| c.id != id || c.tenant_id != tenant);
+    // Revoke credentials first. If the client write fails, the client remains
+    // visible with no keys; retrying this deletion is safe.
     keys.retain(|k| k.client_id != id);
-    if let Err(error) = api_gov::save_api_clients(&clients) {
-        clients.clone_from(&clients_snapshot);
-        keys.clone_from(&keys_snapshot);
-        return super::config::catalog_store_failure("api_clients", &error).into_response();
-    }
     if let Err(error) = api_gov::save_api_keys(&keys) {
-        if let Err(restore) = api_gov::save_api_clients(&clients_snapshot) {
-            tracing::error!(
-                error = %restore,
-                "api client catalog was deleted but could not be restored after key catalog failure"
-            );
-        }
-        clients.clone_from(&clients_snapshot);
         keys.clone_from(&keys_snapshot);
         return super::config::catalog_store_failure("api_keys", &error).into_response();
+    }
+    clients.retain(|c| c.id != id || c.tenant_id != tenant);
+    if let Err(error) = api_gov::save_api_clients(&clients) {
+        clients.clone_from(&clients_snapshot);
+        return super::config::catalog_store_failure("api_clients", &error).into_response();
     }
     (
         StatusCode::OK,

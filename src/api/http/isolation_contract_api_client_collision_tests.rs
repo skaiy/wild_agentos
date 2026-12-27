@@ -779,3 +779,26 @@ async fn isolation_contract_resolve_rejects_key_whose_tenant_prefix_mismatches_c
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, json!({"error": "unauthorized"}));
 }
+
+#[tokio::test]
+async fn key_issue_failed_write_does_not_issue_plaintext_or_install_a_key() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _env = setup(dir.path());
+    let state = seeded(dir.path(), vec![client("one", "tenant-a")], vec![]).await;
+    let path = dir.path().join("api_keys.json");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let (status, body) = send(
+        &app(state.clone()),
+        Method::POST,
+        "/api/v1/api-clients/one/keys",
+        json!({"name":"new"}),
+        &da("tenant-a"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body.get("api_key").is_none());
+    assert!(state.api_keys.read().await.is_empty());
+    assert!(path.is_dir());
+}

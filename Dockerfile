@@ -75,6 +75,7 @@ COPY --from=builder /build/target/release/wild-agent-os-core /usr/local/bin/wild
 COPY --chown=10001:10001 config.yaml /app/config.yaml
 # Third-party license inventory. COPY creates /licenses; no shell in this stage.
 COPY --chown=10001:10001 THIRD_PARTY_NOTICES.md /licenses/THIRD_PARTY_NOTICES.md
+COPY --chown=10001:10001 src/templates/templates /app/src/templates/templates
 
 WORKDIR /app
 

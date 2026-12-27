@@ -156,9 +156,9 @@ impl AgentOsWorker {
                 .map_err(|e| QueueError::Queue(format!("Failed to create Gateway: {}", e)))?,
         );
 
-        let templates_dir = std::env::temp_dir();
+        let templates_dir = std::path::Path::new(crate::templates::DEFAULT_TEMPLATE_DIR);
         let templates_engine =
-            Arc::new(TemplateEngine::new(&templates_dir).map_err(|e| {
+            Arc::new(TemplateEngine::new(templates_dir).map_err(|e| {
                 QueueError::Queue(format!("Failed to create template engine: {}", e))
             })?);
 

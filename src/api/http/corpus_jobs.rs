@@ -212,6 +212,7 @@ fn save_online_corpus_jobs(jobs: &[OnlineCorpusJob]) -> std::io::Result<()> {
 pub(crate) enum EnqueueOnlineCorpusJobError {
     /// Caller-facing validation or idempotency text. This is not an OS error.
     Rejected(String),
+    Full,
     Store(std::io::Error),
 }
 
@@ -219,6 +220,7 @@ impl std::fmt::Display for EnqueueOnlineCorpusJobError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Rejected(message) => formatter.write_str(message),
+            Self::Full => formatter.write_str("queue capacity reached"),
             Self::Store(error) => write!(formatter, "{error}"),
         }
     }
@@ -364,6 +366,7 @@ pub(crate) async fn enqueue_online_corpus_job(
     store: &OnlineCorpusJobStore,
     claims: &IsolationClaims,
     request: CreateOnlineCorpusJobRequest,
+    watcher_capacity: Option<usize>,
 ) -> Result<EnqueuedOnlineCorpusJob, EnqueueOnlineCorpusJobError> {
     validate_create_request(&request).map_err(EnqueueOnlineCorpusJobError::Rejected)?;
     let mut jobs = store.write().await;
@@ -382,6 +385,15 @@ pub(crate) async fn enqueue_online_corpus_job(
                 "idempotency_key is already bound to another source in this scope".to_string(),
             ));
         }
+    }
+
+    if watcher_capacity.is_some_and(|cap| {
+        jobs.iter()
+            .filter(|job| job_is_in_scope(job, claims) && job.state == OnlineCorpusJobState::Queued)
+            .count()
+            >= cap
+    }) {
+        return Err(EnqueueOnlineCorpusJobError::Full);
     }
 
     let now = chrono::Utc::now().to_rfc3339();
@@ -484,7 +496,7 @@ pub(crate) async fn create_online_corpus_job_handler(
         Ok(claims) => claims,
         Err(response) => return response,
     };
-    match enqueue_online_corpus_job(&state.online_corpus_jobs, claims, request).await {
+    match enqueue_online_corpus_job(&state.online_corpus_jobs, claims, request, None).await {
         Ok(enqueued) if enqueued.reused => {
             (StatusCode::OK, Json(public_job(&enqueued.job, true))).into_response()
         }
@@ -504,6 +516,11 @@ pub(crate) async fn create_online_corpus_job_handler(
         Err(EnqueueOnlineCorpusJobError::Rejected(error)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": error})),
+        )
+            .into_response(),
+        Err(EnqueueOnlineCorpusJobError::Full) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "queue capacity reached"})),
         )
             .into_response(),
         Err(EnqueueOnlineCorpusJobError::Store(error)) => {

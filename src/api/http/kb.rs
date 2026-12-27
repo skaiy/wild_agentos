@@ -454,7 +454,10 @@ pub(crate) async fn update_knowledge_pack_handler(
         };
         if let (Some(obj), Some(patch_obj)) = (pack.as_object_mut(), patch.as_object()) {
             for (k, v) in patch_obj {
-                if k == "id" || k == "created_at" || k == "builtin" {
+                if matches!(
+                    k.as_str(),
+                    "id" | "created_at" | "builtin" | "legacy_migration_source"
+                ) {
                     continue;
                 }
                 obj.insert(k.clone(), v.clone());
@@ -1989,30 +1992,43 @@ pub(crate) async fn reindex_knowledge_base_handler(
         )
             .into_response();
     }
-    let docs: Vec<Value> = kb
-        .get("documents")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    if docs.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "无原文档台账，无法重建（请重新上传后再试）" })),
-        )
-            .into_response();
-    }
-    // 标记 reindexing 并落盘，避免并发重复触发。落盘失败则不启动后台任务。
-    {
+    // Re-read under the writer lock: another request may have acquired the
+    // job or deleted the KB since the initial validation.
+    let docs = {
         let mut guard = state.knowledge_bases.write().await;
         let snapshot = guard.clone();
-        if let Some(o) = guard
-            .iter_mut()
-            .find(|b| {
-                b.get("id").and_then(|v| v.as_str()) == Some(id.as_str())
-                    && kb_belongs_to_claims(b, &claims)
-            })
-            .and_then(|b| b.as_object_mut())
-        {
+        let Some(kb) = guard.iter_mut().find(|b| {
+            b.get("id").and_then(|v| v.as_str()) == Some(id.as_str())
+                && kb_belongs_to_claims(b, &claims)
+        }) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "knowledge base not found", "id": id })),
+            )
+                .into_response();
+        };
+        if kb.get("reindex_status").and_then(|v| v.as_str()) == Some("reindexing") {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "reindex already in progress; reconcile interrupted work before retrying"
+                })),
+            )
+                .into_response();
+        }
+        let docs: Vec<Value> = kb
+            .get("documents")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if docs.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "无原文档台账，无法重建（请重新上传后再试）" })),
+            )
+                .into_response();
+        }
+        if let Some(o) = kb.as_object_mut() {
             o.insert("reindex_status".into(), json!("reindexing"));
             o.insert(
                 "reindex_started_at".into(),
@@ -2026,7 +2042,8 @@ pub(crate) async fn reindex_knowledge_base_handler(
         {
             return super::config::catalog_store_failure("knowledge_bases", &error).into_response();
         }
-    }
+        docs
+    };
     let doc_count = docs.len();
     let state2 = state.clone();
     let id2 = id.clone();

@@ -256,7 +256,7 @@ impl TaskQueue {
                 Ok(guard_result) => {
                     let guard = guard_result.map_err(|e| QueueError::Queue(e.to_string()))?;
                     let result: AgentOsResult = serde_json::from_slice(&guard)?;
-                    let _ = guard.commit();
+                    guard.commit()?;
 
                     tracing::info!(
                         expected_task_id = %task_id,
@@ -294,7 +294,7 @@ impl TaskQueue {
             .map_err(|e| QueueError::Queue(e.to_string()))?;
 
         let result: AgentOsResult = serde_json::from_slice(&guard)?;
-        let _ = guard.commit();
+        guard.commit()?;
         tracing::debug!(task_id = %result.task_id, status = %result.status, "Result received");
         Ok(Some(result))
     }
@@ -336,7 +336,7 @@ impl WorkerQueue {
             .await
             .map_err(|e| QueueError::Queue(e.to_string()))?;
         let task: AgentOsTask = serde_json::from_slice(&guard)?;
-        let _ = guard.commit();
+        guard.commit()?;
         tracing::debug!(task_id = %task.task_id, "Task received");
         Ok(task)
     }

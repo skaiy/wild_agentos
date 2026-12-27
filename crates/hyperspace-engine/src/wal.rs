@@ -4,17 +4,17 @@
 //! - 512MB auto-rotation with atomic rename
 //! - File locking (Unix: flock LOCK_EX|LOCK_NB)
 //! - Replay with CRC verification + automatic truncation
-//! - Error surge protection (3 consecutive IO errors → StorageCritical)
+//! - Fence writes after uncertain I/O until reopen and replay
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Read, Seek, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
-use crc32fast::Hasher;
+use byteorder::{LittleEndian, ReadBytesExt};
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::EngineError;
@@ -52,11 +52,7 @@ impl WalOp {
 pub struct EngineWal {
     dir: PathBuf,
     active_path: PathBuf,
-    #[allow(dead_code)]
-    lock_path: PathBuf,
     sync_mode: WalSyncMode,
-    #[allow(dead_code)]
-    batch_fsync_interval_ms: u64,
 
     // Protected by Mutex for sequential append safety
     inner: Mutex<WalInner>,
@@ -67,20 +63,18 @@ pub struct EngineWal {
     // Lock file handle - keep alive to hold flock
     #[allow(dead_code)]
     lock_file: Option<File>,
-
-    // Surge protection
-    io_error_count: AtomicU64,
 }
 
 struct WalInner {
     file: File,
+    failed: bool,
+    next_segment: u128,
     last_fsync: Instant,
 }
 
 impl EngineWal {
     const MAGIC: u8 = 0xFE;
     const MAX_SIZE: u64 = 512 * 1024 * 1024;
-    const MAX_IO_ERRORS: u64 = 3;
 
     pub fn open(dir: &Path, sync_mode: WalSyncMode) -> Result<Self, EngineError> {
         fs::create_dir_all(dir)?;
@@ -113,6 +107,10 @@ impl EngineWal {
         #[cfg(not(unix))]
         let lock_file = None;
 
+        let next_segment = Self::segments(dir)?.last().map_or(Ok(1), |(n, _)| {
+            n.checked_add(1)
+                .ok_or_else(|| EngineError::storage("WAL segment id exhausted"))
+        })?;
         // Open active WAL
         let file = OpenOptions::new()
             .create(true)
@@ -124,24 +122,20 @@ impl EngineWal {
 
         let current_size = file.metadata()?.len();
 
-        let batch_fsync_interval_ms = match sync_mode {
-            WalSyncMode::Batch { interval_ms } => interval_ms,
-            _ => 5000,
-        };
-
+        #[cfg(unix)]
+        File::open(dir)?.sync_all()?;
         Ok(Self {
             dir: dir.to_owned(),
             active_path,
-            lock_path,
             sync_mode,
-            batch_fsync_interval_ms,
             inner: Mutex::new(WalInner {
                 file,
+                failed: false,
+                next_segment,
                 last_fsync: Instant::now(),
             }),
             current_size: AtomicU64::new(current_size),
             lock_file,
-            io_error_count: AtomicU64::new(0),
         })
     }
 
@@ -149,81 +143,53 @@ impl EngineWal {
 
     /// Append a WAL entry. The id is serialized into the packet for crash recovery.
     pub fn append(&self, op: &WalOp, clock: u64, data: &[u8]) -> Result<(), EngineError> {
-        // Surge protection
-        if self.io_error_count.load(Ordering::Acquire) >= Self::MAX_IO_ERRORS {
-            return Err(EngineError::StorageCritical(
-                "WAL: max consecutive IO errors reached, engine must checkpoint".into(),
-            ));
-        }
-
         let id = match op {
             WalOp::Insert { id, .. }
             | WalOp::Upsert { id, .. }
             | WalOp::Delete { id, .. }
-            | WalOp::MetadataUpdate { id, .. } => *id,
+            | WalOp::MetadataUpdate { id, .. } => id,
         };
-
-        // Build packet: [Magic(1) PayloadLen(4) CRC32(4) Payload...]
-        // Payload = [Opcode(1) ID(4) Clock(8) Data...]
-        let payload_len = data.len() + 13; // opcode(1) + id(4) + clock(8)
-        let mut packet = Vec::with_capacity(payload_len + 9);
-
-        let mut hasher = Hasher::new();
-        hasher.update(&[op.variant_byte()]);
-        hasher.update(&id.to_le_bytes());
-        hasher.update(&clock.to_le_bytes());
-        hasher.update(data);
-        let crc = hasher.finalize();
-
+        let len = 13u64 + data.len() as u64;
+        if len + 9 > Self::MAX_SIZE {
+            return Err(EngineError::storage("WAL entry exceeds segment size"));
+        }
+        let mut packet = Vec::with_capacity(len as usize + 9);
         packet.push(Self::MAGIC);
-        packet
-            .write_u32::<LittleEndian>(payload_len as u32)
-            .unwrap();
-        packet.write_u32::<LittleEndian>(crc).unwrap();
+        packet.extend_from_slice(&(len as u32).to_le_bytes());
+        packet.extend_from_slice(&[0; 4]);
         packet.push(op.variant_byte());
-        packet.write_u32::<LittleEndian>(id).unwrap();
-        packet.write_u64::<LittleEndian>(clock).unwrap();
-        packet.write_all(data).unwrap();
+        packet.extend_from_slice(&id.to_le_bytes());
+        packet.extend_from_slice(&clock.to_le_bytes());
+        packet.extend_from_slice(data);
+        let crc = crc32fast::hash(&packet[9..]);
+        packet[5..9].copy_from_slice(&crc.to_le_bytes());
 
-        let packet_len = packet.len() as u64;
+        let mut inner = self.writer()?;
+        // A partial write or failed sync has an unknown outcome. Do not append
+        // behind it or checkpoint it away before recovery inspects the log.
+        inner.failed = true;
+        if self.len() + packet.len() as u64 > Self::MAX_SIZE {
+            self.rotate_locked(&mut inner)?;
+        }
+        inner.file.write_all(&packet)?;
+        self.sync_internal(&mut inner)?;
+        self.current_size
+            .fetch_add(packet.len() as u64, Ordering::Relaxed);
+        inner.failed = false;
+        Ok(())
+    }
 
-        let mut inner = self
+    fn writer(&self) -> Result<std::sync::MutexGuard<'_, WalInner>, EngineError> {
+        let guard = self
             .inner
             .lock()
             .map_err(|_| EngineError::internal("WAL mutex poisoned"))?;
-
-        // Check rotation (inside lock to avoid races)
-        let current = self.current_size.load(Ordering::Relaxed);
-        if current + packet_len > Self::MAX_SIZE {
-            drop(inner);
-            self.rotate()?;
-            inner = self
-                .inner
-                .lock()
-                .map_err(|_| EngineError::internal("WAL mutex poisoned"))?;
+        if guard.failed {
+            return Err(EngineError::StorageCritical(
+                "WAL outcome unknown; reopen required".into(),
+            ));
         }
-
-        // Write
-        if let Err(e) = inner.file.write_all(&packet) {
-            let count = self.io_error_count.fetch_add(1, Ordering::AcqRel) + 1;
-            if count >= Self::MAX_IO_ERRORS {
-                return Err(EngineError::StorageCritical(format!(
-                    "WAL: {count} consecutive IO errors: {e}"
-                )));
-            }
-            return Err(EngineError::StorageError {
-                message: format!("WAL write: {e}"),
-            });
-        }
-
-        // Sync
-        self.sync_internal(&mut inner)?;
-
-        // Success → reset error count
-        self.io_error_count.store(0, Ordering::Release);
-        self.current_size.fetch_add(packet_len, Ordering::Relaxed);
-
-        Ok(())
+        Ok(guard)
     }
 
     fn sync_internal(&self, inner: &mut WalInner) -> Result<(), EngineError> {
@@ -255,43 +221,40 @@ impl EngineWal {
     // ── Rotate (atomic) ────────────────────────────────────────────────────
 
     pub fn rotate(&self) -> Result<(), EngineError> {
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros();
-        let frozen_name = format!("frozen.{timestamp}.wal");
-        let frozen_path = self.dir.join(&frozen_name);
+        let mut inner = self.writer()?;
+        inner.failed = true;
+        self.rotate_locked(&mut inner)?;
+        inner.failed = false;
+        Ok(())
+    }
 
-        // Sync current file before rename
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| EngineError::internal("WAL mutex poisoned"))?;
-        inner.file.flush()?;
+    fn rotate_locked(&self, inner: &mut WalInner) -> Result<(), EngineError> {
         inner.file.sync_all()?;
-        inner.file.seek(std::io::SeekFrom::Start(0))?;
-        drop(inner);
-
-        // Atomic rename (POSIX guarantee: rename is atomic on same filesystem)
-        fs::rename(&self.active_path, &frozen_path)?;
-
-        // Create new active WAL
-        let new_file = OpenOptions::new()
-            .create(true)
+        // Preserve timestamp-style names for older readers that sort lexically.
+        inner.next_segment = inner.next_segment.max(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_micros(),
+        );
+        let frozen = self.dir.join(format!("frozen.{}.wal", inner.next_segment));
+        inner.next_segment = inner
+            .next_segment
+            .checked_add(1)
+            .ok_or_else(|| EngineError::storage("WAL segment id exhausted"))?;
+        fs::rename(&self.active_path, frozen)?;
+        inner.file = OpenOptions::new()
+            .create_new(true)
             .append(true)
             .read(true)
             .open(&self.active_path)?;
         #[cfg(unix)]
-        new_file.set_permissions(fs::Permissions::from_mode(0o600))?;
-
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| EngineError::internal("WAL mutex poisoned"))?;
-        inner.file = new_file;
+        inner
+            .file
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        File::open(&self.dir)?.sync_all()?;
         inner.last_fsync = Instant::now();
-        drop(inner);
-
         self.current_size.store(0, Ordering::Release);
         Ok(())
     }
@@ -299,13 +262,11 @@ impl EngineWal {
     // ── Sync (explicit, for checkpoint coordination) ───────────────────────
 
     pub fn sync(&self) -> Result<(), EngineError> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| EngineError::internal("WAL mutex poisoned"))?;
-        inner.file.flush()?;
+        let mut inner = self.writer()?;
+        inner.failed = true;
         inner.file.sync_all()?;
         inner.last_fsync = Instant::now();
+        inner.failed = false;
         Ok(())
     }
 
@@ -315,106 +276,110 @@ impl EngineWal {
     where
         F: FnMut(WalOp, u64, &[u8]),
     {
-        if !path.exists() {
+        if !path.try_exists()? {
             return Ok(0);
         }
+        Self::replay_file(path, None, true, &mut |op, ts, data| {
+            callback(op, ts, data);
+            Ok(())
+        })
+    }
 
+    pub(crate) fn recover_after(
+        &self,
+        clock: u64,
+        mut apply: impl FnMut(WalOp, u64, &[u8]) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        for path in self.pending_paths()? {
+            Self::replay_file(&path, Some(clock), path == self.active_path, &mut apply)?;
+        }
+        self.current_size
+            .store(fs::metadata(&self.active_path)?.len(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn replay_file(
+        path: &Path,
+        cutoff: Option<u64>,
+        active: bool,
+        apply: &mut impl FnMut(WalOp, u64, &[u8]) -> Result<(), EngineError>,
+    ) -> Result<u64, EngineError> {
         let file = File::open(path)?;
-        let file_len = file.metadata()?.len();
+        let len = file.metadata()?.len();
         let mut reader = BufReader::new(file);
-        let mut valid_pos = 0u64;
-        let mut count = 0u64;
-
-        loop {
-            // Magic byte
-            let magic = match reader.read_u8() {
-                Ok(b) => b,
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(e.into()),
+        let (mut pos, mut count) = (0, 0);
+        while len - pos >= 9 {
+            let bad = |reason: &str| {
+                EngineError::storage(format!("{} at byte {}: {reason}", path.display(), pos))
             };
-
-            // Format check
-            if magic != Self::MAGIC {
-                valid_pos += 1;
-                continue;
+            if reader.read_u8()? != Self::MAGIC {
+                return Err(bad("invalid WAL magic"));
             }
-
-            // Payload length + CRC32
-            let payload_len = match reader.read_u32::<LittleEndian>() {
-                Ok(len) => len as u64,
-                _ => break,
-            };
-            let stored_crc = match reader.read_u32::<LittleEndian>() {
-                Ok(crc) => crc,
-                _ => break,
-            };
-
-            // Read payload
-            let mut payload = vec![0u8; payload_len as usize];
-            if reader.read_exact(&mut payload).is_err() {
+            let size = reader.read_u32::<LittleEndian>()? as u64;
+            let crc = reader.read_u32::<LittleEndian>()?;
+            if !(13..=Self::MAX_SIZE).contains(&size) {
+                return Err(bad("invalid WAL record size"));
+            }
+            if size > len - pos - 9 {
                 break;
             }
-
-            // CRC32 verify
-            let mut hasher = Hasher::new();
-            hasher.update(&payload);
-            if hasher.finalize() != stored_crc {
-                tracing::warn!("WAL CRC mismatch at offset {}, truncating", valid_pos);
-                break;
+            let mut payload = vec![0; size as usize];
+            reader.read_exact(&mut payload)?;
+            if crc32fast::hash(&payload) != crc {
+                return Err(bad("WAL CRC mismatch"));
             }
-
-            // Parse: [Opcode(1) ID(4) Clock(8) Data...]
-            let mut cursor = std::io::Cursor::new(&payload[..]);
-            let opcode = match cursor.read_u8() {
-                Ok(o) => o,
-                Err(_) => break,
-            };
-            let entry_id = match cursor.read_u32::<LittleEndian>() {
-                Ok(id) => id,
-                Err(_) => break,
-            };
-            let clock = match cursor.read_u64::<LittleEndian>() {
-                Ok(c) => c,
-                Err(_) => break,
-            };
-            let data = &payload[13..]; // after opcode(1) + id(4) + clock(8)
-
-            let op = match opcode {
-                1 => WalOp::Insert {
-                    id: entry_id,
-                    iri: String::new(),
-                },
-                2 => WalOp::Upsert {
-                    id: entry_id,
-                    iri: String::new(),
-                },
-                3 => WalOp::Delete {
-                    id: entry_id,
-                    iri: String::new(),
-                },
-                4 => WalOp::MetadataUpdate {
-                    id: entry_id,
-                    iri: String::new(),
-                },
-                _ => {
-                    tracing::warn!("Unknown WAL opcode {opcode} at offset {valid_pos}");
-                    break;
-                }
-            };
-            callback(op, clock, data);
-            count += 1;
-
-            valid_pos += 1 + 4 + 4 + payload_len;
+            let mut bytes = &payload[..];
+            let code = bytes.read_u8()?;
+            let id = bytes.read_u32::<LittleEndian>()?;
+            let ts = bytes.read_u64::<LittleEndian>()?;
+            if cutoff.is_none_or(|clock| ts > clock) {
+                let iri = String::new(); // HSR1 carries the IRI in the application payload.
+                let op = match code {
+                    1 => WalOp::Insert { id, iri },
+                    2 => WalOp::Upsert { id, iri },
+                    3 => WalOp::Delete { id, iri },
+                    4 => WalOp::MetadataUpdate { id, iri },
+                    _ => return Err(bad("unknown WAL opcode")),
+                };
+                apply(op, ts, bytes).map_err(|e| bad(&e.to_string()))?;
+                count += 1;
+            }
+            pos += 9 + size;
         }
-
-        // Truncate
-        if valid_pos < file_len {
-            tracing::warn!("Healing WAL: truncating {file_len}→{valid_pos} bytes");
+        if pos < len {
+            if !active {
+                return Err(EngineError::storage(format!(
+                    "Incomplete frozen segment {} at {pos}",
+                    path.display()
+                )));
+            }
+            tracing::warn!(offset = pos, "Removing incomplete active WAL tail");
             let f = OpenOptions::new().write(true).open(path)?;
-            f.set_len(valid_pos)?;
+            f.set_len(pos)?;
+            f.sync_all()?;
         }
-
         Ok(count)
+    }
+
+    fn segments(dir: &Path) -> Result<Vec<(u128, PathBuf)>, EngineError> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(n) = name
+                .to_string_lossy()
+                .strip_prefix("frozen.")
+                .and_then(|s| s.strip_suffix(".wal"))
+            {
+                files.push((
+                    n.parse()
+                        .map_err(|_| EngineError::storage("invalid frozen WAL segment name"))?,
+                    entry.path(),
+                ));
+            }
+        }
+        files.sort_by_key(|(n, _)| *n);
+        Ok(files)
     }
 
     // ── Len (total bytes written) ─────────────────────────────────────────
@@ -431,39 +396,19 @@ impl EngineWal {
         &self.active_path
     }
 
-    /// Return WAL files that may contain operations not represented in a
-    /// snapshot. Frozen segments are returned before the active segment so
-    /// callers replay operations in write order after an interrupted
-    /// checkpoint.
     pub fn pending_paths(&self) -> Result<Vec<PathBuf>, EngineError> {
-        let mut paths: Vec<_> = fs::read_dir(&self.dir)?
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                name.starts_with("frozen.") && name.ends_with(".wal")
-            })
-            .map(|entry| entry.path())
+        let mut paths: Vec<_> = Self::segments(&self.dir)?
+            .into_iter()
+            .map(|(_, path)| path)
             .collect();
-        paths.sort();
         paths.push(self.active_path.clone());
         Ok(paths)
     }
 
     /// Delete all frozen WAL segments (called after successful checkpoint).
     pub fn cleanup_frozen(&self) -> Result<(), EngineError> {
-        let entries: Vec<_> = fs::read_dir(&self.dir)?
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                let n = e.file_name();
-                let s = n.to_string_lossy();
-                s.starts_with("frozen.") && s.ends_with(".wal")
-            })
-            .collect();
-        for entry in &entries {
-            let name = entry.file_name();
-            tracing::info!("Cleaning up frozen WAL: {}", name.to_string_lossy());
-            fs::remove_file(entry.path())?;
+        for (_, path) in Self::segments(&self.dir)? {
+            fs::remove_file(path)?;
         }
         Ok(())
     }

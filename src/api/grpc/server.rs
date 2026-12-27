@@ -106,7 +106,7 @@ impl AgentOSService {
             .agents
             .template_path
             .as_deref()
-            .unwrap_or("src/templates/templates");
+            .unwrap_or(crate::templates::DEFAULT_TEMPLATE_DIR);
         let templates = Arc::new(
             TemplateEngine::new(std::path::Path::new(templates_path)).map_err(|e| {
                 format!(
@@ -1130,7 +1130,7 @@ impl HttpTaskExecutor {
             tenant_l0: Arc::new(TenantL0Registry::new(&settings.memory.l0.path)),
             memory_manager,
             templates: Arc::new(
-                TemplateEngine::new(std::path::Path::new("src/templates/templates"))
+                TemplateEngine::new(std::path::Path::new(crate::templates::DEFAULT_TEMPLATE_DIR))
                     .expect("templates"),
             ),
             scheduler,

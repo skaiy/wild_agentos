@@ -702,6 +702,27 @@ mod tests {
     use crate::llm::stream_types::StreamAccumulator;
 
     #[test]
+    fn mixed_line_endings_preserve_frames_for_every_transport_split() {
+        let first = r#"data: {"choices":[{"delta":{"content":"甲"}}]}"#;
+        let second = r#"data: {"choices":[{"delta":{"content":"乙"}}]}"#;
+        let input = format!("{first}\r\n\r\n{second}\n\n");
+        let bytes = input.as_bytes();
+        for i in 0..=bytes.len() {
+            let mut parser = SseParser::new();
+            let mut events = parser.push(&bytes[..i]).unwrap();
+            events.extend(parser.push(&bytes[i..]).unwrap());
+            assert_eq!(
+                events,
+                [
+                    parse_frame(first).unwrap().unwrap(),
+                    parse_frame(second).unwrap().unwrap()
+                ],
+                "split {i}"
+            );
+        }
+    }
+
+    #[test]
     fn test_sse_parser_single_frame() {
         let frame = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"}}]}\n\n";
 

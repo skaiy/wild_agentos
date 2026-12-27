@@ -5,13 +5,13 @@ import (
 	"net/http"
 	"strings"
 
+	"errors"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"go.temporal.io/sdk/client"
+	"go.temporal.io/api/serviceerror"
 
-	pb "github.com/agent-os/se-app/proto/seapp"
 	"github.com/agent-os/se-app/internal/types"
-	pipelinepkg "github.com/agent-os/se-app/internal/workflow/pipeline"
+	pb "github.com/agent-os/se-app/proto/seapp"
 )
 
 type SubmitReviewRequest struct {
@@ -25,6 +25,10 @@ type SubmitReviewRequest struct {
 }
 
 func (svc *Service) SubmitReview(c *gin.Context) {
+	if svc.TemporalClient == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "temporal client not available"})
+		return
+	}
 	var req SubmitReviewRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -49,38 +53,19 @@ func (svc *Service) SubmitReview(c *gin.Context) {
 
 	err := svc.TemporalClient.SignalWorkflow(c.Request.Context(), workflowID, req.RunID, "human-review-signal", signal)
 	if err != nil {
-		if strings.Contains(err.Error(), "already completed") || strings.Contains(err.Error(), "NOT_FOUND") {
-			log.Printf("workflow %s already completed, attempting SignalWithStart", workflowID)
-
-			dsl := pipelinepkg.SDLCDSL{
-				Version: "1.0",
-				Pipeline: pipelinepkg.PipelineBlock{
-					Name:        "resume-" + workflowID,
-					Description: "resumed by human review",
-					Stages:      []pipelinepkg.StageBlock{},
-					Options:     &pipelinepkg.OptionsBlock{},
-				},
-			}
-
-			_, wErr := svc.TemporalClient.SignalWithStartWorkflow(c.Request.Context(), workflowID, "human-review-signal", signal, client.StartWorkflowOptions{
-				ID:        workflowID,
-				TaskQueue: svc.TaskQueue,
-			}, "sdlc-workflow", dsl)
-			if wErr != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{
-					"error":   "failed to signal or start workflow",
-					"details": wErr.Error(),
-				})
-				return
-			}
-			log.Printf("workflow %s resumed via SignalWithStartWorkflow", workflowID)
-		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"error":   "failed to send temporal signal",
-				"details": err.Error(),
-			})
-			return
+		// Submitting a decision is not permission to start a replacement run.
+		status, message := http.StatusBadGateway, "Review signal outcome unknown; check the existing run before retrying"
+		var missing *serviceerror.NotFound
+		var precondition *serviceerror.FailedPrecondition
+		switch {
+		case errors.As(err, &missing):
+			status, message = http.StatusNotFound, "Review run not found or no longer open"
+		case errors.As(err, &precondition):
+			status, message = http.StatusConflict, "Review run cannot accept this decision"
 		}
+		log.Printf("review signal failed for workflow %s: %T", workflowID, err)
+		c.JSON(status, gin.H{"error": message, "message": message})
+		return
 	}
 
 	reviewID := uuid.New().String()
@@ -150,12 +135,12 @@ func (svc *Service) ListPendingReviews(c *gin.Context) {
 		for _, inst := range instances {
 			if inst.Status == types.StageStatusHumanReview {
 				pending = append(pending, gin.H{
-					"task_id":    task.TaskID,
-					"project_id": task.ProjectID,
-					"stage_id":   inst.StageID,
-					"stage_name": inst.Name,
+					"task_id":     task.TaskID,
+					"project_id":  task.ProjectID,
+					"stage_id":    inst.StageID,
+					"stage_name":  inst.Name,
 					"workflow_id": task.WorkflowID,
-					"started_at": inst.StartedAt,
+					"started_at":  inst.StartedAt,
 				})
 			}
 		}
