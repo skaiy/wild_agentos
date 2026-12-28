@@ -22,7 +22,6 @@ use super::{
     RecordedApproval, ResumeReport, MOCK_ENGINE_NAME, MOCK_ENGINE_VERSION,
 };
 use crate::isolation::IsolationClaims;
-use crate::utils::secret_scan::contains_plaintext_secret;
 
 /// Process-local stand-in for the durable contract. Cloning shares the same
 /// history. `multi_node` cannot be advertised: this engine has no second node.
@@ -270,7 +269,7 @@ impl DurableExecutor for MockDurableExecutor {
 
     async fn signal(&self, id: &InvocationId, signal: DurableSignal) -> Result<(), DurableError> {
         self.ensure(true)?;
-        validate_signal(&signal)?;
+        super::validate_durable_signal(&signal)?;
         let now = self.now();
         let mut guard = self.inner.lock();
         let instance = guard
@@ -717,27 +716,4 @@ fn status_of(id: &InvocationId, instance: &Instance) -> DurableStatus {
 fn history_digest(events: &[HistoryEvent]) -> ContentDigest {
     let bytes = serde_json::to_vec(events).expect("history events are serializable");
     ContentDigest::sha256(&bytes)
-}
-
-fn validate_signal(signal: &DurableSignal) -> Result<(), DurableError> {
-    match signal {
-        DurableSignal::Cancel => Ok(()),
-        DurableSignal::Approval { staging_id, .. } => validate_staging_id(staging_id),
-    }
-}
-
-fn validate_staging_id(staging_id: &str) -> Result<(), DurableError> {
-    if !(1..=128).contains(&staging_id.len())
-        || !staging_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-    {
-        return Err(DurableError::InvalidRequest {
-            message: "approval staging id must be 1 to 128 characters of ascii letters, digits, '_' or '-'",
-        });
-    }
-    if contains_plaintext_secret(staging_id) {
-        return Err(DurableError::CredentialRejected);
-    }
-    Ok(())
 }

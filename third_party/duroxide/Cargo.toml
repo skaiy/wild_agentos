@@ -1,0 +1,39 @@
+[package]
+name = "duroxide"
+version = "0.1.32"
+edition = "2024"
+description = "Durable code execution framework for Rust"
+license = "MIT"
+repository = "https://github.com/microsoft/duroxide"
+homepage = "https://github.com/microsoft/duroxide"
+documentation = "https://docs.rs/duroxide"
+readme = "PATCH.md"
+keywords = ["durable", "workflow", "orchestration", "async", "tasks"]
+categories = ["asynchronous", "concurrency"]
+
+[features]
+default = []
+sqlite = ["sqlx", "libsqlite3-sys"]
+provider-test = ["futures"]
+test = ["provider-test", "test-hooks"]
+test-hooks = []
+replay-version-test = ["test"]
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7.12", features = ["rt"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-trait = "0.1"
+uuid = { version = "1", features = ["v4"] }
+tracing = { version = "0.1", features = ["std"] }
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json"] }
+semver = "1"
+futures = { version = "0.3", optional = true }
+metrics = "0.24"
+
+# WAO patch for docs/30 §10: the published 0.1.32 sqlite feature enables
+# sqlx `runtime-tokio-native-tls`, which pulls native-tls/OpenSSL. SQLite is a
+# local file and does not need TLS. Keep the Tokio runtime and drop TLS.
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"], optional = true }
+libsqlite3-sys = { version = ">=0.28", features = ["bundled"], optional = true }

@@ -3,9 +3,11 @@
 //! [`DurableExecutor`] is the engine-facing contract. The HTTP invocation
 //! store stays the public lifecycle authority: an engine must not write it,
 //! and claims found in engine history are never trusted. This module is the
-//! capability contract and the in-process [`MockDurableExecutor`]. It does
-//! not open a tenant database, record a side-effect ledger, or resume work
-//! when the process starts.
+//! capability contract, the in-process [`MockDurableExecutor`], and the
+//! embedded [`DuroxideDurableExecutor`] tenant runtime. A tenant SQLite file
+//! is opened only from verified [`IsolationClaims`]. Missing claims fail
+//! closed and create no file. This module does not record a side-effect
+//! ledger or resume work when the process starts.
 //!
 //! `invocations.resume_on_restart` is intentionally not read here. Startup
 //! still marks non-terminal invocations `failed/interrupted` and does not
@@ -25,20 +27,28 @@
 //! in the startup reject list; a start or other mutating call still refuses
 //! to run when the engine cannot record a workflow compatibility version.
 
+mod duroxide;
+mod lock;
 mod mock;
+mod path;
 
 use std::fmt;
 
 use async_trait::async_trait;
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::isolation::IsolationClaims;
 use crate::utils::secret_scan::contains_plaintext_secret;
 
+pub use duroxide::{
+    open_tenant_runtime, DuroxideDurableExecutor, TenantDurableRegistry, DUROXIDE_ENGINE_NAME,
+    DUROXIDE_ENGINE_VERSION, DUROXIDE_PINNED_VERSION,
+};
 pub use mock::MockDurableExecutor;
+pub use path::{tenant_durable_db, tenant_durable_dir, DURABLE_DB_FILE, DURABLE_LOCK_FILE};
 
 /// Registered orchestration accepted by this contract. Engines keep this
 /// implementation for live instances; a different name or compatibility
@@ -340,7 +350,7 @@ pub enum DurableSignal {
 }
 
 /// Human-review outcome carried by [`DurableSignal::Approval`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ApprovalOutcome {
     Approved,
     Rejected,
@@ -468,6 +478,29 @@ impl ResumeReport {
     }
 }
 
+pub(crate) fn validate_durable_signal(signal: &DurableSignal) -> Result<(), DurableError> {
+    match signal {
+        DurableSignal::Cancel => Ok(()),
+        DurableSignal::Approval { staging_id, .. } => validate_staging_id(staging_id),
+    }
+}
+
+pub(crate) fn validate_staging_id(staging_id: &str) -> Result<(), DurableError> {
+    if !(1..=128).contains(&staging_id.len())
+        || !staging_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return Err(DurableError::InvalidRequest {
+            message: "approval staging id must be 1 to 128 characters of ascii letters, digits, '_' or '-'",
+        });
+    }
+    if contains_plaintext_secret(staging_id) {
+        return Err(DurableError::CredentialRejected);
+    }
+    Ok(())
+}
+
 pub(crate) fn resume_history_digest(pairs: &[(InvocationId, ContentDigest)]) -> ContentDigest {
     let mut lines: Vec<String> = pairs
         .iter()
@@ -521,6 +554,16 @@ pub enum DurableError {
     LeaseConflict { id: InvocationId },
     #[error("durable replay diverged for {id}")]
     NondeterministicReplay { id: InvocationId },
+    #[error("durable runtime requires verified isolation claims")]
+    MissingClaims,
+    #[error("tenant durable runtime lock is already held")]
+    TenantLockConflict,
+    #[error("tenant durable runtime limit reached")]
+    RuntimeLimitReached,
+    #[error("durable claims do not match this tenant runtime")]
+    ClaimsMismatch,
+    #[error("{message}")]
+    Engine { message: &'static str },
 }
 
 /// Engine boundary. Object-safe so a registration point can hold
