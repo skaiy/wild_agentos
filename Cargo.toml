@@ -107,6 +107,9 @@ md5 = "0.7"
 
 # 存储
 redb = "4.1"
+# Exact pin reviewed in docs/30. crates.io 0.1.32 sqlite enables native-tls;
+# [patch.crates-io] below points at the vendored no-TLS copy.
+duroxide = { version = "=0.1.32", features = ["sqlite"] }
 
 # 并发
 parking_lot = { workspace = true }
@@ -201,3 +204,8 @@ harness = false
 # Versions:
 #   thiserror = "2"   (both GH and OO)
 #   oxigraph = "0.5"  (both GH and OO, unified)
+
+[patch.crates-io]
+duroxide = { path = "third_party/duroxide" }
+# sqlx-sqlite 0.8.6 cannot select libsqlite3-sys 0.39 (RUSTSEC-2026-0459).
+sqlx-sqlite = { path = "third_party/sqlx-sqlite" }
