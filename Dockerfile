@@ -57,6 +57,8 @@ COPY proto ./proto
 COPY build.rs ./build.rs
 COPY src ./src
 COPY benches ./benches
+# Cargo.toml patches duroxide and sqlx-sqlite to these vendored crates.
+COPY third_party ./third_party
 
 # 默认 feature（含 ontology），不含 embeddings/causal 重依赖
 RUN cargo auditable build --locked --release --bin wild-agent-os-core \
