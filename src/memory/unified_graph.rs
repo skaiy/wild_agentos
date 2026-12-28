@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use oxigraph::model::{Literal, NamedNode, Quad, Term};
 use oxigraph::sparql::QueryResults;
 use oxigraph::store::Store;
@@ -17,11 +17,11 @@ pub struct Entity {
     pub types: Vec<String>,
     pub properties: HashMap<String, PropertyValue>,
     /// When this entity was created
-    #[serde(default = "Utc::now")]
-    pub created_at: DateTime<Utc>,
+    #[serde(default = "Timestamp::now")]
+    pub created_at: Timestamp,
     /// When this entity was last modified
-    #[serde(default = "Utc::now")]
-    pub updated_at: DateTime<Utc>,
+    #[serde(default = "Timestamp::now")]
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,8 +40,8 @@ pub struct Relation {
     pub predicate: String,
     pub object: RelationObject,
     /// When this relation was created
-    #[serde(default = "Utc::now")]
-    pub created_at: DateTime<Utc>,
+    #[serde(default = "Timestamp::now")]
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,7 +331,7 @@ impl UnifiedGraphStore {
         if types.is_empty() && properties.is_empty() {
             None
         } else {
-            let now = Utc::now();
+            let now = Timestamp::now();
             Some(Entity {
                 id: id.to_string(),
                 types,

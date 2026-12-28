@@ -483,7 +483,7 @@ impl Default for HookManager {
 // Human Approval Hook structures
 // ============================================================
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tokio::sync::mpsc;
 
 /// Approval condition
@@ -558,7 +558,7 @@ pub struct ApprovalRequest {
     /// Available options
     pub options: Vec<String>,
     /// Creation time
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 impl ApprovalRequest {
@@ -569,7 +569,7 @@ impl ApprovalRequest {
             stage_id,
             message,
             options,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 }
@@ -586,7 +586,7 @@ pub struct ApprovalResponse {
     /// Comments
     pub comments: Option<String>,
     /// Response time
-    pub responded_at: DateTime<Utc>,
+    pub responded_at: Timestamp,
 }
 
 impl ApprovalResponse {
@@ -596,7 +596,7 @@ impl ApprovalResponse {
             stage_id,
             approved: true,
             comments,
-            responded_at: Utc::now(),
+            responded_at: Timestamp::now(),
         }
     }
 
@@ -606,7 +606,7 @@ impl ApprovalResponse {
             stage_id,
             approved: false,
             comments,
-            responded_at: Utc::now(),
+            responded_at: Timestamp::now(),
         }
     }
 
@@ -616,7 +616,7 @@ impl ApprovalResponse {
             stage_id,
             approved: false,
             comments: Some("Approval timeout".to_string()),
-            responded_at: Utc::now(),
+            responded_at: Timestamp::now(),
         }
     }
 }

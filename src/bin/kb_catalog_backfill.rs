@@ -212,7 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .filter(|record| record["status"] == "unambiguous" || record["status"] == "assigned")
             .map(|record| {
                 json!({
-                        "at": chrono::Utc::now().to_rfc3339(),
+                        "at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                         "status": "pending",
                         "kb_id": record["id"],
                 "before": record.get("before").cloned().unwrap_or(Value::Null),
@@ -227,7 +227,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .cloned()
             .map(|mut record| {
-                record["at"] = json!(chrono::Utc::now().to_rfc3339());
+                record["at"] = json!(jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string());
                 record["status"] = json!("committed");
                 record
             })

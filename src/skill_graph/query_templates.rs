@@ -442,7 +442,7 @@ impl QueryEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     #[test]
     fn test_query_template_id_from_str() {
@@ -515,7 +515,7 @@ mod tests {
                 entry_points: vec!["iri://skills/jwt".to_string()],
                 skill_count: 1,
                 sub_categories: vec![],
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
             })
             .unwrap();
 

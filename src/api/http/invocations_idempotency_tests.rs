@@ -107,8 +107,9 @@ fn alice() -> String {
 }
 
 fn deadline() -> String {
-    (chrono::Utc::now() + chrono::Duration::hours(2))
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(2))
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
 }
 
 fn base_body(deadline: &str) -> Value {
@@ -254,8 +255,9 @@ async fn idempotent_replay_survives_a_deadline_that_has_since_passed() {
     let _env = env(true);
     let h = harness();
     // Deadline two seconds out: valid at create, in the past for the retry.
-    let soon = (chrono::Utc::now() + chrono::Duration::seconds(2))
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let soon = (jiff::Timestamp::now() + jiff::SignedDuration::from_secs(2))
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
     let body = json!({"prompt": "p", "deadline": soon}).to_string();
     let first = post(&h.router, &alice(), Some(KEY), &body).await;
     assert_eq!(first.status, StatusCode::ACCEPTED, "{}", first.json());
@@ -281,8 +283,9 @@ async fn idempotency_conflict_on_any_changed_field_is_409_without_echo() {
     let first = post(&h.router, &alice(), Some(KEY), &base.to_string()).await;
     assert_eq!(first.status, StatusCode::ACCEPTED, "{}", first.json());
 
-    let later = (chrono::Utc::now() + chrono::Duration::hours(3))
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let later = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(3))
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
     let mut variants: Vec<(&str, Value)> = Vec::new();
     let mut v = base.clone();
     v["prompt"] = json!("another prompt");
@@ -525,7 +528,7 @@ async fn idempotency_binding_expires_after_ttl_and_the_key_creates_again() {
     let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _env = env(true);
     let h = harness_with(InvocationStoreConfig {
-        idempotency_ttl: chrono::Duration::milliseconds(800),
+        idempotency_ttl: jiff::SignedDuration::from_millis(800),
         ..InvocationStoreConfig::default()
     });
     let body = json!({"prompt": "p"}).to_string();
@@ -558,7 +561,7 @@ async fn idempotency_binding_expires_after_ttl_and_the_key_creates_again() {
 async fn idempotency_ttl_uses_the_injected_clock() {
     let dir = tempfile::tempdir().unwrap();
     let config = InvocationStoreConfig {
-        idempotency_ttl: chrono::Duration::hours(24),
+        idempotency_ttl: jiff::SignedDuration::from_hours(24),
         ..InvocationStoreConfig::default()
     };
     let (store, _) =
@@ -571,20 +574,35 @@ async fn idempotency_ttl_uses_the_injected_clock() {
     let CreateOutcome::Created(created) = created else {
         panic!("expected a new record");
     };
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let live = store
-        .find_idempotent_at(&claims, KEY, "fp-1", now + chrono::Duration::hours(23))
+        .find_idempotent_at(
+            &claims,
+            KEY,
+            "fp-1",
+            now + jiff::SignedDuration::from_hours(23),
+        )
         .await;
     assert_eq!(live, IdempotencyLookup::Replay(Box::new(created.clone())));
     assert_eq!(
         store
-            .find_idempotent_at(&claims, KEY, "fp-2", now + chrono::Duration::hours(23))
+            .find_idempotent_at(
+                &claims,
+                KEY,
+                "fp-2",
+                now + jiff::SignedDuration::from_hours(23)
+            )
             .await,
         IdempotencyLookup::Conflict
     );
     assert_eq!(
         store
-            .find_idempotent_at(&claims, KEY, "fp-1", now + chrono::Duration::hours(25))
+            .find_idempotent_at(
+                &claims,
+                KEY,
+                "fp-1",
+                now + jiff::SignedDuration::from_hours(25)
+            )
             .await,
         IdempotencyLookup::Miss
     );
@@ -679,7 +697,7 @@ async fn idempotency_startup_drops_expired_bindings() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("invocations.json");
     let config = InvocationStoreConfig {
-        idempotency_ttl: chrono::Duration::milliseconds(1),
+        idempotency_ttl: jiff::SignedDuration::from_millis(1),
         ..InvocationStoreConfig::default()
     };
     let (store, _) = InvocationStore::open_with_config(&path, config).unwrap();
@@ -909,15 +927,21 @@ fn idempotency_ttl_above_retention_fails_config() {
         }
     };
     let defaults = InvocationStoreConfig::try_from_vars(vars(&[])).unwrap();
-    assert_eq!(defaults.idempotency_ttl, chrono::Duration::hours(24));
-    assert_eq!(defaults.retention, chrono::Duration::days(7));
+    assert_eq!(
+        defaults.idempotency_ttl,
+        jiff::SignedDuration::from_hours(24)
+    );
+    assert_eq!(
+        defaults.retention,
+        jiff::SignedDuration::from_hours((7) * 24)
+    );
 
     let equal = InvocationStoreConfig::try_from_vars(vars(&[
         (RETENTION_DAYS_ENV, "7"),
         (IDEMPOTENCY_TTL_ENV, "168"),
     ]))
     .unwrap();
-    assert_eq!(equal.idempotency_ttl, chrono::Duration::hours(168));
+    assert_eq!(equal.idempotency_ttl, jiff::SignedDuration::from_hours(168));
 
     let error = InvocationStoreConfig::try_from_vars(vars(&[
         (RETENTION_DAYS_ENV, "7"),
@@ -980,5 +1004,8 @@ fn idempotency_ttl_equal_to_retention_starts() {
         InvocationStoreConfig::try_from_env().unwrap(),
     )
     .unwrap();
-    assert_eq!(store.config().idempotency_ttl, chrono::Duration::hours(168));
+    assert_eq!(
+        store.config().idempotency_ttl,
+        jiff::SignedDuration::from_hours(168)
+    );
 }

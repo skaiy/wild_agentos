@@ -87,7 +87,7 @@ pub(crate) async fn unified_stats_handler(State(state): State<Arc<AppState>>) ->
     let ont = crate::knowledge_graph::ontology_layer::ev_repair_ontology();
 
     Json(json!({
-        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         "memory_tiers": {
             "l0_longterm": {
                 "entries": l0_entries,

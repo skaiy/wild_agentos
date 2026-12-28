@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::skill_graph::types::{
@@ -41,7 +41,7 @@ pub enum GraphMutation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphSnapshot {
     pub snapshot_id: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub label: String,
     pub skills: Vec<SkillGraphNode>,
     pub hyperedges: Vec<Hyperedge>,
@@ -58,7 +58,7 @@ pub struct GraphSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotMeta {
     pub snapshot_id: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub label: String,
     pub skill_count: usize,
     pub hyperedge_count: usize,
@@ -72,8 +72,8 @@ pub struct SnapshotMeta {
 pub struct GraphDiff {
     pub from_snapshot_id: String,
     pub to_snapshot_id: String,
-    pub from_timestamp: DateTime<Utc>,
-    pub to_timestamp: DateTime<Utc>,
+    pub from_timestamp: Timestamp,
+    pub to_timestamp: Timestamp,
     pub skills_added: Vec<SkillGraphNode>,
     pub skills_removed: Vec<SkillGraphNode>,
     pub skills_modified: Vec<(SkillGraphNode, SkillGraphNode)>, // (old, new)
@@ -120,8 +120,8 @@ pub struct TemporalHyperedge {
     pub metadata: HashMap<String, String>,
 
     // ── Temporal extensions ──
-    pub valid_from: DateTime<Utc>,
-    pub valid_until: Option<DateTime<Utc>>,
+    pub valid_from: Timestamp,
+    pub valid_until: Option<Timestamp>,
     pub intervals: Vec<TimeInterval>,
     pub version: TemporalVersion,
     pub supersedes: Option<String>,
@@ -141,8 +141,8 @@ impl Default for TemporalVersion {
 /// A continuous time interval during which a hyperedge is active.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimeInterval {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
     pub label: Option<String>,
 }
 
@@ -160,7 +160,7 @@ pub enum TemporalEventKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TemporalIndexEntry {
     pub hyperedge_id: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub event_kind: TemporalEventKind,
 }
 
@@ -170,7 +170,7 @@ pub struct TemporalIndexEntry {
 /// Queries use binary search for O(log N) point lookups.
 #[derive(Debug, Clone)]
 pub struct TemporalIndex {
-    entries: Vec<(DateTime<Utc>, TemporalIndexEntry)>,
+    entries: Vec<(Timestamp, TemporalIndexEntry)>,
 }
 
 impl Default for TemporalIndex {
@@ -187,7 +187,7 @@ impl TemporalIndex {
     }
 
     /// Insert a new entry (maintains sorted order).
-    pub fn insert(&mut self, timestamp: DateTime<Utc>, entry: TemporalIndexEntry) {
+    pub fn insert(&mut self, timestamp: Timestamp, entry: TemporalIndexEntry) {
         let pos = self
             .entries
             .binary_search_by(|(t, _)| t.cmp(&timestamp))
@@ -196,7 +196,7 @@ impl TemporalIndex {
     }
 
     /// Find all entries at or after `start` and at or before `end`.
-    pub fn range(&self, start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<&TemporalIndexEntry> {
+    pub fn range(&self, start: Timestamp, end: Timestamp) -> Vec<&TemporalIndexEntry> {
         let lo = self
             .entries
             .binary_search_by(|(t, _)| t.cmp(&start))
@@ -259,7 +259,7 @@ impl TemporalHypergraphStore {
 
     /// Register a new temporal hyperedge (version 1).
     pub fn register(&self, mut he: TemporalHyperedge) {
-        let now = Utc::now();
+        let now = Timestamp::now();
         he.valid_from = now;
         he.version = TemporalVersion(1);
 
@@ -283,7 +283,7 @@ impl TemporalHypergraphStore {
     /// Update/create a new version of a hyperedge.
     /// Returns the new version number.
     pub fn update(&self, mut he: TemporalHyperedge) -> TemporalVersion {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let id = he.hyperedge_id.clone();
 
         let mut versions = self.hyperedges.write();
@@ -319,7 +319,7 @@ impl TemporalHypergraphStore {
     }
 
     /// Deactivate a hyperedge at a given time.
-    pub fn deactivate(&self, hyperedge_id: &str, at: DateTime<Utc>) {
+    pub fn deactivate(&self, hyperedge_id: &str, at: Timestamp) {
         let mut versions = self.hyperedges.write();
         if let Some(entries) = versions.get_mut(hyperedge_id) {
             if let Some(latest) = entries.last_mut() {
@@ -357,7 +357,7 @@ impl TemporalHypergraphStore {
     }
 
     /// Find all hyperedges active at a specific instant.
-    pub fn active_at(&self, instant: DateTime<Utc>) -> Vec<TemporalHyperedge> {
+    pub fn active_at(&self, instant: Timestamp) -> Vec<TemporalHyperedge> {
         self.hyperedges
             .read()
             .values()
@@ -371,11 +371,7 @@ impl TemporalHypergraphStore {
     }
 
     /// Find hyperedges active within a time range.
-    pub fn active_between(
-        &self,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-    ) -> Vec<TemporalHyperedge> {
+    pub fn active_between(&self, start: Timestamp, end: Timestamp) -> Vec<TemporalHyperedge> {
         self.hyperedges
             .read()
             .values()
@@ -457,7 +453,7 @@ mod tests {
             composition_type: CompositionType::Conjunction,
             weight: 1.0,
             metadata: HashMap::new(),
-            valid_from: Utc::now(),
+            valid_from: Timestamp::now(),
             valid_until: None,
             intervals: Vec::new(),
             version: TemporalVersion(1),
@@ -494,7 +490,7 @@ mod tests {
     fn test_active_at() {
         let store = TemporalHypergraphStore::new();
         store.register(make_he("he-1", vec!["a"]));
-        let now = Utc::now();
+        let now = Timestamp::now();
         let active = store.active_at(now);
         assert!(!active.is_empty());
         assert_eq!(active[0].hyperedge_id, "he-1");
@@ -504,17 +500,17 @@ mod tests {
     fn test_deactivate() {
         let store = TemporalHypergraphStore::new();
         store.register(make_he("he-1", vec!["a"]));
-        let now = Utc::now();
+        let now = Timestamp::now();
         store.deactivate("he-1", now);
 
-        let future = now + chrono::Duration::hours(1);
+        let future = now + jiff::SignedDuration::from_hours(1);
         assert!(store.active_at(future).is_empty());
     }
 
     #[test]
     fn test_temporal_index() {
         let mut idx = TemporalIndex::new();
-        let now = Utc::now();
+        let now = Timestamp::now();
         idx.insert(
             now,
             TemporalIndexEntry {
@@ -526,8 +522,8 @@ mod tests {
 
         assert_eq!(idx.len(), 1);
         let range = idx.range(
-            now - chrono::Duration::seconds(1),
-            now + chrono::Duration::seconds(1),
+            now - jiff::SignedDuration::from_secs(1),
+            now + jiff::SignedDuration::from_secs(1),
         );
         assert_eq!(range.len(), 1);
     }
@@ -536,8 +532,8 @@ mod tests {
     fn test_find_causal_candidates() {
         let store = TemporalHypergraphStore::new();
         let mut he1 = make_he("he-1", vec!["a", "b"]);
-        he1.valid_from = Utc::now() - chrono::Duration::hours(2);
-        he1.valid_until = Some(Utc::now() - chrono::Duration::hours(1));
+        he1.valid_from = Timestamp::now() - jiff::SignedDuration::from_hours(2);
+        he1.valid_until = Some(Timestamp::now() - jiff::SignedDuration::from_hours(1));
         store.register(he1);
 
         let he2 = make_he("he-2", vec!["b", "c"]);

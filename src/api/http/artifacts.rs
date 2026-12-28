@@ -562,7 +562,9 @@ pub(crate) async fn upload_artifact_handler(
         content_type: content_type.clone(),
         size_bytes: bytes.len(),
         sha256,
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
         created_by: claims.actor_id().to_string(),
     };
     if blob.put(claims, &key, &bytes, &content_type).await.is_err() {
@@ -788,7 +790,9 @@ mod tests {
             content_type: ArtifactKind::Patch.content_type().to_string(),
             size_bytes: 12,
             sha256: "test".to_string(),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string(),
             created_by: "actor-a".to_string(),
         };
         let blob = state.blob_store.as_ref().unwrap();

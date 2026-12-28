@@ -50,9 +50,10 @@ fn token(tenant: &str, roles: &[&str], project: Option<&str>) -> String {
             tenant_id: tenant.into(),
             project_id: project.map(str::to_owned),
             roles: roles.iter().map(|role| (*role).to_owned()).collect(),
-            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                as usize,
         },
-        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()).expect("non-empty HMAC secret"),
     )
     .unwrap()
 }

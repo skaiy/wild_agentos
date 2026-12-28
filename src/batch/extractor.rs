@@ -60,7 +60,7 @@ impl ExtractorPipeline {
 
         let result = ExtractionResult {
             batch_id,
-            extracted_at: chrono::Utc::now(),
+            extracted_at: jiff::Timestamp::now(),
             entities: extraction.entities,
             relations: extraction.relations,
             intent: extraction.intent,
@@ -109,7 +109,7 @@ impl ExtractorPipeline {
                     format!(
                         "[{}] {}: {}",
                         e.role,
-                        e.timestamp.format("%H:%M:%S"),
+                        e.timestamp.strftime("%H:%M:%S"),
                         e.content
                     )
                 })

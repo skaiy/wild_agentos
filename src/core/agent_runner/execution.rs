@@ -616,7 +616,7 @@ Output the summary report directly, not in JSON format."#,
                         let lc = ExecutionEvent {
                             event_id: format!("evt_{}", uuid::Uuid::new_v4().hyphenated()),
                             task_iri: ctx.task_iri.clone(),
-                            timestamp: chrono::Utc::now().timestamp_millis(),
+                            timestamp: jiff::Timestamp::now().as_millisecond(),
                             event: ExecutionEventKind::LlmContent(
                                 crate::core::execution_event::LlmContent {
                                     agent_id: agent.agent_id.clone(),
@@ -741,7 +741,7 @@ Output the summary report directly, not in JSON format."#,
         {
             let session_start = sess
                 .created_at()
-                .format("%Y-%m-%d %H:%M:%S UTC")
+                .strftime("%Y-%m-%d %H:%M:%S UTC")
                 .to_string();
             let time_text = build_time_awareness_text(Some(&session_start));
             prompt_builder.set_region(SystemPromptRegion::TimeAwareness, time_text);
@@ -1640,7 +1640,7 @@ Output the summary report directly, not in JSON format."#,
                 let thought_event = ExecutionEvent {
                     event_id: format!("evt_{}", uuid::Uuid::new_v4().hyphenated()),
                     task_iri: ctx.task_iri.clone(),
-                    timestamp: chrono::Utc::now().timestamp_millis(),
+                    timestamp: jiff::Timestamp::now().as_millisecond(),
                     event: ExecutionEventKind::Thought(crate::core::execution_event::Thought {
                         agent_id: agent.agent_id.clone(),
                         thought: if thought_content.is_empty() {
@@ -2121,7 +2121,7 @@ Output the summary report directly, not in JSON format."#,
                                 let tce = ExecutionEvent {
                                     event_id: format!("evt_{}", uuid::Uuid::new_v4().hyphenated()),
                                     task_iri: ctx.task_iri.clone(),
-                                    timestamp: chrono::Utc::now().timestamp_millis(),
+                                    timestamp: jiff::Timestamp::now().as_millisecond(),
                                     event: ExecutionEventKind::ToolCall(
                                         crate::core::execution_event::ToolCall {
                                             call_id: c.id.clone(),
@@ -2249,7 +2249,7 @@ Output the summary report directly, not in JSON format."#,
                                 let tre = ExecutionEvent {
                                     event_id: format!("evt_{}", uuid::Uuid::new_v4().hyphenated()),
                                     task_iri: ctx.task_iri.clone(),
-                                    timestamp: chrono::Utc::now().timestamp_millis(),
+                                    timestamp: jiff::Timestamp::now().as_millisecond(),
                                     event: ExecutionEventKind::ToolResult(
                                         crate::core::execution_event::ToolResult {
                                             call_id: c.id.clone(),

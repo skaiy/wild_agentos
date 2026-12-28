@@ -1,5 +1,5 @@
 use anyhow::Context;
-use chrono::Utc;
+use jiff::Timestamp;
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -72,9 +72,9 @@ impl AuthManager {
     }
 
     pub fn generate_jwt(&self, agent_id: &str) -> anyhow::Result<String> {
-        let now = Utc::now();
-        let exp = (now + chrono::Duration::hours(24)).timestamp() as usize;
-        let iat = now.timestamp() as usize;
+        let now = Timestamp::now();
+        let exp = (now + jiff::SignedDuration::from_hours(24)).as_second() as usize;
+        let iat = now.as_second() as usize;
 
         let claims = Claims {
             sub: agent_id.to_string(),

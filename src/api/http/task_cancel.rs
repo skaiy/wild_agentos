@@ -534,7 +534,7 @@ fn write_cancel_audit(
     result: &str,
 ) {
     let entry = json!({
-        "ts": chrono::Utc::now().to_rfc3339(),
+        "ts": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         "action": AUDIT_ACTION,
         "sub": sub,
         "tenant_id": tenant_id,
@@ -759,7 +759,9 @@ pub(crate) async fn cancel_task_handler(
 /// a progress event that the stop gate has not started dropping yet.
 async fn stop_and_publish(state: &AppState, task_id: &str, reason: Option<&str>) {
     state.core.events.request_stop(task_id);
-    let ts = chrono::Utc::now().to_rfc3339();
+    let ts = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let payload = cancel_payload(task_id, reason, &ts);
     state
         .core

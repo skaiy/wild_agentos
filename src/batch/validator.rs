@@ -228,7 +228,7 @@ impl OutputValidator {
 
         let result = ExtractionResult {
             batch_id: String::new(),
-            extracted_at: chrono::Utc::now(),
+            extracted_at: jiff::Timestamp::now(),
             entities,
             relations,
             intent,

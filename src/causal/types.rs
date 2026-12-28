@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::skill_graph::types::SkillLinkType;
@@ -14,7 +14,7 @@ use crate::skill_graph::types::SkillLinkType;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CausalObservation {
     pub event_id: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub skill_iri: String,
     pub error_class: String,
     pub error_signature: String,
@@ -28,7 +28,7 @@ impl CausalObservation {
     pub fn new(event_id: &str, skill_iri: &str, error_class: &str, error_signature: &str) -> Self {
         Self {
             event_id: event_id.to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             skill_iri: skill_iri.to_string(),
             error_class: error_class.to_string(),
             error_signature: error_signature.to_string(),

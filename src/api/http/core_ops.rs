@@ -578,7 +578,7 @@ pub(crate) async fn stream_batch_events_handler(
                         "event_type": event.event_type,
                         "source": event.source_agent_iri,
                         "task_iri": event.task_iri,
-                        "timestamp": event.timestamp.to_rfc3339(),
+                        "timestamp": event.timestamp.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                         "payload": payload,
                     });
                     yield Ok::<Event, Infallible>(
@@ -1177,9 +1177,10 @@ mod tests {
                 tenant_id: tenant_id.into(),
                 project_id: project_id.map(str::to_owned),
                 roles: roles.into_iter().map(str::to_owned).collect(),
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(TEST_JWT_SECRET),
+            &EncodingKey::from_secret(TEST_JWT_SECRET).expect("non-empty HMAC secret"),
         )
         .unwrap()
     }

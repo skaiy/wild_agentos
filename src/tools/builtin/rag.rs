@@ -112,7 +112,7 @@ pub fn execute_rag_index(input: &Value) -> Result<Value, String> {
         "iri": iri,
         "content": params.content,
         "tags": params.tags.unwrap_or_default(),
-        "indexed_at": chrono::Utc::now().to_rfc3339(),
+        "indexed_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
     });
 
     let file_name = iri.replace([':', '/', '#'], "_");

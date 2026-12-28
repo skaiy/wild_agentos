@@ -688,12 +688,12 @@ impl SupervisorAgent {
                 {
                     let cycle_start = self.active_cycles.get(&cycle_id).map(|c| c.started_at);
                     if let Some(started_at) = cycle_start {
-                        let elapsed = chrono::Utc::now().signed_duration_since(started_at);
-                        if elapsed.num_seconds() > self.perception.cycle_timeout_secs() {
+                        let elapsed = jiff::Timestamp::now().duration_since(started_at);
+                        if elapsed.as_secs() > self.perception.cycle_timeout_secs() {
                             let intervention = self.perception.on_cycle_timeout(
                                 &cycle_id,
                                 task_iri,
-                                elapsed.num_seconds() as f64,
+                                elapsed.as_secs() as f64,
                             );
                             if intervention.should_interrupt {
                                 let _ = tokio::time::timeout(

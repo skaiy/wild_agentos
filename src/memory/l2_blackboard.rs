@@ -63,7 +63,7 @@ pub struct Node {
     pub iri: String,
     pub json_ld: String,
     pub size: usize,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
     pub created_by: Option<String>,
     pub tags: Vec<String>,
     pub node_type: Option<String>,
@@ -228,7 +228,7 @@ impl Blackboard {
             iri: node_iri.to_string(),
             json_ld: json_ld.to_string(),
             size,
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
             created_by: parsed
                 .get("created_by")
                 .and_then(|v| v.as_str())
@@ -653,7 +653,7 @@ impl Blackboard {
                     importance: 0.5,
                     access_count: 0,
                     created_at: arc_node.created_at,
-                    last_accessed: chrono::Utc::now(),
+                    last_accessed: jiff::Timestamp::now(),
                     tags: arc_node.tags.clone(),
                     metadata: serde_json::Map::new(),
                     mesi_state: crate::memory::l0_store::MesiState::Shared,
@@ -1127,7 +1127,7 @@ impl Blackboard {
             iri: node_iri.to_string(),
             json_ld: json_ld.to_string(),
             size,
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
             created_by: parsed
                 .get("created_by")
                 .and_then(|v| v.as_str())
@@ -1353,7 +1353,7 @@ impl Blackboard {
                 iri: node_iri.clone(),
                 json_ld: json_ld.clone(),
                 size,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
                 created_by: parsed
                     .get("created_by")
                     .and_then(|v| v.as_str())
@@ -1494,7 +1494,7 @@ impl Blackboard {
                 iri: node_iri.clone(),
                 json_ld: json_ld.clone(),
                 size,
-                created_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
                 created_by: parsed
                     .get("created_by")
                     .and_then(|v| v.as_str())
@@ -1648,7 +1648,7 @@ impl Blackboard {
 
     pub fn register_agent(&self, agent_id: &str, role: &str, task_iri: &str) {
         let mut registry = self.agent_registry.write();
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         registry.insert(
             agent_id.to_string(),
             AgentStatus {
@@ -1668,7 +1668,7 @@ impl Blackboard {
     pub fn update_agent_heartbeat(&self, agent_id: &str) {
         let mut registry = self.agent_registry.write();
         if let Some(status) = registry.get_mut(agent_id) {
-            status.last_heartbeat = chrono::Utc::now();
+            status.last_heartbeat = jiff::Timestamp::now();
         }
     }
 
@@ -1682,7 +1682,7 @@ impl Blackboard {
         if let Some(s) = registry.get_mut(agent_id) {
             s.status = status;
             s.current_operation = operation.map(|o| o.to_string());
-            s.last_heartbeat = chrono::Utc::now();
+            s.last_heartbeat = jiff::Timestamp::now();
         }
     }
 
@@ -1702,11 +1702,11 @@ impl Blackboard {
     }
 
     pub fn detect_stale_agents(&self, max_idle_seconds: i64) -> Vec<String> {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let mut stale = Vec::new();
         let registry = self.agent_registry.read();
         for (id, status) in registry.iter() {
-            let elapsed = (now - status.last_heartbeat).num_seconds();
+            let elapsed = now.duration_since(status.last_heartbeat).as_secs();
             if elapsed > max_idle_seconds {
                 stale.push(id.clone());
             }
@@ -1920,7 +1920,7 @@ impl Blackboard {
             "from_agent": msg.from_agent,
             "msg_type": format!("{:?}", msg.msg_type),
             "payload": msg.payload,
-            "timestamp": msg.timestamp.to_rfc3339(),
+            "timestamp": msg.timestamp.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         });
         let config = CoreConfig {
             max_node_size: 65536,
@@ -1930,12 +1930,12 @@ impl Blackboard {
     }
 
     pub fn read_coordination_messages(&self) -> Result<Vec<CoordinationMessage>, CoreError> {
-        self.read_coordination_messages_since(&chrono::DateTime::UNIX_EPOCH)
+        self.read_coordination_messages_since(&jiff::Timestamp::UNIX_EPOCH)
     }
 
     pub fn read_coordination_messages_since(
         &self,
-        since: &chrono::DateTime<chrono::Utc>,
+        since: &jiff::Timestamp,
     ) -> Result<Vec<CoordinationMessage>, CoreError> {
         let subjects = self
             .query("SELECT DISTINCT ?s WHERE { GRAPH <blackboard:shared> { ?s a ?type } } LIMIT 50")
@@ -1964,9 +1964,8 @@ impl Blackboard {
                             let ts = parsed
                                 .get("timestamp")
                                 .and_then(|v| v.as_str())
-                                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                                .map(|dt| dt.into())
-                                .unwrap_or_else(chrono::Utc::now);
+                                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                                .unwrap_or_else(jiff::Timestamp::now);
                             if ts < *since {
                                 continue;
                             }
@@ -2018,8 +2017,8 @@ impl Blackboard {
             "agent_role": status.agent_role,
             "task_iri": status.task_iri,
             "status": status.status.to_string(),
-            "started_at": status.started_at.to_rfc3339(),
-            "last_heartbeat": status.last_heartbeat.to_rfc3339(),
+            "started_at": status.started_at.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
+            "last_heartbeat": status.last_heartbeat.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
             "current_operation": status.current_operation,
             "resource_count": status.resource_locks.len(),
         });
@@ -2044,7 +2043,7 @@ impl Blackboard {
             "@type": "SharedState",
             "task_iri": task_iri,
             "state": state,
-            "timestamp": chrono::Utc::now().to_rfc3339(),
+            "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         });
         let config = CoreConfig {
             max_node_size: 65536,
@@ -2101,7 +2100,11 @@ impl Blackboard {
         }
         doc["read_only"] = serde_json::Value::Bool(true);
         if doc.get("archived_at").and_then(|v| v.as_str()).is_none() {
-            doc["archived_at"] = serde_json::Value::String(chrono::Utc::now().to_rfc3339());
+            doc["archived_at"] = serde_json::Value::String(
+                jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string(),
+            );
         }
         if doc.get("@id").is_none() {
             doc["@id"] = serde_json::Value::String(task_iri.to_string());
@@ -2179,7 +2182,9 @@ impl Blackboard {
                 message: format!("task IRI cannot be cancelled: {task_iri}"),
             });
         }
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string();
         // Same closed shape as completion (`read_only` plus a terminal
         // status) so existing readers that already treat `cancelled` as
         // terminal keep working. The extra fields are additive.
@@ -2796,9 +2801,8 @@ fn node_from_document(task_iri: &str, doc: &serde_json::Value) -> Result<Node, C
     let created_at = doc
         .get("created_at")
         .and_then(|value| value.as_str())
-        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
-        .map(|stamp| stamp.with_timezone(&chrono::Utc))
-        .unwrap_or_else(chrono::Utc::now);
+        .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+        .unwrap_or_else(jiff::Timestamp::now);
     Ok(Node {
         iri: task_iri.to_string(),
         size: json_ld.len(),
@@ -2934,8 +2938,8 @@ pub struct AgentStatus {
     pub agent_role: String,
     pub task_iri: String,
     pub status: AgentActivity,
-    pub started_at: chrono::DateTime<chrono::Utc>,
-    pub last_heartbeat: chrono::DateTime<chrono::Utc>,
+    pub started_at: jiff::Timestamp,
+    pub last_heartbeat: jiff::Timestamp,
     pub current_operation: Option<String>,
     pub resource_locks: Vec<ResourceLock>,
 }
@@ -2961,7 +2965,7 @@ impl std::fmt::Display for LockType {
 pub struct ResourceLock {
     pub resource_type: String,
     pub resource_id: String,
-    pub acquired_at: chrono::DateTime<chrono::Utc>,
+    pub acquired_at: jiff::Timestamp,
     pub acquired_by: String,
     pub lock_type: LockType,
 }
@@ -2980,7 +2984,7 @@ pub struct CoordinationMessage {
     pub from_agent: String,
     pub msg_type: CoordinationMsgType,
     pub payload: serde_json::Value,
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: jiff::Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -3757,7 +3761,7 @@ mod tests {
         let lock = ResourceLock {
             resource_type: "file".to_string(),
             resource_id: "file:///data/test.csv".to_string(),
-            acquired_at: chrono::Utc::now(),
+            acquired_at: jiff::Timestamp::now(),
             acquired_by: "agent_1".to_string(),
             lock_type: LockType::Write,
         };
@@ -3773,7 +3777,7 @@ mod tests {
         let lock1 = ResourceLock {
             resource_type: "file".to_string(),
             resource_id: "file:///data/test.csv".to_string(),
-            acquired_at: chrono::Utc::now(),
+            acquired_at: jiff::Timestamp::now(),
             acquired_by: "agent_1".to_string(),
             lock_type: LockType::Write,
         };
@@ -3781,7 +3785,7 @@ mod tests {
         let lock2 = ResourceLock {
             resource_type: "file".to_string(),
             resource_id: "file:///data/test.csv".to_string(),
-            acquired_at: chrono::Utc::now(),
+            acquired_at: jiff::Timestamp::now(),
             acquired_by: "agent_2".to_string(),
             lock_type: LockType::Write,
         };
@@ -3797,7 +3801,7 @@ mod tests {
         let lock1 = ResourceLock {
             resource_type: "file".to_string(),
             resource_id: "file:///data/test.csv".to_string(),
-            acquired_at: chrono::Utc::now(),
+            acquired_at: jiff::Timestamp::now(),
             acquired_by: "agent_1".to_string(),
             lock_type: LockType::Read,
         };
@@ -3805,7 +3809,7 @@ mod tests {
         let lock2 = ResourceLock {
             resource_type: "file".to_string(),
             resource_id: "file:///data/test.csv".to_string(),
-            acquired_at: chrono::Utc::now(),
+            acquired_at: jiff::Timestamp::now(),
             acquired_by: "agent_2".to_string(),
             lock_type: LockType::Read,
         };
@@ -3821,7 +3825,7 @@ mod tests {
         let lock1 = ResourceLock {
             resource_type: "db".to_string(),
             resource_id: "db://crm".to_string(),
-            acquired_at: chrono::Utc::now(),
+            acquired_at: jiff::Timestamp::now(),
             acquired_by: "agent_1".to_string(),
             lock_type: LockType::Exclusive,
         };
@@ -3830,7 +3834,7 @@ mod tests {
         let lock2 = ResourceLock {
             resource_type: "db".to_string(),
             resource_id: "db://crm".to_string(),
-            acquired_at: chrono::Utc::now(),
+            acquired_at: jiff::Timestamp::now(),
             acquired_by: "agent_2".to_string(),
             lock_type: LockType::Read,
         };
@@ -3846,7 +3850,7 @@ mod tests {
         bb.acquire_resource(ResourceLock {
             resource_type: "file".to_string(),
             resource_id: "f1".to_string(),
-            acquired_at: chrono::Utc::now(),
+            acquired_at: jiff::Timestamp::now(),
             acquired_by: "agent_1".to_string(),
             lock_type: LockType::Read,
         })
@@ -3854,7 +3858,7 @@ mod tests {
         bb.acquire_resource(ResourceLock {
             resource_type: "file".to_string(),
             resource_id: "f2".to_string(),
-            acquired_at: chrono::Utc::now(),
+            acquired_at: jiff::Timestamp::now(),
             acquired_by: "agent_1".to_string(),
             lock_type: LockType::Read,
         })
@@ -3871,7 +3875,7 @@ mod tests {
         bb.acquire_resource(ResourceLock {
             resource_type: "file".to_string(),
             resource_id: "file:///data/test.csv".to_string(),
-            acquired_at: chrono::Utc::now(),
+            acquired_at: jiff::Timestamp::now(),
             acquired_by: "agent_1".to_string(),
             lock_type: LockType::Write,
         })
@@ -3926,7 +3930,7 @@ mod tests {
             from_agent: "agent_1".to_string(),
             msg_type: CoordinationMsgType::TaskAnnouncement,
             payload: serde_json::json!({"task": "analyze"}),
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
         };
         bb.publish_coordination(&msg).unwrap();
         bb.flush_oxigraph();
@@ -4031,12 +4035,12 @@ mod tests {
     #[test]
     fn test_read_coordination_messages_since() {
         let bb = Blackboard::new().unwrap();
-        let past = chrono::Utc::now() - chrono::Duration::hours(1);
+        let past = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1);
         let msg = CoordinationMessage {
             from_agent: "agent_filter".to_string(),
             msg_type: CoordinationMsgType::ProgressUpdate,
             payload: serde_json::json!({"step": 2}),
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
         };
         bb.publish_coordination(&msg).unwrap();
         bb.flush_oxigraph();
@@ -4049,7 +4053,7 @@ mod tests {
         );
 
         // Filter with future timestamp should exclude the message
-        let future = chrono::Utc::now() + chrono::Duration::hours(1);
+        let future = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
         let msgs_future = bb.read_coordination_messages_since(&future).unwrap();
         assert!(
             msgs_future.is_empty(),

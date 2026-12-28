@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::jsonld::context::URI_SKILL;
@@ -176,7 +176,7 @@ impl SkillSecurityInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEntry {
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub action: String,
     pub agent_id: String,
     pub resource: String,
@@ -196,7 +196,7 @@ pub enum AuditOutcome {
 impl AuditEntry {
     pub fn new(action: &str, agent_id: &str, resource: &str, outcome: AuditOutcome) -> Self {
         Self {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             action: action.to_string(),
             agent_id: agent_id.to_string(),
             resource: resource.to_string(),
@@ -352,8 +352,8 @@ pub struct FailureMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SkillGraphMeta {
-    pub created_at: Option<DateTime<Utc>>,
-    pub last_verified_at: Option<DateTime<Utc>>,
+    pub created_at: Option<Timestamp>,
+    pub last_verified_at: Option<Timestamp>,
     pub usage_count: u32,
     pub success_rate: f32,
     pub avg_token_consumption: u32,
@@ -363,7 +363,7 @@ pub struct SkillGraphMeta {
 impl SkillGraphMeta {
     pub fn new() -> Self {
         Self {
-            created_at: Some(Utc::now()),
+            created_at: Some(Timestamp::now()),
             usage_count: 0,
             success_rate: 1.0,
             ..Default::default()
@@ -381,7 +381,7 @@ impl SkillGraphMeta {
             (old_rate * old_count as f32) / self.usage_count as f32
         };
 
-        self.last_verified_at = Some(Utc::now());
+        self.last_verified_at = Some(Timestamp::now());
     }
 }
 
@@ -457,14 +457,14 @@ pub struct SkillGraphNode {
     pub mcp_server_id: Option<String>,
     pub storage_tier: StorageTier,
     /// When this skill node was created
-    #[serde(default = "Utc::now")]
-    pub created_at: DateTime<Utc>,
+    #[serde(default = "Timestamp::now")]
+    pub created_at: Timestamp,
     /// When this skill node was last modified
-    #[serde(default = "Utc::now")]
-    pub updated_at: DateTime<Utc>,
+    #[serde(default = "Timestamp::now")]
+    pub updated_at: Timestamp,
     /// When this skill node was last used/activated, None if never used
     #[serde(default)]
-    pub last_used_at: Option<DateTime<Utc>>,
+    pub last_used_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -478,7 +478,7 @@ pub enum StorageTier {
 
 impl SkillGraphNode {
     pub fn new(skill_iri: &str, name: &str, description: &str) -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Self {
             skill_iri: skill_iri.to_string(),
             name: name.to_string(),
@@ -522,7 +522,7 @@ impl SkillGraphNode {
 
         let w2h = Skill5W2H::new(&meta.name, &meta.description).with_agent_role("DA");
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         Self {
             skill_iri: meta.skill_iri.clone(),
             name: meta.name.clone(),
@@ -588,13 +588,13 @@ impl SkillGraphNode {
 
     /// Mark this skill as just used (sets `last_used_at` to now).
     pub fn with_last_used(mut self) -> Self {
-        self.last_used_at = Some(Utc::now());
+        self.last_used_at = Some(Timestamp::now());
         self
     }
 
     /// Update `updated_at` to now (used after modifications / re-index).
     pub fn with_updated_at(mut self) -> Self {
-        self.updated_at = Utc::now();
+        self.updated_at = Timestamp::now();
         self
     }
 
@@ -831,8 +831,8 @@ pub struct MOCNode {
     pub entry_points: Vec<String>,
     pub sub_categories: Vec<String>,
     /// When this MOC was created
-    #[serde(default = "Utc::now")]
-    pub created_at: DateTime<Utc>,
+    #[serde(default = "Timestamp::now")]
+    pub created_at: Timestamp,
 }
 
 impl MOCNode {
@@ -844,7 +844,7 @@ impl MOCNode {
             skill_count: 0,
             entry_points: Vec::new(),
             sub_categories: Vec::new(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -867,7 +867,7 @@ pub struct KnowledgeFragment {
     pub problem: String,
     pub recommendation: String,
     pub discovered_by: Option<String>,
-    pub discovered_at: Option<DateTime<Utc>>,
+    pub discovered_at: Option<Timestamp>,
 }
 
 impl KnowledgeFragment {
@@ -880,7 +880,7 @@ impl KnowledgeFragment {
             problem: problem.to_string(),
             recommendation: recommendation.to_string(),
             discovered_by: None,
-            discovered_at: Some(Utc::now()),
+            discovered_at: Some(Timestamp::now()),
         }
     }
 
@@ -918,7 +918,7 @@ pub struct SkillConflict {
     pub severity: ConflictSeverity,
     pub skill_iris: Vec<String>,
     pub description: String,
-    pub detected_at: DateTime<Utc>,
+    pub detected_at: Timestamp,
     pub resolution: Option<ConflictResolution>,
     pub auto_resolvable: bool,
 }
@@ -931,7 +931,7 @@ impl SkillConflict {
             severity: ConflictSeverity::default(),
             skill_iris,
             description: description.to_string(),
-            detected_at: Utc::now(),
+            detected_at: Timestamp::now(),
             resolution: None,
             auto_resolvable: false,
         }
@@ -958,7 +958,7 @@ pub struct ConflictResolution {
     pub strategy: ResolutionStrategy,
     pub description: String,
     pub resolved_by: Option<String>,
-    pub resolved_at: DateTime<Utc>,
+    pub resolved_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -978,7 +978,7 @@ impl ConflictResolution {
             strategy,
             description: description.to_string(),
             resolved_by: None,
-            resolved_at: Utc::now(),
+            resolved_at: Timestamp::now(),
         }
     }
 
@@ -993,7 +993,7 @@ pub struct BootstrapSource {
     pub source_type: BootstrapSourceType,
     pub task_iri: Option<String>,
     pub agent_id: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub quality_score: f32,
 }
 
@@ -1012,7 +1012,7 @@ impl BootstrapSource {
             source_type,
             task_iri: None,
             agent_id: agent_id.to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             quality_score: 0.0,
         }
     }
@@ -1032,7 +1032,7 @@ impl BootstrapSource {
 pub struct SkillBootstrapMeta {
     pub learn_count: u32,
     pub reduce_count: u32,
-    pub last_bootstrap_at: Option<DateTime<Utc>>,
+    pub last_bootstrap_at: Option<Timestamp>,
     pub bootstrap_sources: Vec<BootstrapSource>,
     pub parent_skill_iri: Option<String>,
     pub derived_skills: Vec<String>,
@@ -1045,13 +1045,13 @@ impl SkillBootstrapMeta {
 
     pub fn record_learn(&mut self, source: BootstrapSource) {
         self.learn_count += 1;
-        self.last_bootstrap_at = Some(Utc::now());
+        self.last_bootstrap_at = Some(Timestamp::now());
         self.bootstrap_sources.push(source);
     }
 
     pub fn record_reduce(&mut self, derived_iri: &str) {
         self.reduce_count += 1;
-        self.last_bootstrap_at = Some(Utc::now());
+        self.last_bootstrap_at = Some(Timestamp::now());
         self.derived_skills.push(derived_iri.to_string());
     }
 
@@ -1108,8 +1108,8 @@ pub struct Hyperedge {
     pub weight: f32,
     pub metadata: HashMap<String, String>,
     /// When this hyperedge was created
-    #[serde(default = "Utc::now")]
-    pub created_at: DateTime<Utc>,
+    #[serde(default = "Timestamp::now")]
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1132,7 +1132,7 @@ impl Hyperedge {
             composition_type: CompositionType::Conjunction,
             weight: 1.0,
             metadata: HashMap::new(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
         }
     }
 
@@ -1163,7 +1163,7 @@ impl Hyperedge {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CausalEvent {
     pub event_id: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub skill_iri: String,
     pub error_class: String,
     pub error_signature: String,
@@ -1231,7 +1231,7 @@ impl SkillCausalModel {
 pub struct SnapshotRecord {
     pub snapshot_id: String,
     pub label: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub skill_count: usize,
 }
 
@@ -1646,7 +1646,7 @@ mod tests {
         let record = SnapshotRecord {
             snapshot_id: "snapshot:test_20260629".to_string(),
             label: "test".to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             skill_count: 42,
         };
         assert_eq!(record.skill_count, 42);

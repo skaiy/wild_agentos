@@ -231,7 +231,7 @@ impl KnowledgePersister {
             let summary = json!({
                 "type": "batch_extraction",
                 "task_iri": task_iri,
-                "extracted_at": result.extracted_at.to_rfc3339(),
+                "extracted_at": result.extracted_at.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 "batch_id": result.batch_id,
                 "entities_count": result.entities.len(),
                 "relations_count": result.relations.len(),

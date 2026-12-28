@@ -413,7 +413,7 @@ fn prewrap_line(line: Line<'static>, max_width: usize) -> Vec<Line<'static>> {
 }
 
 fn timestamp() -> String {
-    chrono::Local::now().format("%H:%M:%S").to_string()
+    jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string()
 }
 
 fn role_color(role: &str) -> Color {

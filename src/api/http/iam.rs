@@ -550,7 +550,13 @@ pub(crate) fn verify_bearer_blocking(token: &str) -> Option<UserIdentity> {
 }
 
 fn verify_hs256_jwt(token: &str) -> Option<UserIdentity> {
-    let key = DecodingKey::from_secret(jwt_secret().as_bytes());
+    let key = match DecodingKey::from_secret(jwt_secret().as_bytes()) {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::debug!("HS256 JWT secret rejected: {}", error);
+            return None;
+        }
+    };
     let mut val = Validation::new(Algorithm::HS256);
     val.set_required_spec_claims(&["sub", "exp"]);
     match decode::<JwtClaims>(token, &key, &val) {
@@ -1102,9 +1108,11 @@ pub(crate) mod tests {
                 tenant_id: "acme".to_string(),
                 project_id: None,
                 roles: vec!["DA".to_string()],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
         let (mut parts, _) = Request::builder()
@@ -1145,9 +1153,11 @@ pub(crate) mod tests {
             &LegacyJwtClaims {
                 sub: "service".to_string(),
                 tenant_id: "acme".to_string(),
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
 
@@ -1171,9 +1181,11 @@ pub(crate) mod tests {
                 tenant_id: "acme".to_string(),
                 project_id: Some(String::new()),
                 roles: vec![],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
 
@@ -1199,9 +1211,11 @@ pub(crate) mod tests {
                 tenant_id: "acme".to_string(),
                 project_id: Some("research_1".to_string()),
                 roles: vec![],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap();
 
@@ -1225,8 +1239,10 @@ pub(crate) mod tests {
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let previous_mode = std::env::var_os("AGENTOS_AUTH_MODE");
         std::env::set_var("AGENTOS_AUTH_MODE", "hs256");
-        let exp = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize;
-        let secret = EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long");
+        let exp =
+            (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second() as usize;
+        let secret = EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+            .expect("non-empty HMAC secret");
 
         // String `scope` plus hyphenated `gty` is the common client-credentials shape.
         #[derive(Serialize)]
@@ -1321,9 +1337,11 @@ pub(crate) mod tests {
                     tenant_id: "acme".to_string(),
                     project_id: Some(project_id.to_string()),
                     roles: vec![],
-                    exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                    exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                        as usize,
                 },
-                &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+                &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                    .expect("non-empty HMAC secret"),
             )
             .unwrap();
 
@@ -1515,7 +1533,8 @@ rOaa4PuObG218MVBl8eR9G5Ni7YF7jSktxKJi14QJr2E00x2h4Ih
                 roles: vec!["DA".to_string()],
                 iss: "https://issuer.example.test".to_string(),
                 aud: "wild-agent-os".to_string(),
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY.as_bytes()).unwrap(),
         )
@@ -1545,7 +1564,8 @@ rOaa4PuObG218MVBl8eR9G5Ni7YF7jSktxKJi14QJr2E00x2h4Ih
                 roles: vec![],
                 iss: "https://issuer.example.test".to_string(),
                 aud: "another-service".to_string(),
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY.as_bytes()).unwrap(),
         )
@@ -1564,7 +1584,8 @@ rOaa4PuObG218MVBl8eR9G5Ni7YF7jSktxKJi14QJr2E00x2h4Ih
                 roles: vec![],
                 iss: "https://issuer.example.test".to_string(),
                 aud: "wild-agent-os".to_string(),
-                exp: (chrono::Utc::now() - chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
             &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY.as_bytes()).unwrap(),
         )
@@ -1582,7 +1603,7 @@ rOaa4PuObG218MVBl8eR9G5Ni7YF7jSktxKJi14QJr2E00x2h4Ih
                 "roles": [],
                 "iss": "https://issuer.example.test",
                 "aud": "wild-agent-os",
-                "exp": (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp(),
+                "exp": (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second(),
             }),
             &EncodingKey::from_rsa_pem(TEST_RSA_PRIVATE_KEY.as_bytes()).unwrap(),
         )

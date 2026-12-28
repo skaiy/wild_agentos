@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -38,8 +38,8 @@ pub struct WhoDetail {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct WhenDetail {
-    pub deadline: Option<DateTime<Utc>>,
-    pub start_after: Option<DateTime<Utc>>,
+    pub deadline: Option<Timestamp>,
+    pub start_after: Option<Timestamp>,
     pub estimated_duration: Option<String>,
     pub timezone: Option<String>,
     pub reminder_before: Option<String>,
@@ -115,7 +115,9 @@ pub struct Task5W2H {
 
 impl Task5W2H {
     pub fn new(what: &str, why_description: &str) -> Self {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string();
         let mut dimension_meta = HashMap::new();
         dimension_meta.insert(
             "what".to_string(),
@@ -181,7 +183,11 @@ impl Task5W2H {
             DimensionMeta {
                 fill_stage: stage,
                 filled_by: Some(filled_by.to_string()),
-                filled_at: Some(chrono::Utc::now().to_rfc3339()),
+                filled_at: Some(
+                    jiff::Timestamp::now()
+                        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                        .to_string(),
+                ),
             },
         );
     }
@@ -248,13 +254,11 @@ impl Task5W2H {
             let deadline = when_val
                 .get("deadline")
                 .and_then(|v| v.as_str())
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&chrono::Utc));
+                .and_then(|s| s.parse::<jiff::Timestamp>().ok());
             let start_after = when_val
                 .get("startAfter")
                 .and_then(|v| v.as_str())
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&chrono::Utc));
+                .and_then(|s| s.parse::<jiff::Timestamp>().ok());
             let estimated_duration = when_val
                 .get("estimatedDuration")
                 .and_then(|v| v.as_str())
@@ -504,8 +508,8 @@ impl Task5W2H {
             map.insert(
                 "task:when".to_string(),
                 json!({
-                    "task:deadline": when.deadline.map(|dt| dt.to_rfc3339()),
-                    "task:startAfter": when.start_after.map(|dt| dt.to_rfc3339()),
+                    "task:deadline": when.deadline.map(|dt| dt.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string()),
+                    "task:startAfter": when.start_after.map(|dt| dt.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string()),
                     "task:estimatedDuration": when.estimated_duration,
                     "task:timezone": when.timezone,
                     "task:reminderBefore": when.reminder_before
@@ -667,13 +671,11 @@ impl Task5W2H {
                 deadline: when_obj
                     .get("task:deadline")
                     .and_then(|v| v.as_str())
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.with_timezone(&Utc)),
+                    .and_then(|s| s.parse::<jiff::Timestamp>().ok()),
                 start_after: when_obj
                     .get("task:startAfter")
                     .and_then(|v| v.as_str())
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.with_timezone(&Utc)),
+                    .and_then(|s| s.parse::<jiff::Timestamp>().ok()),
                 estimated_duration: when_obj
                     .get("task:estimatedDuration")
                     .and_then(|v| v.as_str())

@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -69,7 +69,7 @@ pub struct EmergentToolGateVerdict {
     pub passed: bool,
     pub evaluator: String,
     pub summary: String,
-    pub evaluated_at: DateTime<Utc>,
+    pub evaluated_at: Timestamp,
 }
 
 impl EmergentToolGateVerdict {
@@ -78,7 +78,7 @@ impl EmergentToolGateVerdict {
             passed: true,
             evaluator: evaluator.into(),
             summary: summary.into(),
-            evaluated_at: Utc::now(),
+            evaluated_at: Timestamp::now(),
         }
     }
 
@@ -87,7 +87,7 @@ impl EmergentToolGateVerdict {
             passed: false,
             evaluator: evaluator.into(),
             summary: summary.into(),
-            evaluated_at: Utc::now(),
+            evaluated_at: Timestamp::now(),
         }
     }
 }
@@ -97,7 +97,7 @@ impl EmergentToolGateVerdict {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EmergentToolRuleReview {
     pub reviewer: String,
-    pub reviewed_at: DateTime<Utc>,
+    pub reviewed_at: Timestamp,
     pub safety_reviewed: bool,
     pub isolation_reviewed: bool,
     pub side_effect_reviewed: bool,
@@ -107,7 +107,7 @@ impl EmergentToolRuleReview {
     pub fn completed(reviewer: impl Into<String>) -> Self {
         Self {
             reviewer: reviewer.into(),
-            reviewed_at: Utc::now(),
+            reviewed_at: Timestamp::now(),
             safety_reviewed: true,
             isolation_reviewed: true,
             side_effect_reviewed: true,
@@ -165,7 +165,7 @@ pub struct EmergentToolPromotion {
     pub gate: EmergentToolGateVerdict,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule_review: Option<EmergentToolRuleReview>,
-    pub promoted_at: DateTime<Utc>,
+    pub promoted_at: Timestamp,
 }
 
 /// A tenant-bound generated tool and its immutable promotion history.
@@ -177,8 +177,8 @@ pub struct EmergentToolRecord {
     pub candidate: EmergentToolCandidate,
     pub state: EmergentToolState,
     pub promotions: Vec<EmergentToolPromotion>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 /// L0-backed graded store for generated tools.
@@ -215,7 +215,7 @@ impl EmergentToolStore {
                     .to_string(),
             });
         }
-        let now = Utc::now();
+        let now = Timestamp::now();
         let record = EmergentToolRecord {
             tool_id: uuid::Uuid::new_v4().to_string(),
             tenant_id: self.tenant_id.clone(),
@@ -292,10 +292,10 @@ impl EmergentToolStore {
             gate_scope,
             gate: verdict,
             rule_review,
-            promoted_at: Utc::now(),
+            promoted_at: Timestamp::now(),
         });
         record.state = target;
-        record.updated_at = Utc::now();
+        record.updated_at = Timestamp::now();
         self.save(&record)?;
         Ok(record)
     }
@@ -319,7 +319,7 @@ impl EmergentToolStore {
             });
         }
         record.state = EmergentToolState::Rejected;
-        record.updated_at = Utc::now();
+        record.updated_at = Timestamp::now();
         self.save(&record)?;
         Ok(record)
     }

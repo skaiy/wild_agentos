@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tracing::debug;
 
 use crate::batch::error::BatchError;
@@ -39,7 +39,7 @@ pub struct WindowConfig {
 pub struct SlidingWindow {
     entries: VecDeque<WindowEntry>,
     config: WindowConfig,
-    last_trigger_time: DateTime<Utc>,
+    last_trigger_time: Timestamp,
     running_summary: Option<String>,
 }
 
@@ -48,7 +48,7 @@ impl SlidingWindow {
         Self {
             entries: VecDeque::new(),
             config,
-            last_trigger_time: Utc::now(),
+            last_trigger_time: Timestamp::now(),
             running_summary: None,
         }
     }
@@ -70,7 +70,7 @@ impl SlidingWindow {
 
     pub fn drain(&mut self) -> Vec<WindowEntry> {
         let drained: Vec<WindowEntry> = self.entries.drain(..).collect();
-        self.last_trigger_time = Utc::now();
+        self.last_trigger_time = Timestamp::now();
         self.running_summary = None;
         drained
     }
@@ -93,7 +93,7 @@ impl SlidingWindow {
 
         // Time window
         if let Some(oldest) = self.entries.front().map(|e| e.timestamp) {
-            let elapsed = (Utc::now() - oldest).num_seconds() as u64;
+            let elapsed = Timestamp::now().duration_since(oldest).as_secs() as u64;
             if elapsed >= self.config.time_window_secs {
                 return TriggerReason::TimeElapsed {
                     elapsed_secs: elapsed,
@@ -135,7 +135,7 @@ impl SlidingWindow {
         self.entries.is_empty()
     }
 
-    pub fn last_trigger_time(&self) -> DateTime<Utc> {
+    pub fn last_trigger_time(&self) -> Timestamp {
         self.last_trigger_time
     }
 
@@ -235,7 +235,7 @@ mod tests {
             message_id: format!("msg_{}", uuid::Uuid::new_v4().hyphenated()),
             role: "user".into(),
             content: content.to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_intent: None,
             metadata: HashMap::new(),
         }

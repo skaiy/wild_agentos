@@ -27,9 +27,10 @@ fn jwt(tenant_id: &str, project_id: &str, roles: Vec<&str>) -> String {
             tenant_id: tenant_id.into(),
             project_id: Some(project_id.into()),
             roles: roles.into_iter().map(str::to_owned).collect(),
-            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                as usize,
         },
-        &EncodingKey::from_secret(TEST_JWT_SECRET),
+        &EncodingKey::from_secret(TEST_JWT_SECRET).expect("non-empty HMAC secret"),
     )
     .unwrap()
 }

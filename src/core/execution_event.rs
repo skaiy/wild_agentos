@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -39,7 +39,7 @@ pub struct AgentStatus {
     pub iteration: u32,
     /// When this status was reported
     #[serde(default)]
-    pub timestamp: Option<DateTime<Utc>>,
+    pub timestamp: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,7 +193,7 @@ impl ExecutionEventEmitter {
 
     fn generate_event_id() -> String {
         let seq = EVENT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        format!("evt_{}_{}", chrono::Utc::now().timestamp_millis(), seq)
+        format!("evt_{}_{}", jiff::Timestamp::now().as_millisecond(), seq)
     }
 
     fn emit(&self, event: ExecutionEvent) {
@@ -225,7 +225,7 @@ impl ExecutionEventEmitter {
         let event = ExecutionEvent {
             event_id: Self::generate_event_id(),
             task_iri: self.task_iri.clone(),
-            timestamp: Utc::now().timestamp_millis(),
+            timestamp: Timestamp::now().as_millisecond(),
             event: ExecutionEventKind::PhaseChange(PhaseChange {
                 from_phase: from.to_string(),
                 to_phase: to.to_string(),
@@ -251,14 +251,14 @@ impl ExecutionEventEmitter {
         let event = ExecutionEvent {
             event_id: Self::generate_event_id(),
             task_iri: self.task_iri.clone(),
-            timestamp: Utc::now().timestamp_millis(),
+            timestamp: Timestamp::now().as_millisecond(),
             event: ExecutionEventKind::AgentStatus(AgentStatus {
                 agent_id: agent_id.to_string(),
                 role: role.to_string(),
                 status: status.to_string(),
                 turn,
                 iteration,
-                timestamp: Some(Utc::now()),
+                timestamp: Some(Timestamp::now()),
             }),
         };
         self.emit(event.clone());
@@ -279,7 +279,7 @@ impl ExecutionEventEmitter {
         let event = ExecutionEvent {
             event_id: Self::generate_event_id(),
             task_iri: self.task_iri.clone(),
-            timestamp: Utc::now().timestamp_millis(),
+            timestamp: Timestamp::now().as_millisecond(),
             event: ExecutionEventKind::LlmContent(LlmContent {
                 agent_id: agent_id.to_string(),
                 role: role.to_string(),
@@ -306,7 +306,7 @@ impl ExecutionEventEmitter {
         let event = ExecutionEvent {
             event_id: Self::generate_event_id(),
             task_iri: self.task_iri.clone(),
-            timestamp: Utc::now().timestamp_millis(),
+            timestamp: Timestamp::now().as_millisecond(),
             event: ExecutionEventKind::ToolCall(ToolCall {
                 call_id: call_id.to_string(),
                 tool_name: tool_name.to_string(),
@@ -339,7 +339,7 @@ impl ExecutionEventEmitter {
         let event = ExecutionEvent {
             event_id: Self::generate_event_id(),
             task_iri: self.task_iri.clone(),
-            timestamp: Utc::now().timestamp_millis(),
+            timestamp: Timestamp::now().as_millisecond(),
             event: ExecutionEventKind::ToolResult(ToolResult {
                 call_id: call_id.to_string(),
                 tool_name: tool_name.to_string(),
@@ -364,7 +364,7 @@ impl ExecutionEventEmitter {
         let event = ExecutionEvent {
             event_id: Self::generate_event_id(),
             task_iri: self.task_iri.clone(),
-            timestamp: Utc::now().timestamp_millis(),
+            timestamp: Timestamp::now().as_millisecond(),
             event: ExecutionEventKind::Thought(Thought {
                 agent_id: agent_id.to_string(),
                 thought: thought.to_string(),
@@ -386,7 +386,7 @@ impl ExecutionEventEmitter {
         let event = ExecutionEvent {
             event_id: Self::generate_event_id(),
             task_iri: self.task_iri.clone(),
-            timestamp: Utc::now().timestamp_millis(),
+            timestamp: Timestamp::now().as_millisecond(),
             event: ExecutionEventKind::TokenUsage(TokenUsage {
                 prompt_tokens: prompt,
                 completion_tokens: completion,
@@ -402,7 +402,7 @@ impl ExecutionEventEmitter {
         let event = ExecutionEvent {
             event_id: Self::generate_event_id(),
             task_iri: self.task_iri.clone(),
-            timestamp: Utc::now().timestamp_millis(),
+            timestamp: Timestamp::now().as_millisecond(),
             event: ExecutionEventKind::Error(Error {
                 error_type: error_type.to_string(),
                 message: message.to_string(),
@@ -425,7 +425,7 @@ impl ExecutionEventEmitter {
         let event = ExecutionEvent {
             event_id: Self::generate_event_id(),
             task_iri: self.task_iri.clone(),
-            timestamp: Utc::now().timestamp_millis(),
+            timestamp: Timestamp::now().as_millisecond(),
             event: ExecutionEventKind::Completion(Completion {
                 status: status.to_string(),
                 summary: summary.to_string(),

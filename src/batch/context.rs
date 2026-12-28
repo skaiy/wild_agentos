@@ -255,14 +255,14 @@ mod tests {
     use super::*;
     use crate::batch::types::WindowEntry;
     use crate::batch::window::{SlidingWindow, WindowConfig};
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     fn make_entry(content: &str) -> WindowEntry {
         WindowEntry {
             message_id: "test_msg".into(),
             role: "user".into(),
             content: content.to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_intent: None,
             metadata: std::collections::HashMap::new(),
         }

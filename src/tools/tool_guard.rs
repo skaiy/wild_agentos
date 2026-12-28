@@ -92,7 +92,7 @@ fn guard_audit_entry(
 ) -> GuardAuditEntry {
     let claims = context.isolation_claims.as_ref();
     GuardAuditEntry {
-        timestamp: chrono::Utc::now().timestamp(),
+        timestamp: jiff::Timestamp::now().as_second(),
         tool_name: tool_name.to_string(),
         agent_id: context.agent_id.clone(),
         tenant_id: claims.map(|claims| claims.tenant_id().to_string()),

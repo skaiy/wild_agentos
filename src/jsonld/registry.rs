@@ -20,8 +20,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use dashmap::DashMap;
+use jiff::Timestamp;
 use oxigraph::sparql::QueryResults;
 use oxigraph::store::Store;
 use serde::{Deserialize, Serialize};
@@ -34,7 +34,7 @@ pub struct EntityLocation {
     pub named_graph: Option<String>,
     pub storage_layer: StorageLayer,
     pub entity_type: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub metadata: HashMap<String, String>,
 }
 
@@ -189,7 +189,7 @@ impl IriRegistry {
                     named_graph: None,
                     storage_layer: StorageLayer::L2Blackboard,
                     entity_type: None,
-                    created_at: Utc::now(),
+                    created_at: Timestamp::now(),
                     metadata: HashMap::new(),
                 });
             }
@@ -230,7 +230,7 @@ impl IriRegistry {
                     named_graph: None,
                     storage_layer: StorageLayer::L2Blackboard,
                     entity_type: Some(entity_type.to_string()),
-                    created_at: Utc::now(),
+                    created_at: Timestamp::now(),
                     metadata: HashMap::new(),
                 });
             }
@@ -295,7 +295,7 @@ impl IriRegistry {
             location.storage_layer.as_str(),
             location.named_graph.as_deref().unwrap_or(""),
             location.entity_type.as_deref().unwrap_or(""),
-            location.created_at.to_rfc3339(),
+            location.created_at.strftime("%Y-%m-%dT%H:%M:%S%.f%:z"),
         );
 
         self.store
@@ -349,7 +349,7 @@ impl IriRegistry {
                     entity_type: sol
                         .get("?entityType")
                         .map(|v| v.to_string().trim_matches('"').to_string()),
-                    created_at: Utc::now(),
+                    created_at: Timestamp::now(),
                     metadata: HashMap::new(),
                 });
             }
@@ -386,7 +386,7 @@ mod tests {
             named_graph: Some(format!("graph:{}", ns)),
             storage_layer: storage,
             entity_type: None,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             metadata: HashMap::new(),
         }
     }

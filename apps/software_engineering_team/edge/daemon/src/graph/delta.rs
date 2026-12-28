@@ -1,6 +1,6 @@
 use std::sync::{Arc, RwLock};
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::graph::local_store::TripleData;
 
@@ -51,14 +51,14 @@ impl DeltaTracker {
             IRIDelta {
                 added: guard.added.clone(),
                 removed: guard.removed.clone(),
-                timestamp: Utc::now().to_rfc3339(),
+                timestamp: Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 version: guard.version,
             }
         } else {
             IRIDelta {
                 added: Vec::new(),
                 removed: Vec::new(),
-                timestamp: Utc::now().to_rfc3339(),
+                timestamp: Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 version: 0,
             }
         }

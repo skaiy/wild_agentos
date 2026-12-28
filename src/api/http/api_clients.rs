@@ -220,7 +220,9 @@ pub(crate) async fn create_api_client_handler(
         )
             .into_response();
     }
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let client = ApiClient {
         id: uuid::Uuid::new_v4().hyphenated().to_string(),
         name: req.name.trim().to_string(),
@@ -321,7 +323,9 @@ pub(crate) async fn update_api_client_handler(
     if let Some(v) = req.quota {
         client.quota = v;
     }
-    client.updated_at = chrono::Utc::now().to_rfc3339();
+    client.updated_at = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+        .to_string();
     let updated = client.clone();
     if let Err(error) =
         crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
@@ -426,7 +430,9 @@ pub(crate) async fn issue_api_key_handler(
         status: "active".to_string(),
         last_used_at: None,
         expires_at: req.expires_at,
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
     };
     let snapshot = guard.clone();
     guard.push(key.clone());

@@ -452,7 +452,11 @@ impl MetaValidator {
 
             obj.insert(
                 "validated_at".to_string(),
-                serde_json::Value::String(chrono::Utc::now().to_rfc3339()),
+                serde_json::Value::String(
+                    jiff::Timestamp::now()
+                        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                        .to_string(),
+                ),
             );
         }
 

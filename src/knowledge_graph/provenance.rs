@@ -2,7 +2,7 @@
 //!
 //! Callers never name this graph; only kernel paths in this module write to it.
 
-use chrono::Utc;
+use jiff::Timestamp;
 use oxigraph::model::{
     GraphName, GraphNameRef, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Quad,
     Term, Triple,
@@ -170,7 +170,9 @@ impl KnowledgeGraphStore {
         extraction_id: &str,
         source: &ExtractionSourceRef,
     ) -> Result<(), String> {
-        let started = Utc::now().to_rfc3339();
+        let started = Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string();
         let local_id = format!("extraction/{extraction_id}");
         let activity = activity_iri(&local_id);
         let chunk = chunk_iri_for_extraction(extraction_id);
@@ -203,7 +205,9 @@ impl KnowledgeGraphStore {
         outcome: ProvenanceOutcome,
         model: Option<&str>,
     ) -> Result<(), String> {
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string();
         let local_id = format!("materialize/{extraction_id}");
         let activity = activity_iri(&local_id);
         let chunk = chunk_iri_for_extraction(extraction_id);
@@ -235,7 +239,9 @@ impl KnowledgeGraphStore {
         fact_triple_terms: Vec<Term>,
         outcome: ProvenanceOutcome,
     ) -> Result<(), String> {
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string();
         let local_id = format!(
             "rml/{}",
             RdfMapper::sanitize_id(run_iri.rsplit('/').next().unwrap_or("run"))

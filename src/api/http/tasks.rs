@@ -170,7 +170,11 @@ pub(crate) async fn list_tasks_handler(
                 .get("created_at")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
-                .unwrap_or_else(|| node.created_at.to_rfc3339());
+                .unwrap_or_else(|| {
+                    node.created_at
+                        .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                        .to_string()
+                });
             let task_iri = node.iri.clone();
             Some(json!({
                 "id": task_iri,
@@ -592,17 +596,19 @@ pub(crate) async fn list_task_trends_handler(
         Err(response) => return *response,
     };
     let days = q.days.unwrap_or(7).clamp(1, 90);
-    let today = chrono::Utc::now().date_naive();
-    let start = today - chrono::Duration::days(days - 1);
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date();
+    let start = today - jiff::SignedDuration::from_hours((days - 1) * 24);
 
     // 每桶：(去重任务集合, 检查点计数, 完成阶段计数)
     let mut buckets: std::collections::BTreeMap<
-        chrono::NaiveDate,
+        jiff::civil::Date,
         (std::collections::HashSet<String>, u64, u64),
     > = std::collections::BTreeMap::new();
     for i in 0..days {
         buckets.insert(
-            start + chrono::Duration::days(i),
+            start + jiff::SignedDuration::from_hours((i) * 24),
             (std::collections::HashSet::new(), 0, 0),
         );
     }
@@ -628,7 +634,10 @@ pub(crate) async fn list_task_trends_handler(
             if !in_scope {
                 continue;
             }
-            let d = cp.created_at.date_naive();
+            let d = cp
+                .created_at
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .date();
             if let Some(bucket) = buckets.get_mut(&d) {
                 bucket.0.insert(cp.task_iri.clone());
                 bucket.1 += 1;
@@ -644,7 +653,7 @@ pub(crate) async fn list_task_trends_handler(
         .into_iter()
         .map(|(date, (tasks, checkpoints, completed))| {
             json!({
-                "date": date.format("%Y-%m-%d").to_string(),
+                "date": date.strftime("%Y-%m-%d").to_string(),
                 "tasks": tasks.len(),
                 "checkpoints": checkpoints,
                 "completed": completed,
@@ -996,9 +1005,11 @@ mod tests {
                 tenant_id: tenant_id.into(),
                 project_id: Some(project_id.into()),
                 roles: vec![],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap()
     }
@@ -1026,9 +1037,11 @@ mod tests {
                 tenant_id: tenant_id.into(),
                 project_id: Some(project_id.into()),
                 roles: roles.into_iter().map(str::to_owned).collect(),
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap()
     }
@@ -1483,7 +1496,7 @@ mod tests {
                 "name": "step_complete_test",
                 "node_count": 0,
                 "total_size_bytes": 0,
-                "created_at": chrono::Utc::now().to_rfc3339(),
+                "created_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 "tags": [],
                 "nodes_json": "[]",
                 "session_messages_json": "[]",
@@ -1599,7 +1612,7 @@ mod tests {
             source_agent_iri: source.into(),
             payload: "{}".into(),
             payload_json_ld: String::new(),
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
             sequence: 1,
             type_mask: 0,
             priority: EventPriority::Normal,
@@ -2692,7 +2705,7 @@ mod tests {
             source_agent_iri: TASK_CANCEL_SOURCE.into(),
             payload: payload.into(),
             payload_json_ld: String::new(),
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
             sequence: 1,
             type_mask: 0,
             priority: EventPriority::Normal,
@@ -2739,9 +2752,11 @@ mod tests {
                 tenant_id: tenant_id.into(),
                 project_id: Some(project_id.into()),
                 roles: roles.iter().map(|role| (*role).to_string()).collect(),
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap()
     }

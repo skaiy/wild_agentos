@@ -108,7 +108,7 @@ fn test_5w2h_reminder_before() {
     let (l0, _l2, _dir) = setup_test_env();
     let engine = ProactiveEngine::new(l0.clone(), Arc::new(EventBus::new(100)));
 
-    let deadline = chrono::Utc::now() + chrono::Duration::minutes(20);
+    let deadline = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(20);
     let mut w2h = Task5W2H::new("紧急任务", "需要提醒");
     w2h = w2h.with_when(WhenDetail {
         deadline: Some(deadline),
@@ -237,7 +237,7 @@ fn test_5w2h_jsonld_roundtrip_with_all_features() {
             access_level: Some(wild_agent_os_core::core::five_w2h::AccessLevel::Write),
         })
         .with_when(WhenDetail {
-            deadline: Some(chrono::Utc::now() + chrono::Duration::hours(24)),
+            deadline: Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24)),
             start_after: None,
             estimated_duration: Some("2h".to_string()),
             timezone: Some("Asia/Shanghai".to_string()),

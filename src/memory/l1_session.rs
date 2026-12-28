@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
@@ -133,7 +133,7 @@ impl Default for EvictionConfig {
 pub struct L1Turn {
     pub role: String,
     pub summary: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     /// IRI of archived full thought+content in L0
     pub l0_archive_iri: Option<String>,
     /// Semantic vector for relevance computation
@@ -144,7 +144,7 @@ pub struct L1Turn {
     pub relevance_score: Option<f64>,
     /// Last access time (used for safe window calculation)
     #[serde(default)]
-    pub last_access: Option<DateTime<Utc>>,
+    pub last_access: Option<Timestamp>,
     /// Supplement flag: true = user mid-turn supplement, not subject to hard threshold eviction
     #[serde(default)]
     pub is_supplement: bool,
@@ -172,7 +172,7 @@ pub struct L1Session {
     agent_role: String,
     task_iri: String,
     turns: Vec<L1Turn>,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     token_budget: usize,
     current_tokens: usize,
     /// Evicted IRI weak reference list for page-fault reload
@@ -207,7 +207,7 @@ impl L1Session {
             agent_role: agent_role.to_string(),
             task_iri: task_iri.to_string(),
             turns: Vec::new(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             token_budget,
             current_tokens: 0,
             weak_refs: Vec::new(),
@@ -232,7 +232,7 @@ impl L1Session {
             agent_role: agent_role.to_string(),
             task_iri: task_iri.to_string(),
             turns: Vec::new(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             token_budget,
             current_tokens: 0,
             weak_refs: Vec::new(),
@@ -259,11 +259,11 @@ impl L1Session {
     pub fn turn_count(&self) -> usize {
         self.turns.len()
     }
-    pub fn created_at(&self) -> &DateTime<Utc> {
+    pub fn created_at(&self) -> &Timestamp {
         &self.created_at
     }
-    pub fn duration(&self) -> chrono::Duration {
-        Utc::now() - self.created_at
+    pub fn duration(&self) -> jiff::SignedDuration {
+        Timestamp::now().duration_since(self.created_at)
     }
     pub fn token_budget(&self) -> usize {
         self.token_budget
@@ -325,7 +325,7 @@ impl L1Session {
             return 0;
         }
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut evicted = 0;
         let cfg = &self.eviction_config;
 
@@ -342,7 +342,7 @@ impl L1Session {
             {
                 let t = &self.turns[i];
                 if !t.is_supplement {
-                    let time_since = (now - t.timestamp).num_seconds();
+                    let time_since = now.duration_since(t.timestamp).as_secs();
                     let relevance = t.relevance_score.unwrap_or(0.5);
                     if relevance < cfg.relevance_threshold && time_since > cfg.safe_window_seconds {
                         let removed = self.turns.remove(i);
@@ -363,7 +363,7 @@ impl L1Session {
             let mut min_idx = None;
             let mut min_score = f64::MAX;
             for (i, t) in self.turns.iter().enumerate().skip(1) {
-                let time_since = (now - t.timestamp).num_seconds().max(1) as f64;
+                let time_since = now.duration_since(t.timestamp).as_secs().max(1) as f64;
                 let token_cost = t.summary.len() as f64 * 0.3;
 
                 let query_sim = match (query, t.embedding.as_ref()) {
@@ -437,11 +437,11 @@ impl L1Session {
         let turn = L1Turn {
             role: role.to_string(),
             summary: summary.to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             l0_archive_iri: None,
             embedding,
             relevance_score,
-            last_access: Some(Utc::now()),
+            last_access: Some(Timestamp::now()),
             is_supplement: true,
         };
         let token_cost = (summary.len() as f64 * 0.3) as usize;
@@ -467,11 +467,11 @@ impl L1Session {
         let turn = L1Turn {
             role: role.to_string(),
             summary: summary.to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             l0_archive_iri,
             embedding: None,
             relevance_score: None,
-            last_access: Some(Utc::now()),
+            last_access: Some(Timestamp::now()),
             is_supplement: false,
         };
         let token_cost = (summary.len() as f64 * 0.3) as usize;
@@ -512,7 +512,7 @@ impl L1Session {
             "tenant_id": self.tenant_id,
             "thought": thought,
             "content": serde_json::from_str::<serde_json::Value>(content_json).ok(),
-            "timestamp": Utc::now().to_rfc3339(),
+            "timestamp": Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         });
         l0_store.store(&iri, &payload.to_string())?;
         debug!(iri = %iri, "Archived full LLM response to L0");
@@ -697,7 +697,7 @@ pub struct SessionSummary {
     pub agent_role: String,
     pub task_iri: String,
     pub turn_count: usize,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub summary_text: String,
     /// 用户态会话隔离：用户标识（多租户血缘）
     #[serde(default)]
@@ -948,7 +948,7 @@ mod tests {
         // Add supplement with low relevance + old timestamp (simulating scenario that triggers hard threshold eviction)
         session.add_supplement("user", "old supplement", None, Some(0.1));
         // Force this turn's timestamp to be older
-        let old_time = chrono::Utc::now() - chrono::Duration::seconds(600);
+        let old_time = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(600);
         if let Some(t) = session.turns.last_mut() {
             t.timestamp = old_time;
         }

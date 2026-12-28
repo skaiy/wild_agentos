@@ -14,8 +14,8 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use dashmap::{DashMap, DashSet};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -353,7 +353,7 @@ pub struct Event {
     pub source_agent_iri: String,
     pub payload: String,
     pub payload_json_ld: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub sequence: u64,
     pub type_mask: u64,
     pub priority: EventPriority,
@@ -649,7 +649,7 @@ impl EventBus {
             source_agent_iri: source_agent_iri.to_string(),
             payload: payload.to_string(),
             payload_json_ld: payload.to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             sequence,
             type_mask,
             priority,
@@ -880,7 +880,7 @@ mod tests {
             source_agent_iri: "iri://agent_1".to_string(),
             payload: "{}".to_string(),
             payload_json_ld: "{}".to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             sequence: 1,
             type_mask: plan_mask,
             priority: EventPriority::Normal,
@@ -893,7 +893,7 @@ mod tests {
             source_agent_iri: "iri://agent_1".to_string(),
             payload: "{}".to_string(),
             payload_json_ld: "{}".to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             sequence: 2,
             type_mask: type_mask.get_or_create_mask("REVIEW_RESULT"),
             priority: EventPriority::Normal,

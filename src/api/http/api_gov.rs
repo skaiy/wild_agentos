@@ -334,8 +334,8 @@ pub fn resolve_bearer_token(
         return Err(AuthError::KeyRevoked);
     }
     if let Some(exp) = &key.expires_at {
-        if let Ok(t) = chrono::DateTime::parse_from_rfc3339(exp) {
-            if chrono::Utc::now() > t {
+        if let Ok(t) = exp.parse::<jiff::Timestamp>() {
+            if jiff::Timestamp::now() > t {
                 return Err(AuthError::KeyExpired);
             }
         }
@@ -485,10 +485,10 @@ impl ApiUsageState {
         self: &std::sync::Arc<Self>,
         client: &ApiClient,
     ) -> Result<ConcurrencyGuard, UsageDenied> {
-        let now = chrono::Utc::now();
-        let minute = (now.timestamp() as u64) / 60;
-        let dk = now.format("%Y-%m-%d").to_string();
-        let mk = now.format("%Y-%m").to_string();
+        let now = jiff::Timestamp::now();
+        let minute = (now.as_second() as u64) / 60;
+        let dk = now.strftime("%Y-%m-%d").to_string();
+        let mk = now.strftime("%Y-%m").to_string();
         let mut g = self.inner.lock();
 
         // rpm（固定分钟窗口）
@@ -498,7 +498,7 @@ impl ApiUsageState {
                 *e = (minute, 0);
             }
             if e.1 >= client.rate_limit.rpm {
-                let retry_after = 60 - ((now.timestamp() as u64) % 60);
+                let retry_after = 60 - ((now.as_second() as u64) % 60);
                 return Err(UsageDenied::RateLimited { retry_after });
             }
         }

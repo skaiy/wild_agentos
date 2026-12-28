@@ -91,7 +91,7 @@ impl BatchEventBridge {
             "event_type": event.event_type,
             "source": event.source_agent_iri,
             "task_iri": event.task_iri,
-            "timestamp": event.timestamp.to_rfc3339(),
+            "timestamp": event.timestamp.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
             "payload": payload,
         });
 
@@ -124,7 +124,7 @@ mod tests {
             source_agent_iri: "iri://agent/test".into(),
             payload: r#"{"status":"ok"}"#.into(),
             payload_json_ld: String::new(),
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
             sequence: 1,
             type_mask: 0,
             priority: EventPriority::Normal,

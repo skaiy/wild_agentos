@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
@@ -17,7 +17,7 @@ pub struct MCPToolInfo {
     pub input_schema: serde_json::Value,
     pub output_schema: Option<serde_json::Value>,
     pub server_id: String,
-    pub discovered_at: DateTime<Utc>,
+    pub discovered_at: Timestamp,
 }
 
 impl MCPToolInfo {
@@ -28,7 +28,7 @@ impl MCPToolInfo {
             input_schema: serde_json::json!({}),
             output_schema: None,
             server_id: server_id.to_string(),
-            discovered_at: Utc::now(),
+            discovered_at: Timestamp::now(),
         }
     }
 
@@ -49,7 +49,7 @@ pub struct MCPToolSyncResult {
     pub tools_added: u32,
     pub tools_updated: u32,
     pub tools_removed: u32,
-    pub synced_at: DateTime<Utc>,
+    pub synced_at: Timestamp,
     pub errors: Vec<String>,
 }
 
@@ -60,7 +60,7 @@ impl MCPToolSyncResult {
             tools_added: 0,
             tools_updated: 0,
             tools_removed: 0,
-            synced_at: Utc::now(),
+            synced_at: Timestamp::now(),
             errors: Vec::new(),
         }
     }
@@ -335,8 +335,8 @@ impl MCPIntegration {
             security_info: Some(security_info),
             mcp_server_id: Some(tool.server_id.clone()),
             storage_tier: StorageTier::L2Blackboard,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             last_used_at: None,
         };
 

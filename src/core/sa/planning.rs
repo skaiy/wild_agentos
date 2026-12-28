@@ -33,7 +33,7 @@ impl SupervisorAgent {
             phase: CyclePhase::Analyzing,
             iteration: 0,
             max_iterations: self.max_iterations,
-            started_at: chrono::Utc::now(),
+            started_at: jiff::Timestamp::now(),
             phase_history: vec!["Created".to_string()],
             task_completed: false,
             experience_hints: perception_result.relevant_experience_hints.clone(),
@@ -412,7 +412,7 @@ Output only JSON, no other content."#,
                         let deadline = parsed
                             .get("deadline")
                             .and_then(|v| v.as_str())
-                            .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok());
+                            .and_then(|s| s.parse::<jiff::Timestamp>().ok());
                         let estimated_duration = parsed
                             .get("estimated_duration")
                             .and_then(|v| v.as_str())
@@ -576,7 +576,10 @@ Output only JSON, no other content."#,
 
         if let Some(ref when) = five_w2h.when {
             if let Some(ref deadline) = when.deadline {
-                w2h_section.push_str(&format!("\n- Deadline: {}", deadline.to_rfc3339()));
+                w2h_section.push_str(&format!(
+                    "\n- Deadline: {}",
+                    deadline.strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                ));
             }
             if let Some(ref dur) = when.estimated_duration {
                 w2h_section.push_str(&format!("\n- Estimated Duration: {}", dur));

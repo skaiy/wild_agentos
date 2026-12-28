@@ -3,13 +3,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use chrono::Utc;
 use hyperspace_engine::engine::{HyperspaceEngine, HyperspaceEngineImpl, SearchHit};
 use hyperspace_engine::filter::JsonLdFilter;
 use hyperspace_engine::hnsw::HnswConfig;
 use hyperspace_engine::hyper_vector::{EmbeddingVector, MetricKind};
 use hyperspace_engine::metric::CosineMetric;
 use hyperspace_engine::wal::WalSyncMode;
+use jiff::Timestamp;
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
@@ -546,7 +546,7 @@ impl HyperspaceStore {
         let mut payload = serde_json::Map::new();
         payload.insert("iri".into(), Value::String(iri.into()));
         // Store current Unix timestamp for time-based filtering
-        let now_ts = Utc::now().timestamp() as f64;
+        let now_ts = Timestamp::now().as_second() as f64;
         payload.insert(
             "stored_at".into(),
             Value::Number(
@@ -826,10 +826,10 @@ impl HyperspaceStore {
         limit: u64,
     ) -> Result<Vec<ScoredEntry>, CoreError> {
         let mut results = self.search_with_filter(query, filter, limit).await?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         for entry in results.iter_mut() {
             if let Some(stored_at) = entry.stored_at {
-                let age_secs = now.timestamp() as f64 - stored_at;
+                let age_secs = now.as_second() as f64 - stored_at;
                 let age_hours = age_secs / 3600.0;
                 if age_hours > 0.0 {
                     entry.score *= (-decay_lambda * age_hours).exp() as f32;

@@ -50,9 +50,10 @@ fn jwt_for(tenant: &str, roles: &[&str]) -> String {
             tenant_id: tenant.into(),
             project_id: Some(PROJECT.into()),
             roles: roles.iter().map(|role| (*role).into()).collect(),
-            exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+            exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                as usize,
         },
-        &EncodingKey::from_secret(SECRET),
+        &EncodingKey::from_secret(SECRET).expect("non-empty HMAC secret"),
     )
     .unwrap()
 }

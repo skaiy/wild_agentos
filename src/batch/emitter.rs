@@ -82,7 +82,7 @@ impl BatchEventEmitter {
                 &self.body(json!({
                     "agent_name": agent_name,
                     "config": config_summary,
-                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                    "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 })),
             )
             .await;
@@ -97,7 +97,7 @@ impl BatchEventEmitter {
                 "batch:manager",
                 &self.body(json!({
                     "agent_name": agent_name,
-                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                    "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 })),
             )
             .await;
@@ -113,7 +113,7 @@ impl BatchEventEmitter {
                 &self.body(json!({
                     "agent_name": agent_name,
                     "reason": reason,
-                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                    "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 })),
             )
             .await;
@@ -135,7 +135,7 @@ impl BatchEventEmitter {
                     "agent_name": agent_name,
                     "batch_id": batch_id,
                     "window_size": window_size,
-                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                    "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 })),
             )
             .await;
@@ -154,7 +154,7 @@ impl BatchEventEmitter {
         let payload = json!({
             "agent_name": agent_name,
             "batch_id": result.batch_id,
-            "timestamp": result.extracted_at.to_rfc3339(),
+            "timestamp": result.extracted_at.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
             "entities_found": result.entities.len(),
             "relations_found": result.relations.len(),
             "tokens_used": result.tokens_consumed,
@@ -183,7 +183,7 @@ impl BatchEventEmitter {
                     "agent_name": agent_name,
                     "batch_id": batch_id,
                     "error": error,
-                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                    "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 })),
             )
             .await;
@@ -204,7 +204,7 @@ impl BatchEventEmitter {
             "event_type": "BATCH_ENTITY_DETECTED",
             "payload": {
                 "agent_name": agent_name,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 "entity": {
                     "name": entity.name,
                     "type": entity.entity_type,
@@ -240,7 +240,7 @@ impl BatchEventEmitter {
             "event_type": "BATCH_RELATION_DETECTED",
             "payload": {
                 "agent_name": agent_name,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 "relation": {
                     "from": relation.from,
                     "type": relation.relation,
@@ -281,7 +281,7 @@ impl BatchEventEmitter {
             "event_type": "BATCH_INTENT_DETECTED",
             "payload": {
                 "agent_name": agent_name,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 "intent": {
                     "type": intent.intent_type,
                     "confidence": intent.confidence,
@@ -311,7 +311,7 @@ impl BatchEventEmitter {
             "event_type": "BATCH_DECISION_DETECTED",
             "payload": {
                 "agent_name": agent_name,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 "decision": {
                     "content": decision.decision,
                     "rationale": decision.rationale,
@@ -348,7 +348,7 @@ impl BatchEventEmitter {
                     "agent_name": agent_name,
                     "context_type": context_type,
                     "items_count": items_count,
-                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                    "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 })),
             )
             .await;

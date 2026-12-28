@@ -359,7 +359,7 @@ pub(crate) async fn create_knowledge_pack_handler(
         "vector_kb_ids": req.vector_kb_ids,
         "keyword_retrieval": req.keyword_retrieval,
         "builtin": false,
-        "created_at": chrono::Utc::now().to_rfc3339(),
+        "created_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
     });
     let mut guard = state.knowledge_packs.write().await;
     let snapshot = guard.clone();
@@ -462,7 +462,12 @@ pub(crate) async fn update_knowledge_pack_handler(
                 }
                 obj.insert(k.clone(), v.clone());
             }
-            obj.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+            obj.insert(
+                "updated_at".into(),
+                json!(jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string()),
+            );
         }
         pack.clone()
     };
@@ -542,7 +547,7 @@ pub(crate) async fn create_kb_category_handler(
         "id": uuid::Uuid::new_v4().hyphenated().to_string(),
         "name": req.name,
         "description": req.description.unwrap_or_default(),
-        "created_at": chrono::Utc::now().to_rfc3339(),
+        "created_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
     });
     let id = category["id"].as_str().unwrap_or("").to_string();
     let mut guard = state.kb_categories.write().await;
@@ -590,7 +595,12 @@ pub(crate) async fn update_kb_category_handler(
                 }
                 obj.insert(k.clone(), v.clone());
             }
-            obj.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+            obj.insert(
+                "updated_at".into(),
+                json!(jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string()),
+            );
         }
         category.clone()
     };
@@ -910,7 +920,7 @@ pub(crate) async fn create_knowledge_base_handler(
         "tenant_id": claims.tenant_id(),
         "project_id": claims.project_id(),
         "created_by": claims.actor_id(),
-        "created_at": chrono::Utc::now().to_rfc3339(),
+        "created_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
     });
     let mut guard = state.knowledge_bases.write().await;
     let snapshot = guard.clone();
@@ -1080,7 +1090,9 @@ pub(crate) async fn update_knowledge_base_handler(
         if let Some(cat) = req.category_id {
             kb["category_id"] = json!(cat);
         }
-        kb["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
+        kb["updated_at"] = json!(jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string());
         let is_graph = kb.get("kb_type").and_then(|v| v.as_str()) == Some("graph");
         let graph_iri = kb
             .get("graph")
@@ -1716,7 +1728,7 @@ pub(crate) async fn upload_knowledge_base_handler(
             "chunk_strategy": applied_strategy,
             "min_importance": min_importance,
             "uploaded_by": identity.user_id,
-            "uploaded_at": chrono::Utc::now().to_rfc3339(),
+            "uploaded_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         }));
     }
     // 将台账合并进 KB.documents（按 doc_id 去重覆盖）并持久化。
@@ -1739,7 +1751,12 @@ pub(crate) async fn upload_knowledge_base_handler(
                 docs.push(ne.clone());
             }
             obj.insert("documents".into(), json!(docs));
-            obj.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+            obj.insert(
+                "updated_at".into(),
+                json!(jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string()),
+            );
         }
         if let Err(error) =
             crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
@@ -2032,7 +2049,9 @@ pub(crate) async fn reindex_knowledge_base_handler(
             o.insert("reindex_status".into(), json!("reindexing"));
             o.insert(
                 "reindex_started_at".into(),
-                json!(chrono::Utc::now().to_rfc3339()),
+                json!(jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string()),
             );
         }
         if let Err(error) =
@@ -2213,9 +2232,16 @@ async fn run_kb_reindex(
             );
             o.insert(
                 "reindexed_at".into(),
-                json!(chrono::Utc::now().to_rfc3339()),
+                json!(jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string()),
             );
-            o.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+            o.insert(
+                "updated_at".into(),
+                json!(jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string()),
+            );
         }
         if let Err(error) =
             crate::utils::atomic_file::commit_after_store(&mut *guard, &snapshot, |catalog| {
@@ -3255,9 +3281,11 @@ mod isolation_contract {
                 tenant_id: tenant_id.to_string(),
                 project_id: Some("project-a".into()),
                 roles: vec!["PLATFORM_ADMIN".into()],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap()
     }
@@ -3270,9 +3298,11 @@ mod isolation_contract {
                 tenant_id: tenant_id.to_string(),
                 project_id: project_id.map(str::to_owned),
                 roles: vec!["DA".into()],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap()
     }

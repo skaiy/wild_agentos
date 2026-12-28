@@ -2,7 +2,7 @@
 //!
 //! This module handles persistent storage of memories and knowledge, supporting MESI cache coherence states and tag secondary indexes.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -30,8 +30,8 @@ pub struct L0Entry {
     pub content: String,
     pub importance: f32,
     pub access_count: u32,
-    pub created_at: DateTime<Utc>,
-    pub last_accessed: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub last_accessed: Timestamp,
     pub tags: Vec<String>,
     pub metadata: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
@@ -696,8 +696,8 @@ impl L0Store {
                 content: content.to_string(),
                 importance: 0.5,
                 access_count: 0,
-                created_at: Utc::now(),
-                last_accessed: Utc::now(),
+                created_at: Timestamp::now(),
+                last_accessed: Timestamp::now(),
                 tags: Vec::new(),
                 metadata: serde_json::Map::new(),
                 mesi_state: MesiState::Shared,
@@ -715,8 +715,8 @@ impl L0Store {
                 content: content.to_string(),
                 importance: 0.5,
                 access_count: 0,
-                created_at: Utc::now(),
-                last_accessed: Utc::now(),
+                created_at: Timestamp::now(),
+                last_accessed: Timestamp::now(),
                 tags: Vec::new(),
                 metadata: serde_json::Map::new(),
                 mesi_state: MesiState::Shared,
@@ -809,7 +809,7 @@ impl L0Store {
             importance: (existing.importance + new.importance) / 2.0,
             access_count: existing.access_count,
             created_at: existing.created_at,
-            last_accessed: Utc::now(),
+            last_accessed: Timestamp::now(),
             tags: merged_tags,
             metadata: merged_metadata,
             mesi_state: new.mesi_state,
@@ -1043,7 +1043,7 @@ impl L0Store {
                     return Ok(Some(entry));
                 }
                 entry.access_count += 1;
-                entry.last_accessed = Utc::now();
+                entry.last_accessed = Timestamp::now();
                 self.store_entry(&entry)?;
 
                 Ok(Some(entry))
@@ -1629,7 +1629,7 @@ impl L0Store {
                 importance: existing.importance,
                 access_count: existing.access_count,
                 created_at: existing.created_at,
-                last_accessed: Utc::now(),
+                last_accessed: Timestamp::now(),
                 tags: existing.tags.clone(),
                 metadata: merged_metadata,
                 mesi_state: existing.mesi_state,
@@ -1653,8 +1653,8 @@ impl L0Store {
                 content,
                 importance: 0.5,
                 access_count: 0,
-                created_at: Utc::now(),
-                last_accessed: Utc::now(),
+                created_at: Timestamp::now(),
+                last_accessed: Timestamp::now(),
                 tags: Vec::new(),
                 metadata,
                 mesi_state: MesiState::Shared,
@@ -1685,7 +1685,7 @@ impl L0Store {
                 named_graph: Some(named_graph),
                 storage_layer: StorageLayer::L0Permanent,
                 entity_type: primary_type.clone(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 metadata: Default::default(),
             };
             registry.register(iri, location);
@@ -1757,8 +1757,8 @@ impl MemoryCompressor {
             content: summary.to_string(),
             importance: 0.5,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: vec![
                 format!("session:{}", session_id),
                 format!("task:{}", task_id),
@@ -1778,7 +1778,7 @@ impl MemoryCompressor {
         format!(
             r#"{{"@type":"Summary","node_count":{},"compressed_at":"{}"}}"#,
             nodes.len(),
-            Utc::now().to_rfc3339()
+            Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
         )
     }
 }
@@ -1828,8 +1828,8 @@ mod tests {
             content: "{}".to_string(),
             importance: 0.5,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: Vec::new(),
             metadata: serde_json::Map::new(),
             mesi_state: MesiState::Shared,
@@ -2228,8 +2228,8 @@ mod tests {
             content: "tagged content".to_string(),
             importance: 0.5,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: vec!["rust".to_string(), "test".to_string()],
             metadata: serde_json::Map::new(),
             mesi_state: MesiState::Shared,
@@ -2256,8 +2256,8 @@ mod tests {
             content: "to be deleted".to_string(),
             importance: 0.5,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: vec!["deleteme".to_string()],
             metadata: serde_json::Map::new(),
             mesi_state: MesiState::Shared,
@@ -2308,8 +2308,8 @@ mod tests {
             content: r#"{"name": "Alice"}"#.to_string(),
             importance: 0.5,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: vec!["person".to_string()],
             metadata: serde_json::Map::new(),
             mesi_state: MesiState::Shared,
@@ -2330,8 +2330,8 @@ mod tests {
             content: r#"{"name": "Alice", "age": 30}"#.to_string(),
             importance: 0.7,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: vec!["employee".to_string()],
             metadata: serde_json::Map::new(),
             mesi_state: MesiState::Shared,
@@ -2369,8 +2369,8 @@ mod tests {
             content: "Person 1".to_string(),
             importance: 0.5,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: Vec::new(),
             metadata: serde_json::Map::new(),
             mesi_state: MesiState::Shared,
@@ -2387,8 +2387,8 @@ mod tests {
             content: "Person 2".to_string(),
             importance: 0.5,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: Vec::new(),
             metadata: serde_json::Map::new(),
             mesi_state: MesiState::Shared,
@@ -2405,8 +2405,8 @@ mod tests {
             content: "Organization".to_string(),
             importance: 0.5,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: Vec::new(),
             metadata: serde_json::Map::new(),
             mesi_state: MesiState::Shared,
@@ -2439,8 +2439,8 @@ mod tests {
             content: "Entity 1".to_string(),
             importance: 0.5,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: Vec::new(),
             metadata: serde_json::Map::new(),
             mesi_state: MesiState::Shared,
@@ -2457,8 +2457,8 @@ mod tests {
             content: "Entity 2".to_string(),
             importance: 0.5,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: Vec::new(),
             metadata: serde_json::Map::new(),
             mesi_state: MesiState::Shared,

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -47,7 +47,7 @@ pub struct ActionTracker {
     pub actions: Vec<TrackedAction>,
     pub task_iri: String,
     pub agent_role: String,
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     usage_meter: Option<Arc<RunUsageMeter>>,
 }
 
@@ -57,7 +57,7 @@ impl ActionTracker {
             actions: Vec::new(),
             task_iri: task_iri.to_string(),
             agent_role: agent_role.to_string(),
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             usage_meter: None,
         }
     }

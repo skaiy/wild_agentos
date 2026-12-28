@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Supplementary input entry
 #[derive(Debug, Clone)]
@@ -9,7 +9,7 @@ pub struct SupplementEntry {
     pub content: String,
     pub embedding: Option<Vec<f32>>,
     pub relevance_score: f64,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     pub consumed: bool,
 }
 
@@ -46,7 +46,7 @@ impl SupplementaryInputStore {
             content: content.to_string(),
             embedding,
             relevance_score,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             consumed: false,
         };
         let mut map = self

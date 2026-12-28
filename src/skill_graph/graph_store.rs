@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use oxigraph::store::Store;
 use parking_lot::RwLock;
 use serde_json::Value;
@@ -104,7 +104,7 @@ impl SkillGraphStore {
         let content = serde_json::to_string(skill).map_err(|e| CoreError::StorageError {
             message: format!("Failed to serialize skill for L0: {e}"),
         })?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let entry = crate::memory::l0_store::L0Entry {
             iri: skill.skill_iri.clone(),
             content,
@@ -687,10 +687,7 @@ impl SkillGraphStore {
     /// in the in-memory graph — only the tier label changes.
     ///
     /// Returns the number of skills archived.
-    pub fn archive_cold_skills(
-        &self,
-        cutoff: &chrono::DateTime<chrono::Utc>,
-    ) -> Result<usize, CoreError> {
+    pub fn archive_cold_skills(&self, cutoff: &jiff::Timestamp) -> Result<usize, CoreError> {
         let cold_iris: Vec<String> = self
             .list_all_skills()
             .into_iter()
@@ -740,8 +737,8 @@ impl SkillGraphStore {
     ///
     /// These skills should be re-indexed to refresh the in-memory index.
     /// Skills with `storage_tier == L1Session` are excluded (ephemeral).
-    pub fn find_stale_skills(&self, max_age: &chrono::Duration) -> Vec<SkillGraphNode> {
-        let cutoff = Utc::now() - *max_age;
+    pub fn find_stale_skills(&self, max_age: &jiff::SignedDuration) -> Vec<SkillGraphNode> {
+        let cutoff = Timestamp::now() - *max_age;
         self.list_all_skills()
             .into_iter()
             .filter(|s| s.storage_tier != StorageTier::L1Session && s.updated_at < cutoff)
@@ -751,7 +748,7 @@ impl SkillGraphStore {
     /// Re-index all stale skills whose `updated_at` is older than `max_age`.
     ///
     /// Returns the number of skills that were re-indexed.
-    pub fn reindex_stale_skills(&self, max_age: &chrono::Duration) -> usize {
+    pub fn reindex_stale_skills(&self, max_age: &jiff::SignedDuration) -> usize {
         let stale = self.find_stale_skills(max_age);
         let count = stale.len();
         for skill in &stale {
@@ -871,13 +868,17 @@ impl SkillGraphStore {
     // ── P1-4: Temporal Versioning ───────────────────────────────────────
 
     pub fn snapshot(&self, label: &str) -> Result<String, CoreError> {
-        let snapshot_id = format!("snapshot:{}_{}", label, Utc::now().format("%Y%m%d_%H%M%S"));
+        let snapshot_id = format!(
+            "snapshot:{}_{}",
+            label,
+            Timestamp::now().strftime("%Y%m%d_%H%M%S")
+        );
 
         let skill_count = self.skills.read().len();
         let record = SnapshotRecord {
             snapshot_id: snapshot_id.clone(),
             label: label.to_string(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             skill_count,
         };
         self.snapshot_history.write().push(record);
@@ -1112,8 +1113,8 @@ impl SkillGraphStore {
             security_info: None,
             mcp_server_id: None,
             storage_tier: StorageTier::L0Permanent,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             last_used_at: None,
         };
 
@@ -1582,8 +1583,8 @@ mod tests {
             content: "skill:iri://skills/stale".to_string(),
             importance: 0.0,
             access_count: 0,
-            created_at: Utc::now(),
-            last_accessed: Utc::now(),
+            created_at: Timestamp::now(),
+            last_accessed: Timestamp::now(),
             tags: vec![],
             metadata: serde_json::Map::new(),
             mesi_state: crate::memory::l0_store::MesiState::Shared,

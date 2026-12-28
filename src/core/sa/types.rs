@@ -329,7 +329,7 @@ pub struct CycleState {
     pub phase: CyclePhase,
     pub iteration: u32,
     pub max_iterations: u32,
-    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub started_at: jiff::Timestamp,
     pub phase_history: Vec<String>,
     pub task_completed: bool,
     pub experience_hints: Vec<String>,

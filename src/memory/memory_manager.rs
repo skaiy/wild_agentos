@@ -364,7 +364,7 @@ impl MemoryManager {
             "success_rating": success_rate,
             "tags": ["experience", agent_role],
             "task_iri": task_iri,
-            "created_at": chrono::Utc::now().to_rfc3339(),
+            "created_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         })
         .to_string();
         let iri = format!("iri://experience/{}", uuid::Uuid::new_v4().hyphenated());

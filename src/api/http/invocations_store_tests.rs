@@ -1091,9 +1091,9 @@ async fn invocations_lifecycle_sweep_removes_expired_terminal_keeps_non_terminal
     assert_eq!(store.sweep_expired().await.unwrap(), 0);
     assert_eq!(std::fs::read(store.path()).unwrap(), before_disk);
 
-    let later = chrono::Utc::now()
-        + chrono::Duration::days(DEFAULT_RETENTION_DAYS as i64)
-        + chrono::Duration::minutes(1);
+    let later = jiff::Timestamp::now()
+        + jiff::SignedDuration::from_hours((DEFAULT_RETENTION_DAYS as i64) * 24)
+        + jiff::SignedDuration::from_mins(1);
     assert_eq!(store.sweep_expired_at(later).await.unwrap(), 3);
     for gone in &terminal {
         assert_eq!(
@@ -1133,7 +1133,7 @@ async fn invocations_lifecycle_sweep_runs_on_open_and_on_create() {
         )
     };
     let zero = InvocationStoreConfig {
-        retention: chrono::Duration::zero(),
+        retention: jiff::SignedDuration::ZERO,
         ..InvocationStoreConfig::default()
     };
     // Startup: recovery first (queued -> failed/interrupted, completed now),
@@ -1506,10 +1506,10 @@ async fn invocations_lifecycle_store_full_sweep_frees_space_then_create_succeeds
     let expired_id = {
         let mut records = store.records.write().await;
         let expired = &mut records[0];
-        let past = chrono::Utc::now()
-            - chrono::Duration::days(DEFAULT_RETENTION_DAYS as i64)
-            - chrono::Duration::minutes(1);
-        expired.completed_at = Some(past.to_rfc3339());
+        let past = jiff::Timestamp::now()
+            - jiff::SignedDuration::from_hours((DEFAULT_RETENTION_DAYS as i64) * 24)
+            - jiff::SignedDuration::from_mins(1);
+        expired.completed_at = Some(past.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string());
         let id = expired.id.clone();
         persist(store.path(), &records).unwrap();
         id

@@ -441,7 +441,9 @@ impl ArtifactFixture {
             content_type: "text/plain; charset=utf-8".to_string(),
             size_bytes: bytes.len(),
             sha256: sha256_hex(bytes),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string(),
             created_by: owner.actor_id().to_string(),
         };
         self.blob
@@ -467,7 +469,9 @@ impl ArtifactFixture {
             content_type: "text/plain; charset=utf-8".to_string(),
             size_bytes: bytes.len(),
             sha256: sha256_hex(bytes),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string(),
             created_by: owner.actor_id().to_string(),
         };
         self.blob
@@ -606,7 +610,9 @@ async fn artifact_resolver_enforces_size_and_canonical_key() {
         content_type: "text/plain".to_string(),
         size_bytes: 15,
         sha256: sha256_hex(b"not-an-artifact"),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
         created_by: "alice".to_string(),
     };
     write_metadata_for_tests(&fx.kg_store, &alice, &forged);
@@ -664,7 +670,9 @@ async fn artifact_resolver_rejects_metadata_digest_and_blob_tamper_the_same_way(
         content_type: "application/json".to_string(),
         size_bytes: bytes.len(),
         sha256: "ab".repeat(32),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
         created_by: alice.actor_id().to_string(),
     };
     fx.blob

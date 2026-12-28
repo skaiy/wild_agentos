@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -167,7 +167,7 @@ fn index_chunk(
     ensure_index_dir()?;
 
     let chunk_iri = format!("{}#chunk{}", iri, chunk_index);
-    let now: DateTime<Utc> = Utc::now();
+    let now: Timestamp = Timestamp::now();
 
     let doc = json!({
         "iri": chunk_iri,
@@ -180,7 +180,7 @@ fn index_chunk(
             "path": source_path,
         },
         "title": title,
-        "indexed_at": now.to_rfc3339(),
+        "indexed_at": now.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         "char_count": content.len(),
     });
 
@@ -663,7 +663,9 @@ pub async fn execute_knowledge_update(input: Value) -> Result<Value, String> {
                 }
             }
 
-            doc["updated_at"] = json!(Utc::now().to_rfc3339());
+            doc["updated_at"] = json!(Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string());
 
             let json_str = serde_json::to_string_pretty(&doc)
                 .map_err(|e| format!("Failed to serialize updated document: {}", e))?;

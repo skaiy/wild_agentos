@@ -294,7 +294,7 @@ pub(crate) fn migrate_legacy_agent_graphs(
                     "graph_kb_ids": [],
                     "vector_kb_ids": [],
                     "builtin": false,
-                    "created_at": chrono::Utc::now().to_rfc3339(),
+                    "created_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
                 });
                 match &kb_uuid {
                     Some(uuid) => pack["graph_kb_ids"] = json!([uuid]),
@@ -313,7 +313,12 @@ pub(crate) fn migrate_legacy_agent_graphs(
             obj.insert("knowledge_pack_ids".into(), json!(pack_ids));
             obj.insert("knowledge_graph".into(), json!(""));
             obj.remove("knowledge_graph_description");
-            obj.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+            obj.insert(
+                "updated_at".into(),
+                json!(jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string()),
+            );
         }
         agents_changed = true;
         tracing::info!(
@@ -455,7 +460,9 @@ pub(crate) async fn create_agent_handler(
                 system_prompt,
                 model,
                 output_schema: req.output_schema,
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string(),
             })
         }
         (None, None) if !is_definition => None,
@@ -479,7 +486,7 @@ pub(crate) async fn create_agent_handler(
         "source": "user",
         "tenant_id": claims.tenant_id(),
         "project_id": claims.project_id(),
-        "created_at": chrono::Utc::now().to_rfc3339(),
+        "created_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
     });
     let mut guard = state.user_agents.write().await;
     if guard.iter().any(|existing| {
@@ -638,12 +645,19 @@ pub(crate) async fn create_agent_revision_handler(
         system_prompt: req.system_prompt,
         model: req.model,
         output_schema: req.output_schema,
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+            .to_string(),
     };
     let revision_value = serde_json::to_value(&revision).expect("definition serializes");
     revisions.push(revision_value);
     if let Some(object) = agent.as_object_mut() {
-        object.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+        object.insert(
+            "updated_at".into(),
+            json!(jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string()),
+        );
     }
     if let Err(error) = persist_user_agents(&next) {
         tracing::error!(error = %error, "failed to persist agent revision");
@@ -705,7 +719,12 @@ pub(crate) async fn activate_agent_revision_handler(
     }
     if let Some(object) = agent.as_object_mut() {
         object.insert("active_revision".into(), json!(revision));
-        object.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+        object.insert(
+            "updated_at".into(),
+            json!(jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string()),
+        );
     }
     let active_revision = agent["active_revision"].clone();
     if let Err(error) = persist_user_agents(&next) {
@@ -784,7 +803,7 @@ pub(crate) async fn update_agent_handler(
                     }
                     obj.insert(k.clone(), v.clone());
                 }
-                obj.insert("updated_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+                obj.insert("updated_at".into(), json!(jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string()));
             }
             let updated = agent.clone();
             if let Err(error) = persist_user_agents(&next) {
@@ -930,9 +949,11 @@ mod tests {
                 tenant_id: tenant_id.into(),
                 project_id: Some(project_id.into()),
                 roles: vec!["DA".into()],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap()
     }

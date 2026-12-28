@@ -168,19 +168,19 @@ const STORE_FILE_NAME: &str = "invocations.json";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InvocationStoreConfig {
     /// How long a terminal record is kept after `completed_at`.
-    pub retention: chrono::Duration,
+    pub retention: jiff::SignedDuration,
     /// Maximum non-terminal invocations per tenant/project scope.
     pub max_active_per_scope: usize,
     /// How long an idempotency binding stays live after the create.
-    pub idempotency_ttl: chrono::Duration,
+    pub idempotency_ttl: jiff::SignedDuration,
 }
 
 impl Default for InvocationStoreConfig {
     fn default() -> Self {
         Self {
-            retention: chrono::Duration::days(DEFAULT_RETENTION_DAYS as i64),
+            retention: jiff::SignedDuration::from_hours((DEFAULT_RETENTION_DAYS as i64) * 24),
             max_active_per_scope: DEFAULT_MAX_ACTIVE_PER_SCOPE,
-            idempotency_ttl: chrono::Duration::hours(DEFAULT_IDEMPOTENCY_TTL_HOURS as i64),
+            idempotency_ttl: jiff::SignedDuration::from_hours(DEFAULT_IDEMPOTENCY_TTL_HOURS as i64),
         }
     }
 }
@@ -224,7 +224,7 @@ impl InvocationStoreConfig {
         let mut retention_days = DEFAULT_RETENTION_DAYS;
         if let Some(days) = positive(RETENTION_DAYS_ENV) {
             retention_days = days.min(36_500);
-            config.retention = chrono::Duration::days(retention_days as i64);
+            config.retention = jiff::SignedDuration::from_hours((retention_days as i64) * 24);
         }
         if let Some(limit) = positive(MAX_ACTIVE_ENV) {
             config.max_active_per_scope = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -249,7 +249,8 @@ impl InvocationStoreConfig {
                  x 24 = {max_ttl_hours} hours; the idempotency TTL must not exceed the retention"
             )));
         }
-        config.idempotency_ttl = chrono::Duration::hours(ttl_hours.min(i64::MAX as u64) as i64);
+        config.idempotency_ttl =
+            jiff::SignedDuration::from_hours(ttl_hours.min(i64::MAX as u64) as i64);
         Ok(config)
     }
 }
@@ -729,12 +730,7 @@ impl Invocation {
 
     /// Whether this record holds a live binding for `key` in the claims'
     /// `(tenant, project, actor)` scope at `now`.
-    fn binds_key(
-        &self,
-        claims: &IsolationClaims,
-        key: &str,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> bool {
+    fn binds_key(&self, claims: &IsolationClaims, key: &str, now: jiff::Timestamp) -> bool {
         self.is_in_scope(claims)
             && self.actor_id == claims.actor_id()
             && self.idempotency_key.as_deref() == Some(key)
@@ -757,9 +753,10 @@ pub(crate) struct IdempotencyBinding {
 impl IdempotencyBinding {
     /// Live strictly before `expires_at`. An unparsable timestamp counts as
     /// expired, so a damaged binding can never block a key forever.
-    fn is_live(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
-        chrono::DateTime::parse_from_rfc3339(&self.expires_at)
-            .map(|at| now < at.with_timezone(&chrono::Utc))
+    fn is_live(&self, now: jiff::Timestamp) -> bool {
+        self.expires_at
+            .parse::<jiff::Timestamp>()
+            .map(|at| now < at)
             .unwrap_or(false)
     }
 }
@@ -1129,7 +1126,7 @@ impl InvocationStore {
             interrupted += 1;
         }
         let loaded = records.len();
-        let started = chrono::Utc::now();
+        let started = jiff::Timestamp::now();
         let swept = sweep_expired_records(&mut records, config.retention, started);
         let idempotency_expired = drop_expired_bindings(&mut records, started);
         if interrupted > 0 || swept > 0 || idempotency_expired > 0 {
@@ -1168,7 +1165,7 @@ impl InvocationStore {
     // sweeps consume it in production.
     #[allow(dead_code)]
     pub(crate) async fn sweep_expired(&self) -> Result<usize, InvocationStoreError> {
-        self.sweep_expired_at(chrono::Utc::now()).await
+        self.sweep_expired_at(jiff::Timestamp::now()).await
     }
 
     /// [`Self::sweep_expired`] against an explicit clock (tests, schedulers).
@@ -1177,7 +1174,7 @@ impl InvocationStore {
     #[allow(dead_code)]
     pub(crate) async fn sweep_expired_at(
         &self,
-        now: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
     ) -> Result<usize, InvocationStoreError> {
         let mut records = self.records.write().await;
         let mut next = records.clone();
@@ -1233,7 +1230,7 @@ impl InvocationStore {
         new: NewInvocation,
     ) -> Result<CreateOutcome, InvocationStoreError> {
         let mut records = self.records.write().await;
-        let now_at = chrono::Utc::now();
+        let now_at = jiff::Timestamp::now();
         if let Some(registration) = &new.idempotency {
             if let Some(existing) = records
                 .iter()
@@ -1262,14 +1259,15 @@ impl InvocationStore {
         if next.len() >= MAX_STORED_INVOCATIONS {
             return Err(InvocationStoreError::StoreFull);
         }
-        let now = now_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let now = now_at.strftime("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
         let (idempotency_key, idempotency) = match new.idempotency {
             Some(registration) => (
                 Some(registration.key),
                 Some(IdempotencyBinding {
                     fingerprint: registration.fingerprint,
                     expires_at: (now_at + self.config.idempotency_ttl)
-                        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+                        .strftime("%Y-%m-%dT%H:%M:%S%.6fZ")
+                        .to_string(),
                 }),
             ),
             None => (None, None),
@@ -1320,7 +1318,7 @@ impl InvocationStore {
         key: &str,
         fingerprint: &str,
     ) -> IdempotencyLookup {
-        self.find_idempotent_at(claims, key, fingerprint, chrono::Utc::now())
+        self.find_idempotent_at(claims, key, fingerprint, jiff::Timestamp::now())
             .await
     }
 
@@ -1330,7 +1328,7 @@ impl InvocationStore {
         claims: &IsolationClaims,
         key: &str,
         fingerprint: &str,
-        now: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
     ) -> IdempotencyLookup {
         let records = self.records.read().await;
         let Some(existing) = records
@@ -1581,8 +1579,8 @@ impl InvocationStore {
 /// `updated_at`; if neither parses it is kept.
 fn sweep_expired_records(
     records: &mut Vec<Invocation>,
-    retention: chrono::Duration,
-    now: chrono::DateTime<chrono::Utc>,
+    retention: jiff::SignedDuration,
+    now: jiff::Timestamp,
 ) -> usize {
     let cutoff = now - retention;
     let before = records.len();
@@ -1594,9 +1592,9 @@ fn sweep_expired_records(
             .completed_at
             .as_deref()
             .unwrap_or(record.updated_at.as_str());
-        let finished = chrono::DateTime::parse_from_rfc3339(at).ok();
+        let finished = at.parse::<jiff::Timestamp>().ok();
         match finished {
-            Some(at) => at.with_timezone(&chrono::Utc) > cutoff,
+            Some(at) => at > cutoff,
             None => true,
         }
     });
@@ -1605,7 +1603,7 @@ fn sweep_expired_records(
 
 /// Drops idempotency bindings that are no longer live at `now`. The public
 /// `idempotency_key` stays on the record. Returns how many were dropped.
-fn drop_expired_bindings(records: &mut [Invocation], now: chrono::DateTime<chrono::Utc>) -> usize {
+fn drop_expired_bindings(records: &mut [Invocation], now: jiff::Timestamp) -> usize {
     let mut dropped = 0;
     for record in records.iter_mut() {
         if record
@@ -1621,7 +1619,9 @@ fn drop_expired_bindings(records: &mut [Invocation], now: chrono::DateTime<chron
 }
 
 fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.6fZ")
+        .to_string()
 }
 
 fn persist(path: &Path, records: &[Invocation]) -> Result<(), InvocationStoreError> {

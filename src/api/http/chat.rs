@@ -1760,7 +1760,11 @@ async fn touch_key_last_used(state: &Arc<AppState>, key_id: &str) {
     let mut keys = state.api_keys.write().await;
     let snapshot = keys.clone();
     if let Some(k) = keys.iter_mut().find(|k| k.id == key_id) {
-        k.last_used_at = Some(chrono::Utc::now().to_rfc3339());
+        k.last_used_at = Some(
+            jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                .to_string(),
+        );
     }
     if let Err(error) =
         crate::utils::atomic_file::commit_after_store(&mut *keys, &snapshot, |catalog| {
@@ -1781,7 +1785,7 @@ fn write_public_audit(
     result: &str,
 ) {
     let entry = json!({
-        "ts": chrono::Utc::now().to_rfc3339(),
+        "ts": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         "client_id": ctx.client_id,
         "key_prefix": ctx.key_prefix,
         "agent_id": agent_id,
@@ -1965,7 +1969,7 @@ fn build_sse_response(
     let llm_model = rc.model.clone();
     let vision_mount_unavailable = rc.vision_mount_unavailable;
     let chat_id = format!("chatcmpl-{}", uuid::Uuid::new_v4().simple());
-    let created = chrono::Utc::now().timestamp();
+    let created = jiff::Timestamp::now().as_second();
     let stream = async_stream::stream! {
         let _guard = guard; // 持有并发额度直至流结束
         let mut full = String::new();
@@ -2185,7 +2189,7 @@ fn openai_completion_json(
     let mut body = json!({
         "id": format!("chatcmpl-{}", uuid::Uuid::new_v4().simple()),
         "object": "chat.completion",
-        "created": chrono::Utc::now().timestamp(),
+        "created": jiff::Timestamp::now().as_second(),
         "model": model,
         "choices": [{
             "index": 0,
@@ -2210,7 +2214,7 @@ pub(crate) async fn openai_list_models_handler(
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
-    let created = chrono::Utc::now().timestamp();
+    let created = jiff::Timestamp::now().as_second();
     let agents = state.user_agents.read().await;
     let owner = if ctx.owner.is_empty() {
         "wild-agent-os".to_string()
@@ -2375,9 +2379,11 @@ mod tests {
                 tenant_id: tenant_id.into(),
                 project_id: Some(project_id.into()),
                 roles: vec!["DA".into()],
-                exp: (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp() as usize,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
             },
-            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long"),
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
         )
         .unwrap()
     }

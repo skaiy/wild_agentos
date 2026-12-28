@@ -156,7 +156,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ========== 测试 7: reminder_before 功能 ==========
     print_section("测试 7: reminder_before 功能");
 
-    let deadline = chrono::Utc::now() + chrono::Duration::minutes(20);
+    let deadline = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(20);
     let mut w2h_reminder = Task5W2H::new("紧急任务", "需要提醒");
     w2h_reminder = w2h_reminder.with_when(WhenDetail {
         deadline: Some(deadline),
@@ -270,7 +270,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             access_level: Some(wild_agent_os_core::core::five_w2h::AccessLevel::Write),
         })
         .with_when(WhenDetail {
-            deadline: Some(chrono::Utc::now() + chrono::Duration::hours(24)),
+            deadline: Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24)),
             start_after: None,
             estimated_duration: Some("2h".to_string()),
             timezone: Some("Asia/Shanghai".to_string()),
