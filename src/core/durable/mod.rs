@@ -7,7 +7,9 @@
 //! embedded [`DuroxideDurableExecutor`] tenant runtime. A tenant SQLite file
 //! is opened only from verified [`IsolationClaims`]. Missing claims fail
 //! closed and create no file. This module does not record a side-effect
-//! ledger or resume work when the process starts.
+//! ledger or resume work when the process starts. PDCA steps and LLM calls
+//! run as activities; a completed `llm_call` is replayed from history and its
+//! usage is committed once.
 //!
 //! `invocations.resume_on_restart` is intentionally not read here. Startup
 //! still marks non-terminal invocations `failed/interrupted` and does not
@@ -27,6 +29,7 @@
 //! in the startup reject list; a start or other mutating call still refuses
 //! to run when the engine cannot record a workflow compatibility version.
 
+mod activity;
 mod duroxide;
 mod lock;
 mod mock;
@@ -43,6 +46,12 @@ use thiserror::Error;
 use crate::isolation::IsolationClaims;
 use crate::utils::secret_scan::contains_plaintext_secret;
 
+pub use activity::{
+    llm_request_digest, CheckpointActivityInput, DurableLlmGateway, DurablePdcaProgram,
+    DurablePdcaStep, DurableUsage, LlmCallActivityInput, LlmCallActivityOutput, LlmCallSpec,
+    LlmResultLedger, MockLlmGateway, PdcaStepActivityInput, COMMIT_CHECKPOINT_ACTIVITY,
+    LLM_CALL_ACTIVITY, LLM_LEDGER_FILE, PDCA_STEP_ACTIVITY, PHASE_SUCCEEDED,
+};
 pub use duroxide::{
     open_tenant_runtime, DuroxideDurableExecutor, TenantDurableRegistry, DUROXIDE_ENGINE_NAME,
     DUROXIDE_ENGINE_VERSION, DUROXIDE_PINNED_VERSION,
@@ -219,6 +228,13 @@ impl fmt::Display for ContentDigest {
     }
 }
 
+impl<'de> Deserialize<'de> for ContentDigest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Canonical digest of a verified claims snapshot.
 ///
 /// The engine stores this digest and compares it. It does not store the
@@ -379,18 +395,18 @@ pub struct DurableHandle {
     pub engine: EngineIdentity,
 }
 
-/// Why a terminal failure was recorded. This slice only produces a deadline
-/// failure; the variant stays specific so a later activity failure cannot be
-/// confused with it.
+/// Why a terminal failure was recorded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum DurableFailureReason {
     DeadlineExceeded,
+    ActivityFailed,
 }
 
 impl DurableFailureReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::DeadlineExceeded => "deadline_exceeded",
+            Self::ActivityFailed => "activity_failed",
         }
     }
 }
@@ -436,8 +452,10 @@ pub struct RecordedApproval {
     pub outcome: ApprovalOutcome,
 }
 
-/// Point-in-time view of one instance. `activity_count` counts executed
-/// activities. This slice has none, so a deadline or cancel leaves it at zero.
+/// Point-in-time view of one instance. `activity_count` counts completed
+/// activities. A wait-loop start with no PDCA program leaves it at zero.
+/// `usage` is rebuilt from recorded `llm_call` results and is not incremented
+/// again on replay.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DurableStatus {
     pub invocation_id: InvocationId,
@@ -455,6 +473,7 @@ pub struct DurableStatus {
     pub activity_count: u64,
     pub lease_held: bool,
     pub input_ref_digest: Option<ContentDigest>,
+    pub usage: DurableUsage,
 }
 
 /// Clean replay of every in-scope instance. A lease conflict or a diverging
@@ -635,5 +654,7 @@ impl InstalledDurableExecutor {
 
 #[cfg(test)]
 mod contract;
+#[cfg(test)]
+mod replay;
 #[cfg(test)]
 pub use contract::assert_durable_executor_contract;

@@ -14,6 +14,11 @@ use jiff::Timestamp;
 use parking_lot::Mutex;
 use serde::Serialize;
 
+use super::activity::{
+    execute_checkpoint, execute_llm_call, execute_pdca_step, planned_activities,
+    usage_from_llm_outputs, DurableLlmGateway, DurablePdcaProgram, DurableUsage,
+    LlmCallActivityOutput, LlmResultLedger, PlannedActivity, LLM_CALL_ACTIVITY,
+};
 use super::{
     claims_snapshot_digest, resume_history_digest, validate_durable_start, ApprovalOutcome,
     AttentionReason, ContentDigest, DurableCapabilities, DurableCapability, DurableError,
@@ -25,18 +30,28 @@ use crate::isolation::IsolationClaims;
 
 /// Process-local stand-in for the durable contract. Cloning shares the same
 /// history. `multi_node` cannot be advertised: this engine has no second node.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct MockDurableExecutor {
     capabilities: DurableCapabilities,
     inner: Arc<Mutex<MockInner>>,
 }
 
-#[derive(Debug)]
+impl std::fmt::Debug for MockDurableExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockDurableExecutor")
+            .field("capabilities", &self.capabilities)
+            .finish_non_exhaustive()
+    }
+}
+
 struct MockInner {
     instances: HashMap<InvocationId, Instance>,
     now: Timestamp,
     drift: bool,
     pause: Option<Arc<ResumePause>>,
+    gateway: Option<Arc<dyn DurableLlmGateway>>,
+    ledger: LlmResultLedger,
+    interrupt_after: Option<u64>,
     #[cfg(test)]
     resume_calls: u64,
 }
@@ -46,6 +61,7 @@ struct Instance {
     events: Vec<HistoryEvent>,
     lease_held: bool,
     attention: Option<AttentionReason>,
+    program: Option<DurablePdcaProgram>,
 }
 
 /// Test hook. The first waiter observes `entered` after the resume turn has
@@ -98,6 +114,13 @@ enum EventKind {
     DeadlineFired {
         at: Timestamp,
     },
+    ActivityCompleted {
+        name: String,
+        activity_id: String,
+        input: String,
+        output: String,
+        at: Timestamp,
+    },
     Completed {
         phase: RecordedTerminal,
         at: Timestamp,
@@ -116,6 +139,7 @@ enum PurgeDecision {
 enum RecordedTerminal {
     Cancelled,
     DeadlineExceeded,
+    Succeeded,
 }
 
 struct Fold {
@@ -132,6 +156,8 @@ struct Fold {
     input_ref_digest: Option<ContentDigest>,
     completed_at: Option<Timestamp>,
     activity_count: u64,
+    usage: DurableUsage,
+    completed_activity_ids: Vec<String>,
 }
 
 impl MockDurableExecutor {
@@ -159,6 +185,9 @@ impl MockDurableExecutor {
                 now: Timestamp::now(),
                 drift: false,
                 pause: None,
+                gateway: None,
+                ledger: LlmResultLedger::memory(),
+                interrupt_after: None,
                 #[cfg(test)]
                 resume_calls: 0,
             })),
@@ -210,6 +239,141 @@ impl MockDurableExecutor {
         self.inner.lock().drift = true;
     }
 
+    /// Install the gateway used by `llm_call` activities.
+    pub fn set_llm_gateway(&self, gateway: Arc<dyn DurableLlmGateway>) {
+        self.inner.lock().gateway = Some(gateway);
+    }
+
+    /// Stop a PDCA program after this many completed activities. Resume
+    /// continues from the recorded history.
+    #[cfg(test)]
+    pub fn interrupt_after_activities(&self, count: u64) {
+        self.inner.lock().interrupt_after = Some(count);
+    }
+
+    /// Start an invocation that runs `program` as PDCA and LLM activities.
+    pub async fn start_pdca(
+        &self,
+        request: DurableStart,
+        program: DurablePdcaProgram,
+    ) -> Result<DurableHandle, DurableError> {
+        self.ensure(true)?;
+        validate_durable_start(&request)?;
+        super::activity::validate_program(&program)?;
+        let now = self.now();
+        let handle = {
+            let mut guard = self.inner.lock();
+            if guard.instances.contains_key(&request.invocation_id) {
+                return Err(DurableError::AlreadyExists {
+                    id: request.invocation_id,
+                });
+            }
+            let run_id = uuid::Uuid::new_v4().hyphenated().to_string();
+            let started = started_event(&request, &run_id, now);
+            let events = project(&[started], now, false);
+            let id = request.invocation_id.clone();
+            guard.instances.insert(
+                id.clone(),
+                Instance {
+                    events,
+                    lease_held: false,
+                    attention: None,
+                    program: Some(program),
+                },
+            );
+            DurableHandle {
+                invocation_id: id,
+                run_id,
+                engine: Self::engine_identity(),
+            }
+        };
+        self.drive_pdca(&handle.invocation_id).await?;
+        Ok(handle)
+    }
+
+    async fn drive_pdca(&self, id: &InvocationId) -> Result<(), DurableError> {
+        let (program, request_digests, completed, interrupt_after, gateway, ledger) = {
+            let guard = self.inner.lock();
+            let instance = guard
+                .instances
+                .get(id)
+                .ok_or_else(|| DurableError::NotFound { id: id.clone() })?;
+            let Some(program) = instance.program.clone() else {
+                return Ok(());
+            };
+            let current = fold(&instance.events);
+            if !matches!(current.phase, DurablePhase::Running) {
+                return Ok(());
+            }
+            (
+                program,
+                (current.definition_digest, current.policy_digest),
+                current.completed_activity_ids,
+                guard.interrupt_after,
+                guard.gateway.clone(),
+                guard.ledger.clone(),
+            )
+        };
+        let planned = planned_activities(id, &program, &request_digests.0, &request_digests.1)?;
+        let mut completed_count = completed.len() as u64;
+        for activity in planned {
+            if completed.iter().any(|done| done == activity.activity_id()) {
+                continue;
+            }
+            if interrupt_after.is_some_and(|limit| completed_count >= limit) {
+                return Ok(());
+            }
+            let payload = activity.payload()?;
+            let output = match &activity {
+                PlannedActivity::PdcaStep(input) => execute_pdca_step(input),
+                PlannedActivity::Checkpoint(input) => execute_checkpoint(input),
+                PlannedActivity::LlmCall(input) => {
+                    let result = execute_llm_call(&ledger, gateway.as_deref(), input).await?;
+                    serde_json::to_string(&result).map_err(|_| DurableError::Engine {
+                        message: "failed to serialize llm_call result",
+                    })?
+                }
+            };
+            let now = self.now();
+            let mut guard = self.inner.lock();
+            let instance = guard
+                .instances
+                .get_mut(id)
+                .ok_or_else(|| DurableError::NotFound { id: id.clone() })?;
+            instance.events.push(HistoryEvent {
+                kind: EventKind::ActivityCompleted {
+                    name: activity.name().to_string(),
+                    activity_id: activity.activity_id().to_string(),
+                    input: payload,
+                    output,
+                    at: now,
+                },
+            });
+            completed_count = completed_count.saturating_add(1);
+        }
+        if interrupt_after.is_some_and(|limit| completed_count >= limit)
+            && completed_count < planned_len(&program)
+        {
+            return Ok(());
+        }
+        let now = self.now();
+        let mut guard = self.inner.lock();
+        if let Some(instance) = guard.instances.get_mut(id) {
+            let current = fold(&instance.events);
+            if matches!(current.phase, DurablePhase::Running)
+                && current.activity_count >= planned_len(&program)
+            {
+                instance.events.push(HistoryEvent {
+                    kind: EventKind::Completed {
+                        phase: RecordedTerminal::Succeeded,
+                        at: now,
+                    },
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn ensure(&self, mutating: bool) -> Result<(), DurableError> {
         let missing = self.capabilities.missing_required();
         if !missing.is_empty() {
@@ -258,6 +422,7 @@ impl DurableExecutor for MockDurableExecutor {
                 events,
                 lease_held: false,
                 attention: None,
+                program: None,
             },
         );
         Ok(DurableHandle {
@@ -360,8 +525,25 @@ impl DurableExecutor for MockDurableExecutor {
             pause.entered.notify_one();
             pause.release.notified().await;
         }
-        let mut guard = self.inner.lock();
-        guard.replay(&ids, now)
+        let replayed = {
+            let mut guard = self.inner.lock();
+            guard.replay(&ids, now)?
+        };
+        self.inner.lock().interrupt_after = None;
+        for id in &ids {
+            self.drive_pdca(id).await?;
+        }
+        let guard = self.inner.lock();
+        let mut pairs = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(instance) = guard.instances.get(&id) {
+                pairs.push((id.clone(), history_digest(&instance.events)));
+            }
+        }
+        Ok(ResumeReport {
+            history_digest: resume_history_digest(&pairs),
+            ..replayed
+        })
     }
 
     async fn purge(
@@ -646,7 +828,10 @@ fn fold(events: &[HistoryEvent]) -> Fold {
             .map(|value| ContentDigest::sha256(value.as_bytes())),
         completed_at: None,
         activity_count: 0,
+        usage: DurableUsage::default(),
+        completed_activity_ids: Vec::new(),
     };
+    let mut llm_outputs = Vec::new();
     for event in events.iter().skip(1) {
         match &event.kind {
             EventKind::Started { .. } => {}
@@ -674,17 +859,35 @@ fn fold(events: &[HistoryEvent]) -> Fold {
                     };
                 }
             }
+            EventKind::ActivityCompleted {
+                name,
+                activity_id,
+                output,
+                ..
+            } => {
+                if matches!(fold.phase, DurablePhase::Running) {
+                    fold.activity_count = fold.activity_count.saturating_add(1);
+                    fold.completed_activity_ids.push(activity_id.clone());
+                    if name == LLM_CALL_ACTIVITY {
+                        if let Ok(result) = serde_json::from_str::<LlmCallActivityOutput>(output) {
+                            llm_outputs.push(result);
+                        }
+                    }
+                }
+            }
             EventKind::Completed { phase, at } => {
                 fold.phase = match phase {
                     RecordedTerminal::Cancelled => DurablePhase::Cancelled,
                     RecordedTerminal::DeadlineExceeded => DurablePhase::Failed {
                         reason: DurableFailureReason::DeadlineExceeded,
                     },
+                    RecordedTerminal::Succeeded => DurablePhase::Succeeded,
                 };
                 fold.completed_at = Some(*at);
             }
         }
     }
+    fold.usage = usage_from_llm_outputs(&llm_outputs);
     fold
 }
 
@@ -710,7 +913,16 @@ fn status_of(id: &InvocationId, instance: &Instance) -> DurableStatus {
         activity_count: current.activity_count,
         lease_held: instance.lease_held,
         input_ref_digest: current.input_ref_digest,
+        usage: current.usage,
     }
+}
+
+fn planned_len(program: &DurablePdcaProgram) -> u64 {
+    program
+        .steps
+        .iter()
+        .map(|step| 2 + step.llm_calls.len() as u64)
+        .sum()
 }
 
 fn history_digest(events: &[HistoryEvent]) -> ContentDigest {
