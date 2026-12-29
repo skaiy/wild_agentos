@@ -20,6 +20,12 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::activity::{
+    execute_checkpoint, execute_llm_call, execute_pdca_step, planned_activities,
+    usage_from_llm_outputs, CheckpointActivityInput, DurableLlmGateway, DurablePdcaProgram,
+    LlmCallActivityInput, LlmCallActivityOutput, LlmResultLedger, PdcaStepActivityInput,
+    COMMIT_CHECKPOINT_ACTIVITY, LLM_CALL_ACTIVITY, PDCA_STEP_ACTIVITY, PHASE_SUCCEEDED,
+};
 use super::lock::{process_epoch, TenantRuntimeLock};
 use super::path::{tenant_durable_db, tenant_durable_dir, tenant_durable_lock};
 use super::{
@@ -46,6 +52,7 @@ const CANCEL_QUEUE: &str = "cancel";
 const APPROVAL_QUEUE: &str = "approval";
 const PHASE_CANCELLED: &str = "cancelled";
 const PHASE_DEADLINE: &str = "deadline_exceeded";
+const PHASE_ACTIVITY_FAILED: &str = "activity_failed";
 
 /// Open a tenant runtime only when claims are present.
 ///
@@ -144,6 +151,7 @@ pub struct DuroxideDurableExecutor {
     lock_path: PathBuf,
     inner: AsyncMutex<Option<RuntimeInner>>,
     leases: Mutex<HashSet<InvocationId>>,
+    gateway: Arc<Mutex<Option<Arc<dyn DurableLlmGateway>>>>,
     #[cfg(test)]
     pause: Mutex<Option<Arc<ResumePause>>>,
 }
@@ -176,6 +184,8 @@ struct InvocationInput {
     engine_name: String,
     engine_version: String,
     run_id: String,
+    #[serde(default)]
+    program: Option<DurablePdcaProgram>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -197,8 +207,94 @@ impl DuroxideDurableExecutor {
             lock_path,
             inner: AsyncMutex::new(None),
             leases: Mutex::new(HashSet::new()),
+            gateway: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             pause: Mutex::new(None),
+        })
+    }
+
+    /// Install the gateway used by `llm_call` activities.
+    pub fn set_llm_gateway(&self, gateway: Arc<dyn DurableLlmGateway>) {
+        *self.gateway.lock() = Some(gateway);
+    }
+
+    /// Start an invocation that runs `program` as PDCA and LLM activities.
+    pub async fn start_pdca(
+        &self,
+        request: DurableStart,
+        program: DurablePdcaProgram,
+    ) -> Result<DurableHandle, DurableError> {
+        super::activity::validate_program(&program)?;
+        self.start_with_program(request, Some(program)).await
+    }
+
+    async fn start_with_program(
+        &self,
+        request: DurableStart,
+        program: Option<DurablePdcaProgram>,
+    ) -> Result<DurableHandle, DurableError> {
+        validate_durable_start(&request)?;
+        let client = self.client().await?;
+        match client
+            .get_orchestration_status(request.invocation_id.as_str())
+            .await
+        {
+            Ok(OrchestrationStatus::NotFound) => {}
+            Ok(_) => {
+                return Err(DurableError::AlreadyExists {
+                    id: request.invocation_id,
+                });
+            }
+            Err(_) => {
+                return Err(DurableError::Engine {
+                    message: "failed to read durable instance status",
+                });
+            }
+        }
+        let run_id = uuid::Uuid::new_v4().hyphenated().to_string();
+        let has_program = program.is_some();
+        let input = InvocationInput {
+            claims_snapshot_digest: request.claims_snapshot_digest.as_str().to_string(),
+            definition_digest: request.definition_digest.as_str().to_string(),
+            policy_digest: request.policy_digest.as_str().to_string(),
+            deadline: request.deadline,
+            input_ref: request.input_ref.clone(),
+            workflow_name: request.workflow_name.clone(),
+            workflow_compatibility_version: request.workflow_compatibility_version,
+            engine_name: DUROXIDE_ENGINE_NAME.to_string(),
+            engine_version: DUROXIDE_ENGINE_VERSION.to_string(),
+            run_id: run_id.clone(),
+            program,
+        };
+        let payload = serde_json::to_string(&input).map_err(|_| DurableError::Engine {
+            message: "failed to serialize durable start",
+        })?;
+        client
+            .start_orchestration_versioned(
+                request.invocation_id.as_str(),
+                INVOCATION_WORKFLOW_NAME,
+                "1.0.0",
+                payload,
+            )
+            .await
+            .map_err(|_| DurableError::Engine {
+                message: "failed to start durable instance",
+            })?;
+        let status = self.wait_until_visible(&request.invocation_id).await?;
+        if has_program
+            || request
+                .deadline
+                .is_some_and(|deadline| deadline <= Timestamp::now())
+        {
+            self.wait_until(&request.invocation_id, |status| status.phase.is_terminal())
+                .await?;
+        } else {
+            let _ = status;
+        }
+        Ok(DurableHandle {
+            invocation_id: request.invocation_id,
+            run_id,
+            engine: Self::engine_identity(),
         })
     }
 
@@ -268,7 +364,11 @@ impl DuroxideDurableExecutor {
                 message: "failed to open tenant durable sqlite",
             })?;
         let store = Arc::new(store);
-        let activities = ActivityRegistry::builder().build();
+        let tenant_dir = self.db_path.parent().ok_or(DurableError::Engine {
+            message: "tenant durable sqlite path has no parent",
+        })?;
+        let ledger = LlmResultLedger::open_in_tenant_dir(tenant_dir)?;
+        let activities = activity_registry(Arc::clone(&self.gateway), ledger);
         let orchestrations = OrchestrationRegistry::builder()
             .register(INVOCATION_WORKFLOW_NAME, invocation_orchestration)
             .build();
@@ -366,66 +466,7 @@ impl DurableExecutor for DuroxideDurableExecutor {
     }
 
     async fn start(&self, request: DurableStart) -> Result<DurableHandle, DurableError> {
-        validate_durable_start(&request)?;
-        let client = self.client().await?;
-        match client
-            .get_orchestration_status(request.invocation_id.as_str())
-            .await
-        {
-            Ok(OrchestrationStatus::NotFound) => {}
-            Ok(_) => {
-                return Err(DurableError::AlreadyExists {
-                    id: request.invocation_id,
-                });
-            }
-            Err(_) => {
-                return Err(DurableError::Engine {
-                    message: "failed to read durable instance status",
-                });
-            }
-        }
-        let run_id = uuid::Uuid::new_v4().hyphenated().to_string();
-        let input = InvocationInput {
-            claims_snapshot_digest: request.claims_snapshot_digest.as_str().to_string(),
-            definition_digest: request.definition_digest.as_str().to_string(),
-            policy_digest: request.policy_digest.as_str().to_string(),
-            deadline: request.deadline,
-            input_ref: request.input_ref.clone(),
-            workflow_name: request.workflow_name.clone(),
-            workflow_compatibility_version: request.workflow_compatibility_version,
-            engine_name: DUROXIDE_ENGINE_NAME.to_string(),
-            engine_version: DUROXIDE_ENGINE_VERSION.to_string(),
-            run_id: run_id.clone(),
-        };
-        let payload = serde_json::to_string(&input).map_err(|_| DurableError::Engine {
-            message: "failed to serialize durable start",
-        })?;
-        client
-            .start_orchestration_versioned(
-                request.invocation_id.as_str(),
-                INVOCATION_WORKFLOW_NAME,
-                "1.0.0",
-                payload,
-            )
-            .await
-            .map_err(|_| DurableError::Engine {
-                message: "failed to start durable instance",
-            })?;
-        let status = self.wait_until_visible(&request.invocation_id).await?;
-        if request
-            .deadline
-            .is_some_and(|deadline| deadline <= Timestamp::now())
-        {
-            self.wait_until(&request.invocation_id, |status| status.phase.is_terminal())
-                .await?;
-        } else {
-            let _ = status;
-        }
-        Ok(DurableHandle {
-            invocation_id: request.invocation_id,
-            run_id,
-            engine: Self::engine_identity(),
-        })
+        self.start_with_program(request, None).await
     }
 
     async fn signal(&self, id: &InvocationId, signal: DurableSignal) -> Result<(), DurableError> {
@@ -635,6 +676,9 @@ async fn invocation_orchestration(
 ) -> Result<String, String> {
     let start: InvocationInput =
         serde_json::from_str(&input).map_err(|error| format!("invalid durable start: {error}"))?;
+    if let Some(program) = start.program.clone() {
+        return run_pdca_program(&ctx, &start, &program).await;
+    }
     loop {
         if let Some(deadline) = start.deadline {
             let now = ctx.utc_now().await?;
@@ -663,6 +707,62 @@ async fn invocation_orchestration(
             }
         }
     }
+}
+
+async fn run_pdca_program(
+    ctx: &OrchestrationContext,
+    start: &InvocationInput,
+    program: &DurablePdcaProgram,
+) -> Result<String, String> {
+    let invocation_id = InvocationId::new(ctx.instance_id())
+        .map_err(|error| format!("invalid invocation id: {error}"))?;
+    let definition = ContentDigest::parse(&start.definition_digest)
+        .map_err(|error| format!("invalid definition digest: {error}"))?;
+    let policy = ContentDigest::parse(&start.policy_digest)
+        .map_err(|error| format!("invalid policy digest: {error}"))?;
+    let planned = planned_activities(&invocation_id, program, &definition, &policy)
+        .map_err(|error| error.to_string())?;
+    for activity in planned {
+        let payload = activity.payload().map_err(|error| error.to_string())?;
+        ctx.schedule_activity(activity.name(), payload).await?;
+    }
+    Ok(PHASE_SUCCEEDED.to_string())
+}
+
+fn activity_registry(
+    gateway: Arc<Mutex<Option<Arc<dyn DurableLlmGateway>>>>,
+    ledger: LlmResultLedger,
+) -> ActivityRegistry {
+    let llm_ledger = ledger.clone();
+    ActivityRegistry::builder()
+        .register(PDCA_STEP_ACTIVITY, |_ctx, input: String| async move {
+            let parsed: PdcaStepActivityInput = serde_json::from_str(&input)
+                .map_err(|error| format!("invalid pdca_step input: {error}"))?;
+            Ok(execute_pdca_step(&parsed))
+        })
+        .register(
+            COMMIT_CHECKPOINT_ACTIVITY,
+            |_ctx, input: String| async move {
+                let parsed: CheckpointActivityInput = serde_json::from_str(&input)
+                    .map_err(|error| format!("invalid commit_checkpoint input: {error}"))?;
+                Ok(execute_checkpoint(&parsed))
+            },
+        )
+        .register(LLM_CALL_ACTIVITY, move |_ctx, input: String| {
+            let ledger = llm_ledger.clone();
+            let gateway = Arc::clone(&gateway);
+            async move {
+                let parsed: LlmCallActivityInput = serde_json::from_str(&input)
+                    .map_err(|error| format!("invalid llm_call input: {error}"))?;
+                let installed = gateway.lock().clone();
+                let output = execute_llm_call(&ledger, installed.as_deref(), &parsed)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                serde_json::to_string(&output)
+                    .map_err(|error| format!("failed to serialize llm_call output: {error}"))
+            }
+        })
+        .build()
 }
 
 fn record_approval(ctx: &OrchestrationContext, payload: &str) -> Result<(), String> {
@@ -769,6 +869,7 @@ async fn project_status(
     let approvals = approvals_from_history(&history);
     let phase = phase_from_engine(&engine_status, &history);
     let history_digest = history_digest(&history);
+    let llm_outputs = llm_outputs_from_history(&history);
     Ok(DurableStatus {
         invocation_id: id.clone(),
         run_id: input.run_id,
@@ -785,13 +886,60 @@ async fn project_status(
         deadline: input.deadline,
         approvals,
         history_digest,
-        activity_count: 0,
+        activity_count: activity_count_from_history(&history),
         lease_held,
         input_ref_digest: input
             .input_ref
             .as_ref()
             .map(|value| ContentDigest::sha256(value.as_bytes())),
+        usage: usage_from_llm_outputs(&llm_outputs),
     })
+}
+
+fn scheduled_activity_name(
+    history: &[duroxide::Event],
+    source_event_id: Option<u64>,
+) -> Option<&str> {
+    let source = source_event_id?;
+    history.iter().find_map(|event| match &event.kind {
+        EventKind::ActivityScheduled { name, .. } if event.event_id == source => {
+            Some(name.as_str())
+        }
+        _ => None,
+    })
+}
+
+fn is_wao_activity(name: &str) -> bool {
+    matches!(
+        name,
+        PDCA_STEP_ACTIVITY | LLM_CALL_ACTIVITY | COMMIT_CHECKPOINT_ACTIVITY
+    )
+}
+
+fn activity_count_from_history(history: &[duroxide::Event]) -> u64 {
+    history
+        .iter()
+        .filter(|event| {
+            matches!(event.kind, EventKind::ActivityCompleted { .. })
+                && scheduled_activity_name(history, event.source_event_id)
+                    .is_some_and(is_wao_activity)
+        })
+        .count() as u64
+}
+
+fn llm_outputs_from_history(history: &[duroxide::Event]) -> Vec<LlmCallActivityOutput> {
+    history
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::ActivityCompleted { result }
+                if scheduled_activity_name(history, event.source_event_id)
+                    == Some(LLM_CALL_ACTIVITY) =>
+            {
+                serde_json::from_str::<LlmCallActivityOutput>(result).ok()
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn started_input(history: &[duroxide::Event]) -> Option<InvocationInput> {
@@ -828,6 +976,14 @@ fn phase_from_engine(status: &OrchestrationStatus, history: &[duroxide::Event]) 
                 reason: DurableFailureReason::DeadlineExceeded,
             }
         }
+        OrchestrationStatus::Completed { output, .. } if output == PHASE_SUCCEEDED => {
+            DurablePhase::Succeeded
+        }
+        OrchestrationStatus::Completed { output, .. } if output == PHASE_ACTIVITY_FAILED => {
+            DurablePhase::Failed {
+                reason: DurableFailureReason::ActivityFailed,
+            }
+        }
         OrchestrationStatus::Failed { .. } => {
             if history.iter().any(|event| {
                 matches!(
@@ -836,6 +992,13 @@ fn phase_from_engine(status: &OrchestrationStatus, history: &[duroxide::Event]) 
                 )
             }) {
                 DurablePhase::Cancelled
+            } else if history
+                .iter()
+                .any(|event| matches!(event.kind, EventKind::ActivityFailed { .. }))
+            {
+                DurablePhase::Failed {
+                    reason: DurableFailureReason::ActivityFailed,
+                }
             } else {
                 DurablePhase::Failed {
                     reason: DurableFailureReason::DeadlineExceeded,
@@ -1126,5 +1289,78 @@ mod tests {
         })
         .await;
         assert!(!dirs.lock().is_empty());
+    }
+
+    fn llm_program() -> crate::core::durable::DurablePdcaProgram {
+        crate::core::durable::DurablePdcaProgram::plan_llm(crate::core::durable::LlmCallSpec {
+            model: "mock-model".to_string(),
+            prompt: "plan the work".to_string(),
+            tool_schema_digest: ContentDigest::sha256(b"tools-v1"),
+            temperature_milli: Some(0),
+        })
+    }
+
+    #[tokio::test]
+    async fn duroxide_mock_gateway_counts_usage_once_after_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = TenantDurableRegistry::new(root.path());
+        let claims = owner();
+        let gateway = Arc::new(crate::core::durable::MockLlmGateway::new("planned", 11, 7));
+        let exec = open_tenant_runtime(&registry, Some(&claims)).await.unwrap();
+        exec.set_llm_gateway(gateway.clone());
+        let start = request("inv_duro_usage", &claims);
+        exec.start_pdca(start.clone(), llm_program()).await.unwrap();
+        let first = exec.query_status(&start.invocation_id).await.unwrap();
+        assert_eq!(first.phase, DurablePhase::Succeeded);
+        assert_eq!(
+            first.usage,
+            crate::core::durable::DurableUsage {
+                llm_calls: 1,
+                input_tokens: 11,
+                output_tokens: 7,
+            }
+        );
+        assert_eq!(gateway.calls(), 1);
+        let digest = first.history_digest.clone();
+        registry.close_all().await;
+
+        let reopened = TenantDurableRegistry::new(root.path());
+        let exec = open_tenant_runtime(&reopened, Some(&claims)).await.unwrap();
+        exec.set_llm_gateway(gateway.clone());
+        exec.resume_all_for_tenant(&claims).await.unwrap();
+        let after = exec.query_status(&start.invocation_id).await.unwrap();
+        assert_eq!(after.phase, DurablePhase::Succeeded);
+        assert_eq!(after.usage, first.usage);
+        assert_eq!(after.history_digest, digest);
+        assert_eq!(gateway.calls(), 1);
+        assert!(root.path().join("acme").join("llm-ledger.json").exists());
+        assert!(!root
+            .path()
+            .join(claims_snapshot_digest(&claims).as_str())
+            .exists());
+        reopened.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn duroxide_llm_replay_follows_the_determinism_contract() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = TenantDurableRegistry::new(root.path());
+        let claims = owner();
+        let gateway = Arc::new(crate::core::durable::MockLlmGateway::new("planned", 11, 7));
+        let exec = open_tenant_runtime(&registry, Some(&claims)).await.unwrap();
+        exec.set_llm_gateway(gateway.clone());
+        let start = request("inv_duro_replay", &claims);
+        exec.start_pdca(start.clone(), llm_program()).await.unwrap();
+        let before = exec.query_status(&start.invocation_id).await.unwrap();
+        assert_eq!(before.phase, DurablePhase::Succeeded);
+        assert!(before.activity_count > 0);
+        let first = exec.resume_all_for_tenant(&claims).await.unwrap();
+        let second = exec.resume_all_for_tenant(&claims).await.unwrap();
+        assert_eq!(first.history_digest, second.history_digest);
+        let after = exec.query_status(&start.invocation_id).await.unwrap();
+        assert_eq!(after.history_digest, before.history_digest);
+        assert_eq!(after.usage, before.usage);
+        assert_eq!(gateway.calls(), 1);
+        registry.close_all().await;
     }
 }
