@@ -14,6 +14,10 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use super::side_effect::{
+    tool_activity_id, tool_arguments_digest, validate_tool_spec, ToolCallActivityInput,
+    ToolCallSpec, TOOL_CALL_ACTIVITY,
+};
 use super::{ContentDigest, DurableError, InvocationId, MAX_HISTORY_RECORD_BYTES};
 use crate::core::sa::PdcaStepKind;
 use crate::utils::secret_scan::contains_plaintext_secret;
@@ -39,11 +43,13 @@ pub struct LlmCallSpec {
     pub temperature_milli: Option<i32>,
 }
 
-/// One PDCA step and the LLM calls that belong to it.
+/// One PDCA step and the LLM and tool calls that belong to it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DurablePdcaStep {
     pub step: PdcaStepKind,
     pub llm_calls: Vec<LlmCallSpec>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallSpec>,
 }
 
 /// Program executed by the invocation orchestration.
@@ -60,18 +66,50 @@ impl DurablePdcaProgram {
                 DurablePdcaStep {
                     step: PdcaStepKind::Plan,
                     llm_calls: vec![call],
+                    tool_calls: Vec::new(),
                 },
                 DurablePdcaStep {
                     step: PdcaStepKind::Do,
                     llm_calls: Vec::new(),
+                    tool_calls: Vec::new(),
                 },
                 DurablePdcaStep {
                     step: PdcaStepKind::Check,
                     llm_calls: Vec::new(),
+                    tool_calls: Vec::new(),
                 },
                 DurablePdcaStep {
                     step: PdcaStepKind::Act,
                     llm_calls: Vec::new(),
+                    tool_calls: Vec::new(),
+                },
+            ],
+        }
+    }
+
+    /// Plan, Do, Check, Act, with the given tool call on Do only.
+    pub fn do_tool(call: ToolCallSpec) -> Self {
+        Self {
+            steps: vec![
+                DurablePdcaStep {
+                    step: PdcaStepKind::Plan,
+                    llm_calls: Vec::new(),
+                    tool_calls: Vec::new(),
+                },
+                DurablePdcaStep {
+                    step: PdcaStepKind::Do,
+                    llm_calls: Vec::new(),
+                    tool_calls: vec![call],
+                },
+                DurablePdcaStep {
+                    step: PdcaStepKind::Check,
+                    llm_calls: Vec::new(),
+                    tool_calls: Vec::new(),
+                },
+                DurablePdcaStep {
+                    step: PdcaStepKind::Act,
+                    llm_calls: Vec::new(),
+                    tool_calls: Vec::new(),
                 },
             ],
         }
@@ -398,6 +436,18 @@ pub fn planned_activities(
                 policy_digest: policy_digest.clone(),
             }));
         }
+        for (call_index, call) in step.tool_calls.iter().enumerate() {
+            let activity_id = tool_activity_id(step.step, step_index, call_index);
+            planned.push(PlannedActivity::ToolCall(ToolCallActivityInput {
+                invocation_id: invocation_id.as_str().to_string(),
+                activity_id,
+                step: step.step,
+                tool_name: call.tool_name.clone(),
+                arguments_digest: tool_arguments_digest(&call.arguments_json),
+                arguments_json: call.arguments_json.clone(),
+                sandbox: call.sandbox,
+            }));
+        }
         planned.push(PlannedActivity::Checkpoint(CheckpointActivityInput {
             invocation_id: invocation_id.as_str().to_string(),
             activity_id: checkpoint_activity_id(step.step, step_index),
@@ -411,6 +461,7 @@ pub fn planned_activities(
 pub enum PlannedActivity {
     PdcaStep(PdcaStepActivityInput),
     LlmCall(LlmCallActivityInput),
+    ToolCall(ToolCallActivityInput),
     Checkpoint(CheckpointActivityInput),
 }
 
@@ -419,6 +470,7 @@ impl PlannedActivity {
         match self {
             Self::PdcaStep(_) => PDCA_STEP_ACTIVITY,
             Self::LlmCall(_) => LLM_CALL_ACTIVITY,
+            Self::ToolCall(_) => TOOL_CALL_ACTIVITY,
             Self::Checkpoint(_) => COMMIT_CHECKPOINT_ACTIVITY,
         }
     }
@@ -427,6 +479,7 @@ impl PlannedActivity {
         match self {
             Self::PdcaStep(input) => &input.activity_id,
             Self::LlmCall(input) => &input.activity_id,
+            Self::ToolCall(input) => &input.activity_id,
             Self::Checkpoint(input) => &input.activity_id,
         }
     }
@@ -435,6 +488,7 @@ impl PlannedActivity {
         let payload = match self {
             Self::PdcaStep(input) => serde_json::to_string(input),
             Self::LlmCall(input) => serde_json::to_string(input),
+            Self::ToolCall(input) => serde_json::to_string(input),
             Self::Checkpoint(input) => serde_json::to_string(input),
         }
         .map_err(|_| DurableError::Engine {
@@ -478,6 +532,9 @@ pub fn validate_program(program: &DurablePdcaProgram) -> Result<(), DurableError
         }
         for call in &step.llm_calls {
             validate_llm_spec(call)?;
+        }
+        for call in &step.tool_calls {
+            validate_tool_spec(call)?;
         }
     }
     Ok(())

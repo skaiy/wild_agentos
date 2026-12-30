@@ -41,7 +41,7 @@ runtime 内运行。每个租户一个 SQLite 文件。路径只由已验证的
 | `src/api/http/invocations_execution.rs` | 执行桥从持久化 invocation 字段重建已验证 claims；使用进程内 FIFO 准入；启动任务；执行 deadline、预算；取消注册表只在内存。 | 没有持久实例历史、回放或重启安全的取消信号。 |
 | `src/api/http/invocations_enforcement.rs` | 全局、租户、scope 的运行上限和 deadline watcher 都在进程内。 | 恢复必须重新申请槽位；重启后不能信任旧计数。 |
 | `src/memory/l0_store.rs` | `TenantL0Registry` 每进程、每租户共享一个可写 redb handle；键由 claims 生成。redb 文件锁阻止第二次打开。 | 副作用账本必须复用此 claims-scoped handle。 |
-| `src/tools/tool_executor/mod.rs` | `register` 接收名称、描述、JSON schema、handler、角色；`execute_guarded` 执行 advertised-tool、安全、角色策略门。 | 工具注册表目前没有逐工具重放策略元数据。 |
+| `src/tools/tool_executor/mod.rs` | `register` 接收名称、描述、JSON schema、handler、角色；`execute_guarded` 执行 advertised-tool、安全、角色策略门。工具可声明 `side_effect` 为 `replay_safe`、`reconcile` 或 `never_replay`。 | 未声明工具按 `never_replay` 恢复。沙箱执行按 `never_replay`。 |
 | `src/worker/task_queue.rs` | 使用以调用方传入文件路径为根的 `yaque` sender/receiver。 | 旧文档称它“只在内存”已不准确；但它仍不是 Invocation 恢复权威或 PDCA 回放日志。 |
 
 当前没有 `resume_on_restart` 或 `resume_max_age` 配置。`src/` 里也没有

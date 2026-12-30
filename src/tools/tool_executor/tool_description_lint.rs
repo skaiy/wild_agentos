@@ -263,6 +263,7 @@ mod tests {
                 "required": ["path"]
             }),
             allowed_roles: vec![],
+            side_effect: None,
         }
     }
 

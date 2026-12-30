@@ -19,6 +19,7 @@ use crate::tools::builtin::knowledge;
 use crate::tools::builtin::ontology_tools;
 use crate::tools::builtin::permissions::{PermissionMode, PermissionOutcome, PermissionPolicy};
 use crate::tools::builtin::rag;
+use crate::tools::replay_policy::{ReconcileProof, SideEffectPolicy};
 use crate::tools::skill_registry::SkillRegistry;
 use crate::tools::tool_groups::{ActivatedTools, ToolGroupManager};
 use crate::tools::workspace_monitor::{FileState, WorkspaceMonitor};
@@ -205,6 +206,11 @@ pub struct ToolSearchInput {
 }
 type ToolFn =
     Arc<dyn Fn(Value) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>> + Send + Sync>;
+type ToolReconcileFn = Arc<
+    dyn Fn(Value) -> Pin<Box<dyn Future<Output = Result<ReconcileProof, String>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// Stable error contract for callers of the tool-execution boundary.
 ///
@@ -252,6 +258,10 @@ pub struct ToolExecutor {
     tools: HashMap<String, ToolFn>,
     tool_descriptions: Vec<ToolDescription>,
     description_indices: HashMap<String, usize>,
+    /// Declared replay policy. A missing entry is undeclared and recovers as
+    /// [`SideEffectPolicy::NeverReplay`].
+    side_effects: HashMap<String, SideEffectPolicy>,
+    reconcile_handlers: HashMap<String, ToolReconcileFn>,
     micro_description_order: VecDeque<String>,
     builtin_tool_names: BTreeSet<String>,
     registering_builtins: bool,
@@ -340,6 +350,8 @@ pub struct ToolDescription {
     pub description: String,
     pub parameters: Value,
     pub allowed_roles: Vec<String>, // empty = all roles allowed
+    /// Declared replay policy. `None` means undeclared (`never_replay`).
+    pub side_effect: Option<SideEffectPolicy>,
 }
 
 impl Default for ToolExecutor {
@@ -357,6 +369,8 @@ impl ToolExecutor {
             tools: HashMap::new(),
             tool_descriptions: Vec::new(),
             description_indices: HashMap::new(),
+            side_effects: HashMap::new(),
+            reconcile_handlers: HashMap::new(),
             micro_description_order: VecDeque::new(),
             builtin_tool_names: BTreeSet::new(),
             registering_builtins: false,
@@ -373,6 +387,7 @@ impl ToolExecutor {
             shared_skill_registry: Arc::new(parking_lot::RwLock::new(None)),
         };
         exe.register_builtins();
+        exe.declare_builtin_side_effects();
         exe
     }
 
@@ -1241,6 +1256,125 @@ impl ToolExecutor {
         self.register_handler(name, description, parameters, handler, allowed_roles);
     }
 
+    /// Register a tool and declare its replay policy.
+    pub fn register_with_side_effect(
+        &mut self,
+        name: &str,
+        description: &str,
+        parameters: Value,
+        handler: ToolFn,
+        allowed_roles: &[&str],
+        side_effect: SideEffectPolicy,
+    ) {
+        self.register(name, description, parameters, handler, allowed_roles);
+        self.declare_side_effect(name, side_effect);
+    }
+
+    /// Record replay-policy metadata for a registered tool.
+    pub fn declare_side_effect(&mut self, name: &str, policy: SideEffectPolicy) {
+        self.side_effects.insert(name.to_string(), policy);
+        if let Some(&index) = self.description_indices.get(name) {
+            self.tool_descriptions[index].side_effect = Some(policy);
+        }
+    }
+
+    /// Declared policy, or `None` when the tool never declared one.
+    pub fn declared_side_effect(&self, name: &str) -> Option<SideEffectPolicy> {
+        self.side_effects.get(name).copied()
+    }
+
+    /// Effective recovery policy. Undeclared tools are `never_replay`.
+    pub fn side_effect_policy(&self, name: &str) -> SideEffectPolicy {
+        self.declared_side_effect(name)
+            .unwrap_or(SideEffectPolicy::NeverReplay)
+    }
+
+    /// Install the authoritative reconcile operation for a `reconcile` tool.
+    pub fn set_reconcile_handler<F, Fut>(&mut self, name: &str, handler: F)
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<ReconcileProof, String>> + Send + 'static,
+    {
+        self.reconcile_handlers.insert(
+            name.to_string(),
+            Arc::new(move |input| Box::pin(handler(input))),
+        );
+    }
+
+    /// Run the tool's reconcile operation. A missing handler is `Unknown`.
+    pub async fn reconcile_tool(
+        &self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<ReconcileProof, crate::core::durable::DurableError> {
+        let Some(handler) = self.reconcile_handlers.get(name) else {
+            return Ok(ReconcileProof::Unknown);
+        };
+        handler(arguments)
+            .await
+            .map_err(|_| crate::core::durable::DurableError::Engine {
+                message: "tool reconcile failed",
+            })
+    }
+
+    fn declare_builtin_side_effects(&mut self) {
+        const REPLAY_SAFE: &[&str] = &[
+            "glob_search",
+            "grep_search",
+            "tool_search",
+            "file_read",
+            "file_list",
+            "workspace_status",
+            "web_search",
+            "web_fetch",
+            "rag_search",
+            "rag_chunk",
+            "knowledge_list",
+            "knowledge_search",
+            "knowledge_query",
+            "kg_search",
+            "kb_vector_search",
+            "knowledge_neighbors",
+            "read_agent_output",
+            "ontology_lint_turtle",
+            "ontology_diff_turtle",
+            "ontology_validate_turtle",
+            "ontology_validate_shacl",
+            "ontology_reason",
+        ];
+        const NEVER_REPLAY: &[&str] = &[
+            "bash",
+            "powershell",
+            "file_write",
+            "file_edit",
+            "http_request",
+            "rag_index",
+            "knowledge_import_file",
+            "knowledge_import_url",
+            "knowledge_import_directory",
+            "knowledge_import_json",
+            "knowledge_delete",
+            "knowledge_update",
+            "knowledge_extract",
+            "knowledge_extract_code",
+            "knowledge_bridge",
+            "create_skill",
+            "convert_skill",
+            "ontology_register",
+            "llm_chat",
+        ];
+        for name in REPLAY_SAFE {
+            if self.tools.contains_key(*name) {
+                self.declare_side_effect(name, SideEffectPolicy::ReplaySafe);
+            }
+        }
+        for name in NEVER_REPLAY {
+            if self.tools.contains_key(*name) {
+                self.declare_side_effect(name, SideEffectPolicy::NeverReplay);
+            }
+        }
+    }
+
     fn register_handler(
         &mut self,
         name: &str,
@@ -1258,6 +1392,7 @@ impl ToolExecutor {
                 description: description.to_string(),
                 parameters: parameters.clone(),
                 allowed_roles: roles.clone(),
+                side_effect: self.side_effects.get(name).copied(),
             };
             let violations = tool_description_lint::lint_tool(&candidate);
             if !violations.is_empty() {
@@ -1275,6 +1410,7 @@ impl ToolExecutor {
             existing.description = description.to_string();
             existing.parameters = parameters;
             existing.allowed_roles = roles;
+            existing.side_effect = self.side_effects.get(name).copied();
         } else {
             self.description_indices
                 .insert(name.to_string(), self.tool_descriptions.len());
@@ -1283,6 +1419,7 @@ impl ToolExecutor {
                 description: description.to_string(),
                 parameters,
                 allowed_roles: roles,
+                side_effect: self.side_effects.get(name).copied(),
             });
             if Self::is_micro_tool_name(name) {
                 self.micro_description_order.push_back(name.to_string());
@@ -1292,7 +1429,9 @@ impl ToolExecutor {
                         .pop_front()
                         .and_then(|oldest| self.description_indices.remove(&oldest))
                     {
-                        self.tool_descriptions.remove(pos);
+                        let retired = self.tool_descriptions.remove(pos);
+                        self.side_effects.remove(&retired.name);
+                        self.reconcile_handlers.remove(&retired.name);
                         // Capped micro-tools are appended after resident tools.
                         // Repair only the shifted tail when retiring the oldest.
                         for (index, tool) in self.tool_descriptions.iter().enumerate().skip(pos) {

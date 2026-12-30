@@ -4,6 +4,7 @@ pub mod mcp;
 pub mod mcp_client;
 pub mod process_env;
 pub mod prompt_registry;
+pub mod replay_policy;
 pub mod sharing;
 pub mod sharing_audit;
 pub mod skill_pipeline;
@@ -24,6 +25,7 @@ pub use mcp::{
     MCPTool, MCPToolRegistry, ToolHandler,
 };
 pub use prompt_registry::PromptRegistry;
+pub use replay_policy::{effective_side_effect_policy, ReconcileProof, SideEffectPolicy};
 pub use sharing::{
     ContextInjector, Permission, ShareRequest, ShareResponse, ShareType, SharedReference,
     SharingProtocol,
