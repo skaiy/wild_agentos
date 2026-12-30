@@ -19,6 +19,9 @@ use super::activity::{
     usage_from_llm_outputs, DurableLlmGateway, DurablePdcaProgram, DurableUsage,
     LlmCallActivityOutput, LlmResultLedger, PlannedActivity, LLM_CALL_ACTIVITY,
 };
+use super::side_effect::{
+    execute_tool_call, DurableToolRuntime, SideEffectLedger, ToolCallDecision, ToolCallFault,
+};
 use super::{
     claims_snapshot_digest, resume_history_digest, validate_durable_start, ApprovalOutcome,
     AttentionReason, ContentDigest, DurableCapabilities, DurableCapability, DurableError,
@@ -51,7 +54,10 @@ struct MockInner {
     pause: Option<Arc<ResumePause>>,
     gateway: Option<Arc<dyn DurableLlmGateway>>,
     ledger: LlmResultLedger,
+    tools: Option<Arc<dyn DurableToolRuntime>>,
+    side_effects: Option<SideEffectLedger>,
     interrupt_after: Option<u64>,
+    tool_fault: Option<ToolCallFault>,
     #[cfg(test)]
     resume_calls: u64,
 }
@@ -187,7 +193,10 @@ impl MockDurableExecutor {
                 pause: None,
                 gateway: None,
                 ledger: LlmResultLedger::memory(),
+                tools: None,
+                side_effects: None,
                 interrupt_after: None,
+                tool_fault: None,
                 #[cfg(test)]
                 resume_calls: 0,
             })),
@@ -244,6 +253,23 @@ impl MockDurableExecutor {
         self.inner.lock().gateway = Some(gateway);
     }
 
+    /// Install the runtime used by `tool_call` activities.
+    pub fn set_tool_runtime(&self, runtime: Arc<dyn DurableToolRuntime>) {
+        self.inner.lock().tools = Some(runtime);
+    }
+
+    /// Install the claims-scoped L0 side-effect ledger.
+    pub fn set_side_effect_ledger(&self, ledger: SideEffectLedger) {
+        self.inner.lock().side_effects = Some(ledger);
+    }
+
+    /// Stop the next tool call after intent or after execution, without
+    /// recording the activity as complete.
+    #[cfg(test)]
+    pub fn interrupt_tool(&self, fault: ToolCallFault) {
+        self.inner.lock().tool_fault = Some(fault);
+    }
+
     /// Stop a PDCA program after this many completed activities. Resume
     /// continues from the recorded history.
     #[cfg(test)]
@@ -292,7 +318,17 @@ impl MockDurableExecutor {
     }
 
     async fn drive_pdca(&self, id: &InvocationId) -> Result<(), DurableError> {
-        let (program, request_digests, completed, interrupt_after, gateway, ledger) = {
+        let (
+            program,
+            request_digests,
+            completed,
+            interrupt_after,
+            gateway,
+            ledger,
+            tools,
+            side_effects,
+            tool_fault,
+        ) = {
             let guard = self.inner.lock();
             let instance = guard
                 .instances
@@ -301,6 +337,9 @@ impl MockDurableExecutor {
             let Some(program) = instance.program.clone() else {
                 return Ok(());
             };
+            if instance.attention.is_some() {
+                return Ok(());
+            }
             let current = fold(&instance.events);
             if !matches!(current.phase, DurablePhase::Running) {
                 return Ok(());
@@ -312,6 +351,9 @@ impl MockDurableExecutor {
                 guard.interrupt_after,
                 guard.gateway.clone(),
                 guard.ledger.clone(),
+                guard.tools.clone(),
+                guard.side_effects.clone(),
+                guard.tool_fault,
             )
         };
         let planned = planned_activities(id, &program, &request_digests.0, &request_digests.1)?;
@@ -332,6 +374,32 @@ impl MockDurableExecutor {
                     serde_json::to_string(&result).map_err(|_| DurableError::Engine {
                         message: "failed to serialize llm_call result",
                     })?
+                }
+                PlannedActivity::ToolCall(input) => {
+                    let Some(side_effects) = side_effects.as_ref() else {
+                        return Err(DurableError::Engine {
+                            message: "tool_call requires a claims-scoped side-effect ledger",
+                        });
+                    };
+                    match execute_tool_call(side_effects, tools.as_deref(), input, tool_fault)
+                        .await?
+                    {
+                        ToolCallDecision::Interrupted => {
+                            self.inner.lock().tool_fault = None;
+                            return Ok(());
+                        }
+                        ToolCallDecision::NeedsHumanReview => {
+                            let mut guard = self.inner.lock();
+                            if let Some(instance) = guard.instances.get_mut(id) {
+                                instance.attention = Some(AttentionReason::UnknownSideEffect);
+                            }
+                            return Ok(());
+                        }
+                        ToolCallDecision::Completed(result) => serde_json::to_string(&result)
+                            .map_err(|_| DurableError::Engine {
+                                message: "failed to serialize tool_call result",
+                            })?,
+                    }
                 }
             };
             let now = self.now();
@@ -479,21 +547,29 @@ impl DurableExecutor for MockDurableExecutor {
         let now = self.now();
         let (ids, pause) = {
             let mut guard = self.inner.lock();
-            let ids = guard.ids_for_digest(&digest);
+            let mut ids = guard.ids_for_digest(&digest);
             if ids.is_empty() {
                 return Ok(ResumeReport::empty());
             }
             if let Some(id) = ids
                 .iter()
                 .find(|id| {
-                    guard
-                        .instances
-                        .get(*id)
-                        .is_some_and(|instance| instance.attention.is_some())
+                    guard.instances.get(*id).is_some_and(|instance| {
+                        instance.attention == Some(AttentionReason::NondeterministicReplay)
+                    })
                 })
                 .cloned()
             {
                 return Err(DurableError::NondeterministicReplay { id });
+            }
+            ids.retain(|id| {
+                guard
+                    .instances
+                    .get(id)
+                    .is_none_or(|instance| instance.attention.is_none())
+            });
+            if ids.is_empty() {
+                return Ok(ResumeReport::empty());
             }
             if let Some(id) = ids
                 .iter()
@@ -530,6 +606,7 @@ impl DurableExecutor for MockDurableExecutor {
             guard.replay(&ids, now)?
         };
         self.inner.lock().interrupt_after = None;
+        self.inner.lock().tool_fault = None;
         for id in &ids {
             self.drive_pdca(id).await?;
         }
@@ -921,7 +998,7 @@ fn planned_len(program: &DurablePdcaProgram) -> u64 {
     program
         .steps
         .iter()
-        .map(|step| 2 + step.llm_calls.len() as u64)
+        .map(|step| 2 + step.llm_calls.len() as u64 + step.tool_calls.len() as u64)
         .sum()
 }
 

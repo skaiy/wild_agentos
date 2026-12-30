@@ -2020,4 +2020,34 @@ mod tests {
             "iri://tool-result/t%2Fa/p/r/g/c".to_string()
         );
     }
+
+    #[test]
+    fn undeclared_tools_default_to_never_replay_and_builtins_declare_policy() {
+        let mut executor = ToolExecutor::new();
+        assert_eq!(
+            executor.side_effect_policy("file_read"),
+            crate::tools::SideEffectPolicy::ReplaySafe
+        );
+        assert_eq!(
+            executor.side_effect_policy("bash"),
+            crate::tools::SideEffectPolicy::NeverReplay
+        );
+        executor.register(
+            "custom_write",
+            "Write a custom record for a later read. Use when: persisting a generated record. Not for: reading files; use file_read.",
+            serde_json::json!({"type":"object","properties":{}}),
+            Arc::new(|_| Box::pin(async { Ok(serde_json::json!({"ok": true})) })),
+            &[],
+        );
+        assert_eq!(executor.declared_side_effect("custom_write"), None);
+        assert_eq!(
+            executor.side_effect_policy("custom_write"),
+            crate::tools::SideEffectPolicy::NeverReplay
+        );
+        executor.declare_side_effect("custom_write", crate::tools::SideEffectPolicy::Reconcile);
+        assert_eq!(
+            executor.side_effect_policy("custom_write"),
+            crate::tools::SideEffectPolicy::Reconcile
+        );
+    }
 }

@@ -28,14 +28,19 @@ use super::activity::{
 };
 use super::lock::{process_epoch, TenantRuntimeLock};
 use super::path::{tenant_durable_db, tenant_durable_dir, tenant_durable_lock};
+use super::side_effect::{
+    execute_tool_call, DurableToolRuntime, SideEffectLedger, ToolCallActivityInput,
+    ToolCallDecision, ToolCallFault, PHASE_NEEDS_ATTENTION, TOOL_CALL_ACTIVITY,
+};
 use super::{
     claims_snapshot_digest, resume_history_digest, validate_durable_signal, validate_durable_start,
-    ApprovalOutcome, ContentDigest, DurableCapabilities, DurableError, DurableExecutor,
-    DurableFailureReason, DurableHandle, DurablePhase, DurableSignal, DurableStart, DurableStatus,
-    EngineIdentity, InvocationId, PurgeReport, RecordedApproval, ResumeReport,
-    INVOCATION_WORKFLOW_NAME,
+    ApprovalOutcome, AttentionReason, ContentDigest, DurableCapabilities, DurableError,
+    DurableExecutor, DurableFailureReason, DurableHandle, DurablePhase, DurableSignal,
+    DurableStart, DurableStatus, EngineIdentity, InvocationId, PurgeReport, RecordedApproval,
+    ResumeReport, INVOCATION_WORKFLOW_NAME,
 };
 use crate::isolation::IsolationClaims;
+use crate::memory::l0_store::TenantL0Registry;
 
 /// Engine name recorded on instances started by [`DuroxideDurableExecutor`].
 pub const DUROXIDE_ENGINE_NAME: &str = "duroxide";
@@ -77,6 +82,7 @@ pub struct TenantDurableRegistry {
     max_runtimes: usize,
     runtimes: Mutex<HashMap<PathBuf, Arc<DuroxideDurableExecutor>>>,
     open_lock: AsyncMutex<()>,
+    l0_registry: Option<Arc<TenantL0Registry>>,
 }
 
 impl TenantDurableRegistry {
@@ -92,7 +98,14 @@ impl TenantDurableRegistry {
             max_runtimes: max_runtimes.max(1),
             runtimes: Mutex::new(HashMap::new()),
             open_lock: AsyncMutex::new(()),
+            l0_registry: None,
         }
+    }
+
+    /// Attach the claims-scoped L0 registry used by the side-effect ledger.
+    pub fn with_l0_registry(mut self, l0_registry: Arc<TenantL0Registry>) -> Self {
+        self.l0_registry = Some(l0_registry);
+        self
     }
 
     /// Configured durable root. Tenant directories are children of this path.
@@ -123,6 +136,9 @@ impl TenantDurableRegistry {
             }
         }
         let executor = Arc::new(DuroxideDurableExecutor::bind(&self.root, claims)?);
+        if let Some(l0_registry) = &self.l0_registry {
+            executor.set_l0_registry(Arc::clone(l0_registry));
+        }
         executor.ensure_open().await?;
         self.runtimes.lock().insert(dir, Arc::clone(&executor));
         Ok(executor)
@@ -152,6 +168,11 @@ pub struct DuroxideDurableExecutor {
     inner: AsyncMutex<Option<RuntimeInner>>,
     leases: Mutex<HashSet<InvocationId>>,
     gateway: Arc<Mutex<Option<Arc<dyn DurableLlmGateway>>>>,
+    tools: Arc<Mutex<Option<Arc<dyn DurableToolRuntime>>>>,
+    side_effects: Arc<Mutex<Option<SideEffectLedger>>>,
+    l0_registry: Mutex<Option<Arc<TenantL0Registry>>>,
+    claims: IsolationClaims,
+    tool_fault: Arc<Mutex<Option<ToolCallFault>>>,
     #[cfg(test)]
     pause: Mutex<Option<Arc<ResumePause>>>,
 }
@@ -208,6 +229,11 @@ impl DuroxideDurableExecutor {
             inner: AsyncMutex::new(None),
             leases: Mutex::new(HashSet::new()),
             gateway: Arc::new(Mutex::new(None)),
+            tools: Arc::new(Mutex::new(None)),
+            side_effects: Arc::new(Mutex::new(None)),
+            l0_registry: Mutex::new(None),
+            claims: claims.clone(),
+            tool_fault: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             pause: Mutex::new(None),
         })
@@ -216,6 +242,22 @@ impl DuroxideDurableExecutor {
     /// Install the gateway used by `llm_call` activities.
     pub fn set_llm_gateway(&self, gateway: Arc<dyn DurableLlmGateway>) {
         *self.gateway.lock() = Some(gateway);
+    }
+
+    /// Install the runtime used by `tool_call` activities.
+    pub fn set_tool_runtime(&self, runtime: Arc<dyn DurableToolRuntime>) {
+        *self.tools.lock() = Some(runtime);
+    }
+
+    /// Attach the claims-scoped L0 registry. The ledger opens on first use.
+    pub fn set_l0_registry(&self, registry: Arc<TenantL0Registry>) {
+        *self.l0_registry.lock() = Some(registry);
+    }
+
+    /// Stop the next tool call after intent or after execution.
+    #[cfg(test)]
+    pub fn interrupt_tool(&self, fault: ToolCallFault) {
+        *self.tool_fault.lock() = Some(fault);
     }
 
     /// Start an invocation that runs `program` as PDCA and LLM activities.
@@ -286,8 +328,11 @@ impl DuroxideDurableExecutor {
                 .deadline
                 .is_some_and(|deadline| deadline <= Timestamp::now())
         {
-            self.wait_until(&request.invocation_id, |status| status.phase.is_terminal())
-                .await?;
+            self.wait_until(&request.invocation_id, |status| {
+                status.phase.is_terminal()
+                    || matches!(status.phase, DurablePhase::NeedsAttention { .. })
+            })
+            .await?;
         } else {
             let _ = status;
         }
@@ -368,7 +413,17 @@ impl DuroxideDurableExecutor {
             message: "tenant durable sqlite path has no parent",
         })?;
         let ledger = LlmResultLedger::open_in_tenant_dir(tenant_dir)?;
-        let activities = activity_registry(Arc::clone(&self.gateway), ledger);
+        if let Some(l0_registry) = self.l0_registry.lock().clone() {
+            let side_effects = SideEffectLedger::open_for_claims(&l0_registry, Some(&self.claims))?;
+            *self.side_effects.lock() = Some(side_effects);
+        }
+        let activities = activity_registry(
+            Arc::clone(&self.gateway),
+            ledger,
+            Arc::clone(&self.tools),
+            Arc::clone(&self.side_effects),
+            Arc::clone(&self.tool_fault),
+        );
         let orchestrations = OrchestrationRegistry::builder()
             .register(INVOCATION_WORKFLOW_NAME, invocation_orchestration)
             .build();
@@ -724,14 +779,31 @@ async fn run_pdca_program(
         .map_err(|error| error.to_string())?;
     for activity in planned {
         let payload = activity.payload().map_err(|error| error.to_string())?;
-        ctx.schedule_activity(activity.name(), payload).await?;
+        let output = ctx.schedule_activity(activity.name(), payload).await?;
+        if activity.name() == TOOL_CALL_ACTIVITY && tool_needs_human_review(&output) {
+            return Ok(PHASE_NEEDS_ATTENTION.to_string());
+        }
     }
     Ok(PHASE_SUCCEEDED.to_string())
+}
+
+fn tool_needs_human_review(output: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(output)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("needs_human_review")
+                .and_then(|flag| flag.as_bool())
+        })
+        == Some(true)
 }
 
 fn activity_registry(
     gateway: Arc<Mutex<Option<Arc<dyn DurableLlmGateway>>>>,
     ledger: LlmResultLedger,
+    tools: Arc<Mutex<Option<Arc<dyn DurableToolRuntime>>>>,
+    side_effects: Arc<Mutex<Option<SideEffectLedger>>>,
+    tool_fault: Arc<Mutex<Option<ToolCallFault>>>,
 ) -> ActivityRegistry {
     let llm_ledger = ledger.clone();
     ActivityRegistry::builder()
@@ -760,6 +832,33 @@ fn activity_registry(
                     .map_err(|error| error.to_string())?;
                 serde_json::to_string(&output)
                     .map_err(|error| format!("failed to serialize llm_call output: {error}"))
+            }
+        })
+        .register(TOOL_CALL_ACTIVITY, move |_ctx, input: String| {
+            let tools = Arc::clone(&tools);
+            let side_effects = Arc::clone(&side_effects);
+            let tool_fault = Arc::clone(&tool_fault);
+            async move {
+                let parsed: ToolCallActivityInput = serde_json::from_str(&input)
+                    .map_err(|error| format!("invalid tool_call input: {error}"))?;
+                let ledger = side_effects.lock().clone().ok_or_else(|| {
+                    "tool_call requires a claims-scoped side-effect ledger".to_string()
+                })?;
+                let runtime = tools.lock().clone();
+                let fault = tool_fault.lock().take();
+                match execute_tool_call(&ledger, runtime.as_deref(), &parsed, fault)
+                    .await
+                    .map_err(|error| error.to_string())?
+                {
+                    ToolCallDecision::Interrupted => {
+                        Err("tool_call interrupted before completion".to_string())
+                    }
+                    ToolCallDecision::NeedsHumanReview => {
+                        Ok(serde_json::json!({ "needs_human_review": true }).to_string())
+                    }
+                    ToolCallDecision::Completed(output) => serde_json::to_string(&output)
+                        .map_err(|error| format!("failed to serialize tool_call output: {error}")),
+                }
             }
         })
         .build()
@@ -912,7 +1011,7 @@ fn scheduled_activity_name(
 fn is_wao_activity(name: &str) -> bool {
     matches!(
         name,
-        PDCA_STEP_ACTIVITY | LLM_CALL_ACTIVITY | COMMIT_CHECKPOINT_ACTIVITY
+        PDCA_STEP_ACTIVITY | LLM_CALL_ACTIVITY | TOOL_CALL_ACTIVITY | COMMIT_CHECKPOINT_ACTIVITY
     )
 }
 
@@ -978,6 +1077,11 @@ fn phase_from_engine(status: &OrchestrationStatus, history: &[duroxide::Event]) 
         }
         OrchestrationStatus::Completed { output, .. } if output == PHASE_SUCCEEDED => {
             DurablePhase::Succeeded
+        }
+        OrchestrationStatus::Completed { output, .. } if output == PHASE_NEEDS_ATTENTION => {
+            DurablePhase::NeedsAttention {
+                reason: AttentionReason::UnknownSideEffect,
+            }
         }
         OrchestrationStatus::Completed { output, .. } if output == PHASE_ACTIVITY_FAILED => {
             DurablePhase::Failed {
@@ -1361,6 +1465,100 @@ mod tests {
         assert_eq!(after.history_digest, before.history_digest);
         assert_eq!(after.usage, before.usage);
         assert_eq!(gateway.calls(), 1);
+        registry.close_all().await;
+    }
+
+    fn tool_program(name: &str) -> crate::core::durable::DurablePdcaProgram {
+        crate::core::durable::DurablePdcaProgram::do_tool(
+            crate::core::durable::ToolCallSpec::new(name, serde_json::json!({"path": "notes.txt"}))
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn duroxide_replay_safe_tool_completes_and_resume_keeps_one_result() {
+        let durable_root = tempfile::tempdir().unwrap();
+        let l0_root = tempfile::tempdir().unwrap();
+        let l0 = Arc::new(crate::memory::l0_store::TenantL0Registry::new(
+            l0_root.path(),
+        ));
+        let registry =
+            TenantDurableRegistry::new(durable_root.path()).with_l0_registry(Arc::clone(&l0));
+        let claims = owner();
+        let runtime = Arc::new(crate::core::durable::MockToolRuntime::new(
+            serde_json::json!({"ok": true}),
+        ));
+        runtime.declare(
+            "file_read",
+            crate::core::durable::SideEffectPolicy::ReplaySafe,
+        );
+        let exec = open_tenant_runtime(&registry, Some(&claims)).await.unwrap();
+        exec.set_tool_runtime(runtime.clone());
+        let start = request("inv_duro_tool_safe", &claims);
+        exec.start_pdca(start.clone(), tool_program("file_read"))
+            .await
+            .unwrap();
+        let first = exec.query_status(&start.invocation_id).await.unwrap();
+        assert_eq!(first.phase, DurablePhase::Succeeded);
+        assert_eq!(runtime.calls(), 1);
+        registry.close_all().await;
+
+        let reopened =
+            TenantDurableRegistry::new(durable_root.path()).with_l0_registry(Arc::clone(&l0));
+        let exec = open_tenant_runtime(&reopened, Some(&claims)).await.unwrap();
+        exec.set_tool_runtime(runtime.clone());
+        exec.resume_all_for_tenant(&claims).await.unwrap();
+        let after = exec.query_status(&start.invocation_id).await.unwrap();
+        assert_eq!(after.phase, DurablePhase::Succeeded);
+        assert_eq!(runtime.calls(), 1);
+        reopened.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn duroxide_never_replay_unknown_outcome_needs_attention() {
+        let durable_root = tempfile::tempdir().unwrap();
+        let l0_root = tempfile::tempdir().unwrap();
+        let l0 = Arc::new(crate::memory::l0_store::TenantL0Registry::new(
+            l0_root.path(),
+        ));
+        let registry =
+            TenantDurableRegistry::new(durable_root.path()).with_l0_registry(Arc::clone(&l0));
+        let claims = owner();
+        let runtime = Arc::new(crate::core::durable::MockToolRuntime::new(
+            serde_json::json!({"ran": true}),
+        ));
+        runtime.declare("bash", crate::core::durable::SideEffectPolicy::NeverReplay);
+        let exec = open_tenant_runtime(&registry, Some(&claims)).await.unwrap();
+        exec.set_tool_runtime(runtime.clone());
+        let ledger =
+            crate::core::durable::SideEffectLedger::open_for_claims(&l0, Some(&claims)).unwrap();
+        let start = request("inv_duro_never", &claims);
+        ledger
+            .append_intent(&crate::core::durable::LedgerIntent {
+                invocation_id: start.invocation_id.as_str().to_string(),
+                activity_id: "tool:do:1:0".to_string(),
+                step: "do".to_string(),
+                attempt: 1,
+                tool_name: "bash".to_string(),
+                policy: "never_replay".to_string(),
+                sandbox: false,
+                arguments_digest: crate::core::durable::ContentDigest::sha256(
+                    br#"{"path":"notes.txt"}"#,
+                ),
+                params_redacted: false,
+            })
+            .unwrap();
+        exec.start_pdca(start.clone(), tool_program("bash"))
+            .await
+            .unwrap();
+        let status = exec.query_status(&start.invocation_id).await.unwrap();
+        assert_eq!(
+            status.phase,
+            DurablePhase::NeedsAttention {
+                reason: crate::core::durable::AttentionReason::UnknownSideEffect,
+            }
+        );
+        assert_eq!(runtime.calls(), 0);
         registry.close_all().await;
     }
 }

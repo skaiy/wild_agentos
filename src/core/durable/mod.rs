@@ -6,10 +6,11 @@
 //! capability contract, the in-process [`MockDurableExecutor`], and the
 //! embedded [`DuroxideDurableExecutor`] tenant runtime. A tenant SQLite file
 //! is opened only from verified [`IsolationClaims`]. Missing claims fail
-//! closed and create no file. This module does not record a side-effect
-//! ledger or resume work when the process starts. PDCA steps and LLM calls
-//! run as activities; a completed `llm_call` is replayed from history and its
-//! usage is committed once.
+//! closed and create no file. This module does not resume work when the
+//! process starts. PDCA steps, LLM calls, and tool calls run as activities;
+//! a completed `llm_call` is replayed from history and its usage is committed
+//! once. Tool calls write an append-only L0 side-effect ledger before they
+//! run, and recovery follows `replay_safe` / `reconcile` / `never_replay`.
 //!
 //! `invocations.resume_on_restart` is intentionally not read here. Startup
 //! still marks non-terminal invocations `failed/interrupted` and does not
@@ -34,6 +35,7 @@ mod duroxide;
 mod lock;
 mod mock;
 mod path;
+mod side_effect;
 
 use std::fmt;
 
@@ -46,6 +48,9 @@ use thiserror::Error;
 use crate::isolation::IsolationClaims;
 use crate::utils::secret_scan::contains_plaintext_secret;
 
+pub use crate::tools::replay_policy::{
+    effective_side_effect_policy, ReconcileProof, SideEffectPolicy,
+};
 pub use activity::{
     llm_request_digest, CheckpointActivityInput, DurableLlmGateway, DurablePdcaProgram,
     DurablePdcaStep, DurableUsage, LlmCallActivityInput, LlmCallActivityOutput, LlmCallSpec,
@@ -58,6 +63,12 @@ pub use duroxide::{
 };
 pub use mock::MockDurableExecutor;
 pub use path::{tenant_durable_db, tenant_durable_dir, DURABLE_DB_FILE, DURABLE_LOCK_FILE};
+pub use side_effect::{
+    execute_tool_call, tool_activity_id, DurableToolRuntime, ExecutorToolRuntime, LedgerIntent,
+    LedgerLease, LedgerResult, LedgerSnapshot, MockToolRuntime, SideEffectLedger,
+    ToolCallActivityInput, ToolCallActivityOutput, ToolCallDecision, ToolCallFault, ToolCallSpec,
+    PHASE_NEEDS_ATTENTION, SIDE_EFFECT_IRI_PREFIX, TOOL_CALL_ACTIVITY,
+};
 
 /// Registered orchestration accepted by this contract. Engines keep this
 /// implementation for live instances; a different name or compatibility
@@ -415,12 +426,14 @@ impl DurableFailureReason {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum AttentionReason {
     NondeterministicReplay,
+    UnknownSideEffect,
 }
 
 impl AttentionReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NondeterministicReplay => "nondeterministic_replay",
+            Self::UnknownSideEffect => "unknown_side_effect",
         }
     }
 }
@@ -573,6 +586,8 @@ pub enum DurableError {
     LeaseConflict { id: InvocationId },
     #[error("durable replay diverged for {id}")]
     NondeterministicReplay { id: InvocationId },
+    #[error("durable tool call for {id} needs human review")]
+    NeedsHumanReview { id: InvocationId },
     #[error("durable runtime requires verified isolation claims")]
     MissingClaims,
     #[error("tenant durable runtime lock is already held")]
@@ -656,5 +671,7 @@ impl InstalledDurableExecutor {
 mod contract;
 #[cfg(test)]
 mod replay;
+#[cfg(test)]
+mod side_effect_replay;
 #[cfg(test)]
 pub use contract::assert_durable_executor_contract;
