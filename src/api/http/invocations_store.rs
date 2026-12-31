@@ -12,11 +12,9 @@
 //! JSON file that is replaced by an atomic rename, following the existing
 //! claims-scoped stores in this crate. Every write:
 //!
-//! 1. takes the process-wide write serializer (writes stay ordered),
+//! 1. takes the single write lock (writes are serialized per process),
 //! 2. applies the change to a cloned snapshot,
-//! 3. persists the snapshot (`<file>.tmp` + rename) without holding the
-//!    records lock, so `GET` and the SSE poll can still read the last
-//!    published snapshot, and
+//! 3. persists the snapshot (`<file>.tmp` + rename), and
 //! 4. only then publishes the snapshot to memory.
 //!
 //! A failed write therefore leaves both memory and disk at the previous state.
@@ -108,7 +106,7 @@
 //! waiting. It is an optimisation for the caller; the authoritative
 //! duplicate check is the one under the create write lock.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -1055,14 +1053,6 @@ pub(crate) struct InvocationStore {
     path: PathBuf,
     config: InvocationStoreConfig,
     records: RwLock<Vec<Invocation>>,
-    /// Serializes writers across persist so the records lock can be released
-    /// during the whole-file replace.
-    write_serial: tokio::sync::Mutex<()>,
-    /// Id → index in `records`. Rebuilt after every published snapshot so
-    /// `GET` and the 100 ms SSE poll stay O(1) as the store grows toward
-    /// [`MAX_STORED_INVOCATIONS`]. A miss falls back to a linear scan so
-    /// test helpers that rewrite `records` in place stay correct.
-    by_id: std::sync::RwLock<HashMap<String, usize>>,
     /// Idempotency keys whose create is in flight in this process.
     in_flight: InFlightKeys,
     /// Test-only fault injection: after this many more successful writes,
@@ -1148,14 +1138,11 @@ impl InvocationStore {
             swept,
             idempotency_expired,
         };
-        let by_id = index_records(&records);
         Ok((
             Self {
                 path,
                 config,
                 records: RwLock::new(records),
-                write_serial: tokio::sync::Mutex::new(()),
-                by_id: std::sync::RwLock::new(by_id),
                 in_flight: Arc::new(Mutex::new(HashSet::new())),
                 #[cfg(test)]
                 persist_budget: Mutex::new(None),
@@ -1189,24 +1176,14 @@ impl InvocationStore {
         &self,
         now: jiff::Timestamp,
     ) -> Result<usize, InvocationStoreError> {
-        let _serial = self.write_serial.lock().await;
-        let next = {
-            let records = self.records.read().await;
-            let mut next = records.clone();
-            let swept = sweep_expired_records(&mut next, self.config.retention, now);
-            if swept == 0 {
-                return Ok(0);
-            }
-            next
-        };
-        self.persist(&next).await?;
-        let swept = {
-            let mut records = self.records.write().await;
-            let swept = records.len().saturating_sub(next.len());
-            self.publish_index(&next);
-            *records = next;
-            swept
-        };
+        let mut records = self.records.write().await;
+        let mut next = records.clone();
+        let swept = sweep_expired_records(&mut next, self.config.retention, now);
+        if swept == 0 {
+            return Ok(0);
+        }
+        self.persist(&next)?;
+        *records = next;
         Ok(swept)
     }
 
@@ -1237,7 +1214,7 @@ impl InvocationStore {
     /// Creates a `queued` invocation at revision 1 in the claims' scope, or
     /// replays the record bound to `new.idempotency`.
     ///
-    /// Under the write serializer: a live binding for the key in the claims'
+    /// Under one write lock: a live binding for the key in the claims'
     /// `(tenant, project, actor)` scope is a replay (same fingerprint,
     /// nothing written) or [`InvocationStoreError::IdempotencyKeyConflict`].
     /// Otherwise sweeps expired terminal records and expired bindings
@@ -1252,89 +1229,81 @@ impl InvocationStore {
         claims: &IsolationClaims,
         new: NewInvocation,
     ) -> Result<CreateOutcome, InvocationStoreError> {
-        let _serial = self.write_serial.lock().await;
+        let mut records = self.records.write().await;
         let now_at = jiff::Timestamp::now();
-        let (invocation, next) = {
-            let records = self.records.read().await;
-            if let Some(registration) = &new.idempotency {
-                if let Some(existing) = records
-                    .iter()
-                    .find(|record| record.binds_key(claims, &registration.key, now_at))
-                {
-                    let same = existing
-                        .idempotency
-                        .as_ref()
-                        .is_some_and(|binding| binding.fingerprint == registration.fingerprint);
-                    if same {
-                        return Ok(CreateOutcome::Replayed(existing.clone()));
-                    }
-                    return Err(InvocationStoreError::IdempotencyKeyConflict);
-                }
-            }
-            let active_in_scope = records
+        if let Some(registration) = &new.idempotency {
+            if let Some(existing) = records
                 .iter()
-                .filter(|record| !record.state.is_terminal() && record.is_in_scope(claims))
-                .count();
-            if active_in_scope >= self.config.max_active_per_scope {
-                return Err(InvocationStoreError::TooManyActive);
+                .find(|record| record.binds_key(claims, &registration.key, now_at))
+            {
+                let same = existing
+                    .idempotency
+                    .as_ref()
+                    .is_some_and(|binding| binding.fingerprint == registration.fingerprint);
+                if same {
+                    return Ok(CreateOutcome::Replayed(existing.clone()));
+                }
+                return Err(InvocationStoreError::IdempotencyKeyConflict);
             }
-            let mut next = records.clone();
-            sweep_expired_records(&mut next, self.config.retention, now_at);
-            drop_expired_bindings(&mut next, now_at);
-            if next.len() >= MAX_STORED_INVOCATIONS {
-                return Err(InvocationStoreError::StoreFull);
-            }
-            let now = now_at.strftime("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
-            let (idempotency_key, idempotency) = match new.idempotency {
-                Some(registration) => (
-                    Some(registration.key),
-                    Some(IdempotencyBinding {
-                        fingerprint: registration.fingerprint,
-                        expires_at: (now_at + self.config.idempotency_ttl)
-                            .strftime("%Y-%m-%dT%H:%M:%S%.6fZ")
-                            .to_string(),
-                    }),
-                ),
-                None => (None, None),
-            };
-            let mut invocation = Invocation {
-                id: format!("inv_{}", uuid::Uuid::new_v4().simple()),
-                object: "invocation".to_string(),
-                tenant_id: claims.tenant_id().to_string(),
-                project_id: claims.project_id().to_string(),
-                actor_id: claims.actor_id().to_string(),
-                state: InvocationState::Queued,
-                revision: 1,
-                request: new.request,
-                agent_definition: new.agent_definition,
-                task_iri: new.task_iri,
-                result: None,
-                error: None,
-                idempotency_key,
-                idempotency,
-                created_at: now.clone(),
-                updated_at: now.clone(),
-                started_at: None,
-                completed_at: None,
-                audit_events: Vec::new(),
-            };
-            invocation.push_audit(InvocationAuditEvent {
-                at: now,
-                from: None,
-                to: InvocationState::Queued,
-                revision: 1,
-                actor_id: claims.actor_id().to_string(),
-            });
-            next.push(invocation.clone());
-            (invocation, next)
-        };
-        // One write for record + binding: never split into two.
-        self.persist(&next).await?;
-        {
-            let mut records = self.records.write().await;
-            self.publish_index(&next);
-            *records = next;
         }
+        let active_in_scope = records
+            .iter()
+            .filter(|record| !record.state.is_terminal() && record.is_in_scope(claims))
+            .count();
+        if active_in_scope >= self.config.max_active_per_scope {
+            return Err(InvocationStoreError::TooManyActive);
+        }
+        let mut next = records.clone();
+        sweep_expired_records(&mut next, self.config.retention, now_at);
+        drop_expired_bindings(&mut next, now_at);
+        if next.len() >= MAX_STORED_INVOCATIONS {
+            return Err(InvocationStoreError::StoreFull);
+        }
+        let now = now_at.strftime("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
+        let (idempotency_key, idempotency) = match new.idempotency {
+            Some(registration) => (
+                Some(registration.key),
+                Some(IdempotencyBinding {
+                    fingerprint: registration.fingerprint,
+                    expires_at: (now_at + self.config.idempotency_ttl)
+                        .strftime("%Y-%m-%dT%H:%M:%S%.6fZ")
+                        .to_string(),
+                }),
+            ),
+            None => (None, None),
+        };
+        let mut invocation = Invocation {
+            id: format!("inv_{}", uuid::Uuid::new_v4().simple()),
+            object: "invocation".to_string(),
+            tenant_id: claims.tenant_id().to_string(),
+            project_id: claims.project_id().to_string(),
+            actor_id: claims.actor_id().to_string(),
+            state: InvocationState::Queued,
+            revision: 1,
+            request: new.request,
+            agent_definition: new.agent_definition,
+            task_iri: new.task_iri,
+            result: None,
+            error: None,
+            idempotency_key,
+            idempotency,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            started_at: None,
+            completed_at: None,
+            audit_events: Vec::new(),
+        };
+        invocation.push_audit(InvocationAuditEvent {
+            at: now,
+            from: None,
+            to: InvocationState::Queued,
+            revision: 1,
+            actor_id: claims.actor_id().to_string(),
+        });
+        next.push(invocation.clone());
+        // One write for record + binding: never split into two.
+        self.persist(&next)?;
+        *records = next;
         Ok(CreateOutcome::Created(invocation))
     }
 
@@ -1411,7 +1380,7 @@ impl InvocationStore {
         *self.persist_budget.lock().unwrap() = successes;
     }
 
-    async fn persist(&self, records: &[Invocation]) -> Result<(), InvocationStoreError> {
+    fn persist(&self, records: &[Invocation]) -> Result<(), InvocationStoreError> {
         #[cfg(test)]
         {
             let mut budget = self.persist_budget.lock().unwrap();
@@ -1424,7 +1393,7 @@ impl InvocationStore {
                 *remaining -= 1;
             }
         }
-        persist_off_runtime(&self.path, records).await
+        persist(&self.path, records)
     }
 
     /// Reads one invocation in the claims' scope (any actor in the scope).
@@ -1433,35 +1402,13 @@ impl InvocationStore {
         claims: &IsolationClaims,
         id: &str,
     ) -> Result<Invocation, InvocationStoreError> {
-        let records = self.records.read().await;
-        if let Some(record) = self.lookup_locked(&records, id) {
-            if record.is_in_scope(claims) {
-                return Ok(record.clone());
-            }
-            return Err(InvocationStoreError::NotFound);
-        }
-        Err(InvocationStoreError::NotFound)
-    }
-
-    fn lookup_locked<'a>(&self, records: &'a [Invocation], id: &str) -> Option<&'a Invocation> {
-        let indexed = self
-            .by_id
+        self.records
             .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .copied();
-        if let Some(index) = indexed {
-            if let Some(record) = records.get(index) {
-                if record.id == id {
-                    return Some(record);
-                }
-            }
-        }
-        records.iter().find(|record| record.id == id)
-    }
-
-    fn publish_index(&self, records: &[Invocation]) {
-        *self.by_id.write().unwrap_or_else(|e| e.into_inner()) = index_records(records);
+            .await
+            .iter()
+            .find(|record| record.id == id && record.is_in_scope(claims))
+            .cloned()
+            .ok_or(InvocationStoreError::NotFound)
     }
 
     /// Lists the claims' scope, newest first, optionally filtered by state.
@@ -1536,7 +1483,7 @@ impl InvocationStore {
 
     /// The single write entry point for lifecycle changes.
     ///
-    /// Checks, in order and under the write serializer: scope (`NotFound`),
+    /// Checks, in order and under one write lock: scope (`NotFound`),
     /// same-state repeat (idempotent no-op, `changed = false`),
     /// `expected_revision` (`RevisionConflict`), lifecycle edge
     /// (`IllegalTransition`; `queued → failed` only with approved
@@ -1559,75 +1506,67 @@ impl InvocationStore {
         {
             validate_usage(usage).map_err(InvocationStoreError::InvalidUsage)?;
         }
-        let _serial = self.write_serial.lock().await;
-        let (updated, next) = {
-            let records = self.records.read().await;
-            let index = records
-                .iter()
-                .position(|record| record.id == id && record.is_in_scope(claims))
-                .ok_or(InvocationStoreError::NotFound)?;
-            let current = &records[index];
-            if current.state == next_state {
-                // Already in the requested state: nothing to write (RFC 9110
-                // §13.1.1 allows 2xx even if If-Match is stale).
-                return Ok(TransitionOutcome {
-                    invocation: current.clone(),
-                    changed: false,
-                });
-            }
-            if let Some(expected) = expected_revision {
-                if expected != current.revision {
-                    return Err(InvocationStoreError::RevisionConflict {
-                        current: current.revision,
-                    });
-                }
-            }
-            let from = current.state;
-            if from.is_terminal() || !from.permits_with(next_state, patch.error.as_ref()) {
-                return Err(InvocationStoreError::IllegalTransition {
-                    from,
-                    to: next_state,
-                });
-            }
-
-            let mut next = records.clone();
-            let now = now_rfc3339();
-            let record = &mut next[index];
-            record.state = next_state;
-            record.revision = record.revision.saturating_add(1);
-            record.updated_at = now.clone();
-            if next_state == InvocationState::Running && record.started_at.is_none() {
-                record.started_at = Some(now.clone());
-            }
-            if next_state.is_terminal() {
-                record.completed_at = Some(now.clone());
-            }
-            if let Some(result) = patch.result {
-                record.result = Some(result);
-            }
-            if let Some(error) = patch.error {
-                record.error = Some(InvocationErrorInfo::new(error.code, error.message));
-            }
-            if let Some(task_iri) = patch.task_iri {
-                record.task_iri = Some(task_iri);
-            }
-            let revision = record.revision;
-            record.push_audit(InvocationAuditEvent {
-                at: now,
-                from: Some(from),
-                to: next_state,
-                revision,
-                actor_id: claims.actor_id().to_string(),
+        let mut records = self.records.write().await;
+        let index = records
+            .iter()
+            .position(|record| record.id == id && record.is_in_scope(claims))
+            .ok_or(InvocationStoreError::NotFound)?;
+        let current = &records[index];
+        if current.state == next_state {
+            // Already in the requested state: nothing to write (RFC 9110
+            // §13.1.1 allows 2xx even if If-Match is stale).
+            return Ok(TransitionOutcome {
+                invocation: current.clone(),
+                changed: false,
             });
-            let updated = record.clone();
-            (updated, next)
-        };
-        self.persist(&next).await?;
-        {
-            let mut records = self.records.write().await;
-            self.publish_index(&next);
-            *records = next;
         }
+        if let Some(expected) = expected_revision {
+            if expected != current.revision {
+                return Err(InvocationStoreError::RevisionConflict {
+                    current: current.revision,
+                });
+            }
+        }
+        let from = current.state;
+        if from.is_terminal() || !from.permits_with(next_state, patch.error.as_ref()) {
+            return Err(InvocationStoreError::IllegalTransition {
+                from,
+                to: next_state,
+            });
+        }
+
+        let mut next = records.clone();
+        let now = now_rfc3339();
+        let record = &mut next[index];
+        record.state = next_state;
+        record.revision = record.revision.saturating_add(1);
+        record.updated_at = now.clone();
+        if next_state == InvocationState::Running && record.started_at.is_none() {
+            record.started_at = Some(now.clone());
+        }
+        if next_state.is_terminal() {
+            record.completed_at = Some(now.clone());
+        }
+        if let Some(result) = patch.result {
+            record.result = Some(result);
+        }
+        if let Some(error) = patch.error {
+            record.error = Some(InvocationErrorInfo::new(error.code, error.message));
+        }
+        if let Some(task_iri) = patch.task_iri {
+            record.task_iri = Some(task_iri);
+        }
+        let revision = record.revision;
+        record.push_audit(InvocationAuditEvent {
+            at: now,
+            from: Some(from),
+            to: next_state,
+            revision,
+            actor_id: claims.actor_id().to_string(),
+        });
+        let updated = record.clone();
+        self.persist(&next)?;
+        *records = next;
         Ok(TransitionOutcome {
             invocation: updated,
             changed: true,
@@ -1686,44 +1625,15 @@ fn now_rfc3339() -> String {
 }
 
 fn persist(path: &Path, records: &[Invocation]) -> Result<(), InvocationStoreError> {
-    let serialized = serde_json::to_vec(records)
-        .map_err(|e| InvocationStoreError::Persistence(e.to_string()))?;
-    persist_bytes(path, &serialized)
-}
-
-/// Serialize on the caller, then write on a blocking thread so a whole-file
-/// replace cannot stall the Tokio worker.
-async fn persist_off_runtime(
-    path: &Path,
-    records: &[Invocation],
-) -> Result<(), InvocationStoreError> {
-    let serialized = serde_json::to_vec(records)
-        .map_err(|e| InvocationStoreError::Persistence(e.to_string()))?;
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || persist_bytes(&path, &serialized))
-        .await
-        .map_err(|e| InvocationStoreError::Persistence(e.to_string()))?
-}
-
-fn persist_bytes(path: &Path, serialized: &[u8]) -> Result<(), InvocationStoreError> {
-    // Same durability as the previous store: write the temp file, then rename.
-    // fsync policy belongs to the durability line; this path does not add or
-    // remove sync calls.
     let error = |e: std::io::Error| InvocationStoreError::Persistence(e.to_string());
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(error)?;
     }
+    let serialized = serde_json::to_vec(records)
+        .map_err(|e| InvocationStoreError::Persistence(e.to_string()))?;
     let temporary = path.with_extension("json.tmp");
     std::fs::write(&temporary, serialized).map_err(error)?;
     std::fs::rename(&temporary, path).map_err(error)
-}
-
-fn index_records(records: &[Invocation]) -> HashMap<String, usize> {
-    records
-        .iter()
-        .enumerate()
-        .map(|(index, record)| (record.id.clone(), index))
-        .collect()
 }
 
 #[cfg(test)]
