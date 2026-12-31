@@ -109,6 +109,8 @@ jobs:
     # Record-only: shared CI hardware is not a stable performance baseline.
     - name: Run private deployment micro-benchmark
       run: ./scripts/bench_private_deploy.sh --micro
+    - name: Runtime performance regression check
+      run: ./scripts/check_perf_regression.sh
     - name: Run tests
       run: cargo test --locked --workspace --verbose
 

@@ -187,6 +187,10 @@ name = "private-deploy-bench"
 path = "src/bin/private_deploy_bench.rs"
 
 [[bin]]
+name = "runtime-perf-bench"
+path = "src/bin/runtime_perf_bench.rs"
+
+[[bin]]
 name = "vector-store-check"
 path = "src/bin/vector_store_check.rs"
 
