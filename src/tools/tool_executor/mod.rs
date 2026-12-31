@@ -322,6 +322,9 @@ pub struct ToolExecutor {
     micro_description_order: VecDeque<String>,
     builtin_tool_names: BTreeSet<String>,
     registering_builtins: bool,
+    /// Skill handler names, including custom skills that are not default names.
+    /// Without a skill registry these calls fail closed.
+    skill_handler_names: BTreeSet<String>,
     kg_store: Arc<std::sync::RwLock<KnowledgeGraphStore>>,
     projection_engine:
         Arc<parking_lot::RwLock<Option<Arc<crate::memory::l3_projection::ProjectionEngine>>>>,
@@ -427,6 +430,7 @@ impl ToolExecutor {
             micro_description_order: VecDeque::new(),
             builtin_tool_names: BTreeSet::new(),
             registering_builtins: false,
+            skill_handler_names: BTreeSet::new(),
             kg_store,
             projection_engine: Arc::new(parking_lot::RwLock::new(None)),
             micro_tools: MicroToolStoreHandle::default(),
@@ -1305,7 +1309,30 @@ impl ToolExecutor {
         allowed_roles: &[&str],
     ) {
         self.micro_tools.0.write().remove_readers_named(name);
+        if SkillRegistry::call_name_requires_registry(name) {
+            self.skill_handler_names.insert(name.to_string());
+        }
         self.register_handler(name, description, parameters, handler, allowed_roles);
+    }
+
+    /// Register a skill handler, including a custom skill whose name is not a
+    /// default skill and does not use an `iri://` or `skill://` prefix.
+    /// Without a skill registry, calls to this name fail closed.
+    pub fn register_skill_handler(
+        &mut self,
+        name: &str,
+        description: &str,
+        parameters: Value,
+        handler: ToolFn,
+        allowed_roles: &[&str],
+    ) {
+        self.skill_handler_names.insert(name.to_string());
+        self.register(name, description, parameters, handler, allowed_roles);
+    }
+
+    /// A call that must not run on a standalone executor with no skill registry.
+    fn call_requires_skill_registry(&self, name: &str) -> bool {
+        SkillRegistry::call_name_requires_registry(name) || self.skill_handler_names.contains(name)
     }
 
     fn register_handler(
@@ -1319,6 +1346,9 @@ impl ToolExecutor {
         let roles: Vec<String> = allowed_roles.iter().map(|s| s.to_string()).collect();
         if self.registering_builtins {
             self.builtin_tool_names.insert(name.to_string());
+            if SkillRegistry::is_default_skill_name(name) {
+                self.skill_handler_names.insert(name.to_string());
+            }
         } else {
             let candidate = ToolDescription {
                 name: name.to_string(),
@@ -1563,7 +1593,7 @@ impl ToolExecutor {
                     ));
                 }
             }
-        } else if SkillRegistry::call_name_requires_registry(name) {
+        } else if self.call_requires_skill_registry(name) {
             return Ok(ToolOutcome::denied(
                 PolicyGate::SyscallGate,
                 json!({

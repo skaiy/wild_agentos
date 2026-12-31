@@ -159,7 +159,8 @@ the skill IRI named by the exposure record and does not check other skills
 that share that name. When an invocation records a pin, the executor enforces
 it. An ordinary `POST /mcp` request has no recorded pin and runs the
 current signed revision. With no pin, a newly signed revision takes
-effect. A standalone executor with no registry refuses skill names.
+effect. A standalone executor with no registry refuses every skill call,
+including a custom skill name outside the default list.
 Existing unsigned user skills remain listed but cannot execute until they
 are signed; the migration path is in
 [37-skill-packages.md](37-skill-packages.md).

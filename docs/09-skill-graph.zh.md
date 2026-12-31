@@ -338,8 +338,8 @@ cargo test --lib skill_package_gate_ --verbose
 会拒绝签名未核验的技能；按名称调用时核验同名的每一个技能。MCP `tools/call`
 会拒绝暴露记录所指技能 IRI 上未核验的签名，不检查其他同名技能。invocation
 记录了钉扎时，执行器会执行该钉扎。普通 `POST /mcp` 没有已记录的钉扎，按当前已签名版本执行。没有钉扎
-时，新签名的修订会生效。没有接 registry 的独立 executor 遇到技能名称时失败
-关闭。已有的未签名用户技能仍可列出，但在签名前不能执行；迁移步骤见
+时，新签名的修订会生效。没有接 registry 的独立 executor 会拒绝所有技能调用，
+包括不在默认名单里的自定义技能名称。已有的未签名用户技能仍可列出，但在签名前不能执行；迁移步骤见
 [37-skill-packages.zh.md](37-skill-packages.zh.md)。
 
 ### 已发布 Skill 的 MCP 工具

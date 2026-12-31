@@ -86,8 +86,9 @@ signature is not verified. When an executor call is by name and several
 registered skills share that name, every one of them must verify. `POST /mcp`
 `tools/call` refuses an unverified signature on the skill IRI named by the
 exposure record. It does not check other skills that share that name. A
-standalone executor with no skill registry refuses skill names and still runs builtin
-tools that are not skills. Builtin tools that are not skills are unchanged.
+standalone executor with no skill registry refuses every skill call, including
+a custom skill name that is not a default skill and does not use an `iri://`
+or `skill://` prefix. Ordinary tools that are not skills still run.
 A missing trust anchor does not skip signature-byte checks and does not make
 a skill executable. When an invocation records a resolved skill pin, the
 executor refuses a different revision or content hash. When no pin is

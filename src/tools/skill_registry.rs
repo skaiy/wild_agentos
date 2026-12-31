@@ -230,6 +230,7 @@ impl SkillRegistry {
     }
 
     /// A call name that must be treated as a skill when no registry is attached.
+    /// Custom skill names are tracked by the executor that registered the handler.
     pub fn call_name_requires_registry(name: &str) -> bool {
         name.starts_with("iri://")
             || name.starts_with("skill://")
