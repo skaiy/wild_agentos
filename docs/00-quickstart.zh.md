@@ -60,7 +60,7 @@ export AGENT_OS_GATEWAY_API_KEY="your-key"
 ./target/debug/wild-agent-os-core doctor
 ```
 
-`doctor` 会检查工具链、C++ 头文件与 `libstdc++` 链接、`config.yaml`、HTTP/gRPC 端口、embedding、LLM 网关，以及是否设置了 `AGENTOS_JWT_SECRET`。它不会打印密钥内容。本地 JWT 密钥缺失时记为 **FAIL**，并给出下一步命令。
+`doctor` 会检查工具链、C++ 头文件与 `libstdc++` 链接、`config.yaml`、HTTP/gRPC 端口、embedding、LLM 网关，以及 `AGENTOS_AUTH_MODE` 指定的认证方式。本地 HS256 需要 `AGENTOS_JWT_SECRET`。OIDC 需要 `AGENTOS_OIDC_JWKS_URL`、`AGENTOS_OIDC_ISSUER` 和 `AGENTOS_OIDC_AUDIENCE`。它不会打印密钥内容，并会去掉网关 URL 中的用户名或密码。本地 JWT 密钥缺失时记为 **FAIL**，并给出下一步命令。
 
 ## 自行启动 Core
 
@@ -87,6 +87,8 @@ export AGENTOS_JWT_SECRET="$(openssl rand -hex 32)"
 ```bash
 ./scripts/mint_local_token.sh
 ```
+
+默认文件是 `local-agent.jwt` 和 `auth.header`。Git 会忽略 `*.jwt`、`auth.header` 和 `*.auth.header`。若在仓库内使用 `--out` 或 `--header`，请使用这些后缀，这样生成的凭据仍会被忽略。
 
 然后：
 

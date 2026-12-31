@@ -348,6 +348,32 @@ fn auth_mode() -> Result<AuthMode, String> {
     }
 }
 
+/// Next step after [`validate_startup_auth_configuration`] fails.
+///
+/// The advice follows the configured auth mode and the failure. Local HS256
+/// advice must not be shown for production HS256 rejection or missing OIDC.
+pub fn startup_auth_failure_next_step(error: &str) -> String {
+    let mode = std::env::var("AGENTOS_AUTH_MODE").unwrap_or_else(|_| "hs256".to_string());
+    if production_environment() && mode != "oidc" {
+        return "Set AGENTOS_AUTH_MODE=oidc and configure AGENTOS_OIDC_JWKS_URL, \
+                AGENTOS_OIDC_ISSUER, and AGENTOS_OIDC_AUDIENCE. HS256 is limited to local development."
+            .to_string();
+    }
+    if error.contains("unsupported AGENTOS_AUTH_MODE") || (mode != "hs256" && mode != "oidc") {
+        return "Set AGENTOS_AUTH_MODE to hs256 for local development, or oidc with \
+                AGENTOS_OIDC_JWKS_URL, AGENTOS_OIDC_ISSUER, and AGENTOS_OIDC_AUDIENCE."
+            .to_string();
+    }
+    if mode == "oidc" || error.contains("AGENTOS_OIDC_") {
+        return "Set AGENTOS_OIDC_JWKS_URL, AGENTOS_OIDC_ISSUER, and AGENTOS_OIDC_AUDIENCE. \
+                Use an HTTPS JWKS URL, except loopback HTTP in local development."
+            .to_string();
+    }
+    "For local HS256 development, set AGENTOS_JWT_SECRET to at least 32 random bytes, \
+     or run ./scripts/quickstart.sh. See docs/00-quickstart.md."
+        .to_string()
+}
+
 fn production_environment() -> bool {
     std::env::var("AGENTOS_ENV").is_ok_and(|value| value.eq_ignore_ascii_case("production"))
 }
@@ -765,8 +791,9 @@ pub(crate) mod tests {
     use serde::Serialize;
 
     use super::{
-        claims_identity, validate_startup_auth_configuration, verify_jwt, AuthMethod, JwtClaims,
-        UserIdentity, DEFAULT_HS256_SECRET, PLATFORM_ADMIN_ROLE, PLATFORM_ADMIN_TENANT_ENV,
+        claims_identity, startup_auth_failure_next_step, validate_startup_auth_configuration,
+        verify_jwt, AuthMethod, JwtClaims, UserIdentity, DEFAULT_HS256_SECRET, PLATFORM_ADMIN_ROLE,
+        PLATFORM_ADMIN_TENANT_ENV,
     };
     use crate::api::http::{control_plane_route_auth_tests::EnvGuard, TEST_ENV_LOCK};
 
@@ -1386,6 +1413,17 @@ pub(crate) mod tests {
         let error = validate_startup_auth_configuration().unwrap_err();
         assert!(error.contains("AGENTOS_AUTH_MODE=oidc"));
         assert!(error.contains("HS256"));
+        let next = startup_auth_failure_next_step(&error);
+        assert!(next.contains("AGENTOS_AUTH_MODE=oidc"));
+        assert!(next.contains("AGENTOS_OIDC_JWKS_URL"));
+        assert!(
+            !next.contains("AGENTOS_JWT_SECRET"),
+            "production HS256 rejection must not advise a local JWT secret: {next}"
+        );
+        assert!(
+            !next.contains("quickstart"),
+            "production HS256 rejection must not send the operator to local quickstart: {next}"
+        );
 
         for (name, value) in saved {
             restore_env(name, value);
@@ -1409,6 +1447,12 @@ pub(crate) mod tests {
         assert!(
             !missing.contains("OIDC"),
             "local HS256 startup must not report a missing secret as OIDC: {missing}"
+        );
+        let next = startup_auth_failure_next_step(&missing);
+        assert!(next.contains("AGENTOS_JWT_SECRET"));
+        assert!(
+            !next.contains("OIDC"),
+            "local HS256 next step must not mention OIDC: {next}"
         );
 
         std::env::set_var("AGENTOS_JWT_SECRET", DEFAULT_HS256_SECRET);
@@ -1448,9 +1492,18 @@ pub(crate) mod tests {
         assert!(validate_startup_auth_configuration().is_ok());
 
         std::env::remove_var("AGENTOS_OIDC_AUDIENCE");
-        assert!(validate_startup_auth_configuration()
-            .unwrap_err()
-            .contains("AGENTOS_OIDC_AUDIENCE"));
+        let missing_audience = validate_startup_auth_configuration().unwrap_err();
+        assert!(missing_audience.contains("AGENTOS_OIDC_AUDIENCE"));
+        let next = startup_auth_failure_next_step(&missing_audience);
+        assert!(next.contains("AGENTOS_OIDC_AUDIENCE"));
+        assert!(
+            !next.contains("AGENTOS_JWT_SECRET"),
+            "missing OIDC config must not advise a local JWT secret: {next}"
+        );
+        assert!(
+            !next.contains("quickstart"),
+            "missing OIDC config must not send the operator to local quickstart: {next}"
+        );
 
         std::env::set_var("AGENTOS_OIDC_AUDIENCE", "wild-agent-os");
         std::env::set_var("AGENTOS_OIDC_JWKS_URL", "http://localhost/jwks");

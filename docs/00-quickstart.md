@@ -72,9 +72,12 @@ After the first build, run the binary so the command does not recompile:
 ```
 
 `doctor` checks the toolchain, C++ headers and `libstdc++` linking,
-`config.yaml`, HTTP/gRPC ports, embedding, the LLM gateway, and whether
-`AGENTOS_JWT_SECRET` is set. It never prints secret values. A missing local
-JWT secret is a **FAIL** with the next command to run.
+`config.yaml`, HTTP/gRPC ports, embedding, the LLM gateway, and the auth mode
+in `AGENTOS_AUTH_MODE`. Local HS256 requires `AGENTOS_JWT_SECRET`. OIDC
+requires `AGENTOS_OIDC_JWKS_URL`, `AGENTOS_OIDC_ISSUER`, and
+`AGENTOS_OIDC_AUDIENCE`. It never prints secret values, and it redacts a
+username or password in the gateway URL. A missing local JWT secret is a
+**FAIL** with the next command to run.
 
 ## Start Core yourself
 
@@ -109,6 +112,10 @@ role. Mint one into mode-600 files; the token is not printed:
 ```bash
 ./scripts/mint_local_token.sh
 ```
+
+The default files are `local-agent.jwt` and `auth.header`. Git ignores `*.jwt`,
+`auth.header`, and `*.auth.header`. If you pass `--out` or `--header` inside the
+repository, use those suffixes so the generated credentials stay ignored.
 
 Then:
 

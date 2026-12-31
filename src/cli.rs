@@ -189,7 +189,7 @@ pub fn run_doctor() -> DoctorReport {
         ),
         check_native_cxx(),
         check_config(),
-        check_jwt_secret(),
+        check_auth(),
         check_http_port(),
         check_grpc_port(),
         check_gateway(),
@@ -481,6 +481,111 @@ fn check_jwt_secret() -> Check {
     jwt_secret_status(env::var("AGENTOS_JWT_SECRET").ok().as_deref())
 }
 
+fn production_environment() -> bool {
+    env::var("AGENTOS_ENV").is_ok_and(|value| value.eq_ignore_ascii_case("production"))
+}
+
+/// Judge the configured auth mode. OIDC deployments are not asked for an HS256 secret.
+pub fn check_auth() -> Check {
+    let mode = env::var("AGENTOS_AUTH_MODE").unwrap_or_else(|_| "hs256".to_string());
+    if mode != "hs256" && mode != "oidc" {
+        return Check {
+            name: "AGENTOS_AUTH_MODE".to_string(),
+            status: CheckStatus::Fail,
+            detail: format!("unsupported value {mode:?}"),
+            next_step: Some(
+                "Set AGENTOS_AUTH_MODE to hs256 for local development, or oidc with AGENTOS_OIDC_JWKS_URL, AGENTOS_OIDC_ISSUER, and AGENTOS_OIDC_AUDIENCE."
+                    .to_string(),
+            ),
+        };
+    }
+    if production_environment() && mode != "oidc" {
+        return Check {
+            name: "AGENTOS_AUTH_MODE".to_string(),
+            status: CheckStatus::Fail,
+            detail: "production requires AGENTOS_AUTH_MODE=oidc; HS256 is limited to local development".to_string(),
+            next_step: Some(
+                "Set AGENTOS_AUTH_MODE=oidc and configure AGENTOS_OIDC_JWKS_URL, AGENTOS_OIDC_ISSUER, and AGENTOS_OIDC_AUDIENCE."
+                    .to_string(),
+            ),
+        };
+    }
+    if mode == "oidc" {
+        return check_oidc();
+    }
+    check_jwt_secret()
+}
+
+fn oidc_var_set(name: &str) -> bool {
+    env::var(name)
+        .ok()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn check_oidc() -> Check {
+    let missing: Vec<&str> = [
+        "AGENTOS_OIDC_JWKS_URL",
+        "AGENTOS_OIDC_ISSUER",
+        "AGENTOS_OIDC_AUDIENCE",
+    ]
+    .into_iter()
+    .filter(|name| !oidc_var_set(name))
+    .collect();
+    if !missing.is_empty() {
+        return Check {
+            name: "OIDC".to_string(),
+            status: CheckStatus::Fail,
+            detail: format!("missing {}", missing.join(", ")),
+            next_step: Some(
+                "Set AGENTOS_OIDC_JWKS_URL, AGENTOS_OIDC_ISSUER, and AGENTOS_OIDC_AUDIENCE. Do not export an HS256 secret for an OIDC deployment."
+                    .to_string(),
+            ),
+        };
+    }
+    match crate::api::http::iam::validate_startup_auth_configuration() {
+        Ok(()) => Check {
+            name: "OIDC".to_string(),
+            status: CheckStatus::Pass,
+            detail: "JWKS URL, issuer, and audience are set (values not shown)".to_string(),
+            next_step: None,
+        },
+        Err(error) => Check {
+            name: "OIDC".to_string(),
+            status: CheckStatus::Fail,
+            detail: error,
+            next_step: Some(
+                "Fix the named OIDC setting. Use an HTTPS JWKS URL, except loopback HTTP in local development."
+                    .to_string(),
+            ),
+        },
+    }
+}
+
+/// Strip URL userinfo so doctor never prints a username or password.
+pub fn redact_url_for_display(url: &str) -> String {
+    if let Ok(mut parsed) = reqwest::Url::parse(url) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            return parsed.to_string();
+        }
+        return url.to_string();
+    }
+    redact_unparsed_userinfo(url)
+}
+
+fn redact_unparsed_userinfo(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
+    };
+    let rest = &url[scheme_end + 3..];
+    let Some(at) = rest.find('@') else {
+        return url.to_string();
+    };
+    format!("{}://{}", &url[..scheme_end], &rest[at + 1..])
+}
+
 fn port_in_use(addr: SocketAddr) -> bool {
     TcpListener::bind(addr).is_err()
 }
@@ -624,7 +729,10 @@ fn check_gateway() -> Check {
         (Some(url), true) => Check {
             name: "LLM gateway".to_string(),
             status: CheckStatus::Pass,
-            detail: format!("base_url is set ({url}); API key is set (value not shown)"),
+            detail: format!(
+                "base_url is set ({}); API key is set (value not shown)",
+                redact_url_for_display(&url)
+            ),
             next_step: None,
         },
         _ => Check {
@@ -780,5 +888,111 @@ mod tests {
             classify_native_toolchain(false, false, false, false),
             CheckStatus::Fail
         );
+    }
+
+    fn restore_env(name: &str, previous: Option<std::ffi::OsString>) {
+        match previous {
+            Some(value) => env::set_var(name, value),
+            None => env::remove_var(name),
+        }
+    }
+
+    #[test]
+    fn doctor_oidc_mode_does_not_require_or_suggest_an_hs256_secret() {
+        let _guard = crate::api::http::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let names = [
+            "AGENTOS_ENV",
+            "AGENTOS_AUTH_MODE",
+            "AGENTOS_JWT_SECRET",
+            "AGENTOS_OIDC_JWKS_URL",
+            "AGENTOS_OIDC_ISSUER",
+            "AGENTOS_OIDC_AUDIENCE",
+        ];
+        let saved: Vec<_> = names
+            .into_iter()
+            .map(|name| (name, env::var_os(name)))
+            .collect();
+
+        env::remove_var("AGENTOS_ENV");
+        env::set_var("AGENTOS_AUTH_MODE", "oidc");
+        env::remove_var("AGENTOS_JWT_SECRET");
+        env::remove_var("AGENTOS_OIDC_JWKS_URL");
+        env::remove_var("AGENTOS_OIDC_ISSUER");
+        env::remove_var("AGENTOS_OIDC_AUDIENCE");
+
+        let unset = check_auth();
+        assert_eq!(unset.status, CheckStatus::Fail);
+        assert_eq!(unset.name, "OIDC");
+        let unset_next = unset.next_step.clone().unwrap_or_default();
+        assert!(unset_next.contains("AGENTOS_OIDC_JWKS_URL"));
+        assert!(!unset_next.contains("AGENTOS_JWT_SECRET"));
+        assert!(!unset.detail.contains("AGENTOS_JWT_SECRET"));
+
+        env::set_var("AGENTOS_OIDC_JWKS_URL", "https://issuer.example.test/jwks");
+        env::set_var("AGENTOS_OIDC_ISSUER", "https://issuer.example.test");
+        env::set_var("AGENTOS_OIDC_AUDIENCE", "wild-agent-os");
+
+        let ready = check_auth();
+        assert_eq!(ready.status, CheckStatus::Pass);
+        assert_eq!(ready.name, "OIDC");
+        let rendered = format!("{ready:?}");
+        assert!(!rendered.contains("AGENTOS_JWT_SECRET"));
+        assert!(!rendered.to_ascii_lowercase().contains("export"));
+
+        env::remove_var("AGENTOS_OIDC_AUDIENCE");
+        let missing = check_auth();
+        assert_eq!(missing.status, CheckStatus::Fail);
+        assert!(missing.detail.contains("AGENTOS_OIDC_AUDIENCE"));
+        let next = missing.next_step.unwrap_or_default();
+        assert!(next.contains("AGENTOS_OIDC_AUDIENCE"));
+        assert!(!next.contains("AGENTOS_JWT_SECRET"));
+        assert!(!next.to_ascii_lowercase().contains("quickstart"));
+
+        for (name, value) in saved {
+            restore_env(name, value);
+        }
+    }
+
+    #[test]
+    fn doctor_redacts_gateway_url_userinfo() {
+        let redacted = redact_url_for_display("https://alice:secret-pass@gateway.example.test/v1");
+        assert!(!redacted.contains("secret-pass"), "{redacted}");
+        assert!(!redacted.contains("alice"), "{redacted}");
+        assert!(redacted.contains("gateway.example.test"), "{redacted}");
+        assert_eq!(
+            redact_url_for_display("https://gateway.example.test/v1"),
+            "https://gateway.example.test/v1"
+        );
+        let fallback = redact_url_for_display("https://user:secret-pass@[invalid");
+        assert!(!fallback.contains("secret-pass"), "{fallback}");
+
+        let _guard = crate::api::http::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let saved: Vec<_> = ["AGENT_OS_GATEWAY_BASE_URL", "AGENT_OS_GATEWAY_API_KEY"]
+            .into_iter()
+            .map(|name| (name, env::var_os(name)))
+            .collect();
+        env::set_var(
+            "AGENT_OS_GATEWAY_BASE_URL",
+            "https://alice:secret-pass@gateway.example.test/v1",
+        );
+        env::set_var("AGENT_OS_GATEWAY_API_KEY", "test-gateway-key-not-a-secret");
+        let gateway = check_gateway();
+        assert_eq!(gateway.status, CheckStatus::Pass);
+        assert!(
+            !gateway.detail.contains("secret-pass"),
+            "doctor gateway detail leaked URL userinfo"
+        );
+        assert!(
+            !gateway.detail.contains("alice"),
+            "doctor gateway detail leaked URL userinfo"
+        );
+        assert!(gateway.detail.contains("gateway.example.test"));
+        for (name, value) in saved {
+            restore_env(name, value);
+        }
     }
 }

@@ -71,8 +71,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = wild_agent_os_core::api::http::iam::validate_startup_auth_configuration() {
         eprintln!("Authentication configuration error: {error}");
         eprintln!(
-            "Next step: for local development set AGENTOS_JWT_SECRET to at least 32 random bytes, \
-             or run ./scripts/quickstart.sh. See docs/00-quickstart.md."
+            "Next step: {}",
+            wild_agent_os_core::api::http::iam::startup_auth_failure_next_step(&error)
         );
         std::process::exit(1);
     }

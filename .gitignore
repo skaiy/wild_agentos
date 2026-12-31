@@ -29,6 +29,9 @@ logs/
 demo-tenant.jwt
 local-agent.jwt
 auth.header
+# Generated local credentials, including custom --out / --header names.
+*.jwt
+*.auth.header
 
 # K8s 真实密钥(仅提交 secret.example.yaml)
 deploy/k8s/secret.yaml

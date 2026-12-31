@@ -45,3 +45,36 @@ for path in (token_path, header_path):
         raise SystemExit(f"{path} mode is {oct(mode)}, expected 0o600")
 print("test_mint_local_token: passed")
 PY
+
+# A non-default token filename inside the repo must be ignored, and unrelated
+# source files must stay visible to git.
+CUSTOM_JWT="$REPO_ROOT/reviewer-local-token.jwt"
+CUSTOM_HEADER="$REPO_ROOT/reviewer-local.auth.header"
+cleanup_custom() {
+  rm -f "$CUSTOM_JWT" "$CUSTOM_HEADER"
+  rm -rf "$WORK"
+}
+trap cleanup_custom EXIT
+"$REPO_ROOT/scripts/mint_local_token.sh" \
+  --out "$CUSTOM_JWT" --header "$CUSTOM_HEADER" >"$WORK/custom.out"
+if grep -Fq "$SECRET" "$WORK/custom.out"; then
+  echo "test_mint_local_token: custom mint output leaked the secret" >&2
+  exit 1
+fi
+git -C "$REPO_ROOT" check-ignore -q -- "$CUSTOM_JWT"
+git -C "$REPO_ROOT" check-ignore -q -- "$CUSTOM_HEADER"
+if git -C "$REPO_ROOT" check-ignore -q -- "$REPO_ROOT/src/cli.rs"; then
+  echo "test_mint_local_token: ignore patterns hid an unrelated source file" >&2
+  exit 1
+fi
+set +e
+"$REPO_ROOT/scripts/mint_local_token.sh" \
+  --out "$REPO_ROOT/reviewer-local-token" --header "$CUSTOM_HEADER" >"$WORK/bad.out" 2>"$WORK/bad.err"
+bad_status=$?
+set -e
+if [[ "$bad_status" -eq 0 ]]; then
+  echo "test_mint_local_token: in-repo token without .jwt should be rejected" >&2
+  exit 1
+fi
+grep -Fq ".jwt" "$WORK/bad.err"
+echo "test_mint_local_token: ignore checks passed"

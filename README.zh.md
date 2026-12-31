@@ -190,7 +190,8 @@ gRPC 要求与 HTTP 相同的已验证 JWT（`authorization: Bearer`）。监听
 以便已发布端口接受连接。本地进程仍使用回环默认值。
 Prometheus 指标通过该 HTTP 口的 `GET /metrics` 抓取（不是 `api.metrics_port` /
 9090——该端口当前没有监听）。本地 HS256 启动还需要至少 32 字节的
-`AGENTOS_JWT_SECRET`。在 checkout 根目录使用提供的 `config.yaml` 启动：
+`AGENTOS_JWT_SECRET`。密钥缺失时，进程会按当前认证方式给出下一步。
+`doctor` 会检查 `AGENTOS_AUTH_MODE`，且不打印密钥内容。在 checkout 根目录使用提供的 `config.yaml` 启动：
 
 ```bash
 export AGENTOS_JWT_SECRET="$(openssl rand -hex 32)"

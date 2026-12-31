@@ -207,8 +207,9 @@ development only, explicitly opt into defaults with
 do not set either in production.
 
 Local HS256 startup also requires `AGENTOS_JWT_SECRET` of at least 32 random
-bytes. The process prints a next step if it is missing. `doctor` checks the
-same requirement without printing the value.
+bytes. The process prints a next step if it is missing, and that next step
+matches the configured auth mode. `doctor` checks `AGENTOS_AUTH_MODE` without
+printing secret values.
 
 ---
 
