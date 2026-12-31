@@ -2771,6 +2771,10 @@ pub(crate) struct ActionInvokeRequest {
     /// applies_to 对象实例的主键值（动作作用的目标对象）。
     #[serde(default)]
     pub target: Option<String>,
+    /// Concrete object type when `applies_to` is an interface. Ignored for object-typed actions
+    /// unless it disagrees with `applies_to`.
+    #[serde(default)]
+    pub object_type: Option<String>,
     /// 动作参数（name → value）。
     #[serde(default)]
     pub params: serde_json::Map<String, Value>,
@@ -3185,24 +3189,35 @@ pub(crate) async fn invoke_action_handler(
             })),
         );
     }
-    if let Some(object) = ont
-        .object_types
-        .iter()
-        .find(|item| item.id == action.applies_to)
-    {
-        if !object
-            .permissions
-            .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
-        {
+    let resolved_object = match crate::knowledge_graph::ontology_schema::resolve_action_object_type(
+        &ont,
+        &action,
+        req.object_type.as_deref(),
+    ) {
+        Ok(object) => object.clone(),
+        Err(issue) => {
             return (
-                StatusCode::FORBIDDEN,
+                StatusCode::BAD_REQUEST,
                 Json(json!({
-                    "error": "object type edit permission denied",
-                    "object_type": object.id,
-                    "required_roles": object.permissions.edit_roles,
+                    "error": issue.message,
+                    "code": issue.code,
+                    "path": issue.path,
                 })),
-            );
+            )
         }
+    };
+    if !resolved_object
+        .permissions
+        .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "object type edit permission denied",
+                "object_type": resolved_object.id,
+                "required_roles": resolved_object.permissions.edit_roles,
+            })),
+        );
     }
 
     let mut context =
@@ -3225,7 +3240,7 @@ pub(crate) async fn invoke_action_handler(
         match KnowledgeGraphStore::with_shared_store(state.kg_store.clone()) {
             Ok(kg) => {
                 context.object_properties =
-                    load_instance_properties(&kg, claims, &action.applies_to, target);
+                    load_instance_properties(&kg, claims, &resolved_object.id, target);
             }
             Err(e) => {
                 return (
@@ -5097,6 +5112,205 @@ mod ontology_crud_tests {
     }
 
     #[tokio::test]
+    async fn action_invoke_respects_configured_edit_roles() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_ontperm_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let token = test_jwt("tenant-a");
+        let editor = encode(
+            &Header::default(),
+            &super::super::iam::JwtClaims {
+                sub: "ontology-tester".to_string(),
+                tenant_id: "tenant-a".to_string(),
+                project_id: Some("repair".to_string()),
+                roles: vec!["editor".to_string()],
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
+            },
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
+        )
+        .unwrap();
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/actions/:id/invoke",
+                post(invoke_action_handler),
+            )
+            .with_state(state);
+        let post_as = |token: &str, uri: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let action = json!({
+            "id": "GatedTag",
+            "iri": "https://agentos.ontology/ev/action/GatedTag",
+            "label": "Gated tag",
+            "description": "permission fixture",
+            "applies_to": "FaultCode",
+            "parameters": [],
+            "preconditions": [],
+            "side_effects": [],
+            "icon": "Zap",
+            "permissions": { "edit_roles": ["editor"] }
+        });
+        let created = app
+            .clone()
+            .oneshot(post_as(&token, "/api/v1/ontology/action-types", action))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let denied = app
+            .clone()
+            .oneshot(post_as(
+                &token,
+                "/api/v1/ontology/actions/GatedTag/invoke",
+                json!({ "dry_run": true }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let denied_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(denied.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(denied_body["error"], "action edit permission denied");
+
+        let allowed = app
+            .oneshot(post_as(
+                &editor,
+                "/api/v1/ontology/actions/GatedTag/invoke",
+                json!({ "dry_run": true }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            allowed.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "editor role should pass the permission gate and reach the executable check"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn interface_action_invoke_requires_implementing_object_type() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_ifaceact_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let token = test_jwt("tenant-a");
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/actions/:id/invoke",
+                post(invoke_action_handler),
+            )
+            .with_state(state);
+        let post_json = |uri: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let created = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/action-types",
+                json!({
+                    "id": "TagDiagnosable",
+                    "iri": "https://agentos.ontology/ev/action/TagDiagnosable",
+                    "label": "Tag diagnosable",
+                    "description": "interface-targeted fixture",
+                    "applies_to": "Diagnosable",
+                    "parameters": [],
+                    "preconditions": [],
+                    "side_effects": [],
+                    "icon": "Zap"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            created.status(),
+            StatusCode::OK,
+            "action targeting seeded interface Diagnosable should upsert"
+        );
+
+        let missing = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({ "dry_run": true }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+        let missing_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(missing.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            missing_body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("object_type"),
+            "interface action should require object_type, got: {missing_body}"
+        );
+
+        let wrong = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({ "dry_run": true, "object_type": "Vehicle" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+
+        let allowed = app
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({ "dry_run": true, "object_type": "FaultCode" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            allowed.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "implementing object type should pass target resolution and reach the executable check"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
     async fn golden_action_dry_run_and_guardrail_contract() {
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let fixture: Value =
@@ -5951,6 +6165,7 @@ mod ontology_action_tests {
     fn mk_req(target: Option<&str>, params: Value, dry_run: bool) -> ActionInvokeRequest {
         ActionInvokeRequest {
             target: target.map(|s| s.to_string()),
+            object_type: None,
             params: params.as_object().cloned().unwrap_or_default(),
             dry_run,
             commit_strategy: ActionCommitStrategy::Auto,

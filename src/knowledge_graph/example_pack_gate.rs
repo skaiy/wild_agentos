@@ -1188,5 +1188,11 @@ package:
             .find(|item| item.id == "UpdateBatterySoh")
             .expect("demo action");
         assert!(!action.submission_criteria.is_empty());
+        let interface_action = def
+            .action_types
+            .iter()
+            .find(|item| item.id == "TagDiagnosable")
+            .expect("interface-targeted demo action");
+        assert_eq!(interface_action.applies_to, "Diagnosable");
     }
 }

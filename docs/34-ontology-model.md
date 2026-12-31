@@ -24,7 +24,7 @@ out of scope here.
 | Value types | Reusable constrained wrappers around a base type | Enums only, no min/max/pattern | `ValueType` with min/max, length, pattern, allowed values |
 | Structs | One property holding several typed fields | Not modeled | `StructType`; nested structs rejected |
 | Interfaces | Polymorphic contracts; object types implement them | Not modeled | `InterfaceType` with `extends` and link constraints; implementers must match properties and links |
-| Action types | Parameters, rules, submission criteria, side effects | Parameters, free-text preconditions, side effects, guardrails | Structured `submission_criteria` checked before invoke, including current-user and object-property conditions |
+| Action types | Parameters, rules, submission criteria, side effects | Parameters, free-text preconditions, side effects, guardrails | Structured `submission_criteria` checked before invoke, including current-user and object-property conditions; `applies_to` may name an interface |
 | Functions | Executable ontology logic | Declarative `FunctionDef` with an expression string | Unchanged; expressions are still not executed here |
 | Ontology permissions | Resource and instance permissioning | Isolation claims on runtime graphs; type CRUD requires JWT claims | Optional `permissions.view_roles` / `edit_roles` on object and action types; empty lists keep the claims-only contract |
 | Pack / schema load | Invalid ontology fails with a field-level error | Example pack checked anchors and SHACL only | Optional `ontology/schema.json` is parsed and validated on pack load, with the file path and JSON line/column on parse failure |
@@ -85,6 +85,12 @@ or staging writes. The seeded `UpdateBatterySoh` action requires `soh` between
 action is not yet executable. Preview workflows can call
 `validate_action_submission_with_context` with the same `SubmissionContext`.
 
+An action may set `applies_to` to an interface. Invoke then requires
+`object_type` naming an implementer. `resolve_action_object_type` is the shared
+check: the named type must implement the interface, including through
+`extends`. Object-property criteria on an interface action must name a property
+declared by that interface.
+
 ### Ontology permissions
 
 Object types and action types may declare `permissions.view_roles` and
@@ -129,7 +135,8 @@ file so the new model is visible in CI.
   roles, markings, or instance ACLs. `GET /api/v1/ontology/types` does not
   filter by `view_roles`. Runtime data access continues to use verified
   isolation claims.
-- Actions cannot yet target an interface; they still name one object type.
+- Interface-targeted actions resolve one concrete implementer per invoke; they
+  do not yet fan out across every implementer.
 - Current-user groups are modeled as roles on the verified identity, not as a
   separate group directory.
 - Ontology branching and proposals are not part of this document's

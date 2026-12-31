@@ -647,12 +647,17 @@ impl OntologyStore {
     // 复用阶段1的存储/备份/先删后插框架。动作与函数均为叶子元素（无下游引用），
     // 删除直接进行；upsert 校验 applies_to 引用的对象类型存在（防悬挂声明）。
 
+    fn applies_to_known(&self, domain: &str, applies_to: &str) -> Result<bool, String> {
+        let def = self.load_definition(domain)?;
+        Ok(def.object_types.iter().any(|item| item.id == applies_to)
+            || def.interfaces.iter().any(|item| item.id == applies_to))
+    }
+
     /// upsert ActionType（新建或整体替换）。校验 applies_to 对象存在；写前备份 meta 图。
     pub fn upsert_action_type(&self, domain: &str, action: &ActionType) -> Result<(), String> {
-        let obj_ids = self.load_ids(MetaKind::ObjectType)?;
-        if !obj_ids.iter().any(|o| o == &action.applies_to) {
+        if !self.applies_to_known(domain, &action.applies_to)? {
             return Err(format!(
-                "动作 applies_to 引用的对象类型不存在: {}",
+                "动作 applies_to 引用的对象类型或接口不存在: {}",
                 action.applies_to
             ));
         }
@@ -691,10 +696,9 @@ impl OntologyStore {
 
     /// upsert FunctionDef（新建或整体替换）。校验 applies_to 对象存在；写前备份 meta 图。
     pub fn upsert_function_def(&self, domain: &str, func: &FunctionDef) -> Result<(), String> {
-        let obj_ids = self.load_ids(MetaKind::ObjectType)?;
-        if !obj_ids.iter().any(|o| o == &func.applies_to) {
+        if !self.applies_to_known(domain, &func.applies_to)? {
             return Err(format!(
-                "函数 applies_to 引用的对象类型不存在: {}",
+                "函数 applies_to 引用的对象类型或接口不存在: {}",
                 func.applies_to
             ));
         }
@@ -1015,6 +1019,20 @@ mod tests {
                 .is_err(),
             "applies_to 不存在对象应拒绝"
         );
+    }
+
+    #[test]
+    fn test_upsert_action_accepts_interface_applies_to() {
+        let store = OntologyStore::new().unwrap();
+        store.ensure_seeded("ev-repair").unwrap();
+        store
+            .upsert_action_type("ev-repair", &sample_action("TagDiagnosable", "Diagnosable"))
+            .expect("seeded Diagnosable interface should be a valid action target");
+        let loaded = store.load_definition("ev-repair").unwrap();
+        assert!(loaded
+            .action_types
+            .iter()
+            .any(|action| action.id == "TagDiagnosable" && action.applies_to == "Diagnosable"));
     }
 
     #[test]

@@ -505,6 +505,7 @@ pub fn validate_ontology(def: &OntologyDefinition) -> SchemaReport {
 
     for (index, action) in def.action_types.iter().enumerate() {
         validate_action_type(
+            def,
             action,
             &format!("action_types[{index}]"),
             &object_ids,
@@ -665,6 +666,180 @@ pub fn validate_action_submission_with_context(
         }
     }
     SchemaReport::from_issues(issues)
+}
+
+/// Object types that implement `interface_id`, including types that implement an extending interface.
+pub fn object_types_implementing<'a>(
+    def: &'a OntologyDefinition,
+    interface_id: &str,
+) -> Vec<&'a ObjectType> {
+    def.object_types
+        .iter()
+        .filter(|object| object_implements_interface(def, object, interface_id))
+        .collect()
+}
+
+/// Resolve the concrete object type an action invocation targets.
+///
+/// Object-typed actions keep using `applies_to`. Interface-typed actions require
+/// `object_type_hint` to name an implementer so preview and invoke can share the
+/// same permission and property checks.
+pub fn resolve_action_object_type<'a>(
+    def: &'a OntologyDefinition,
+    action: &ActionType,
+    object_type_hint: Option<&str>,
+) -> Result<&'a ObjectType, SchemaIssue> {
+    if let Some(object) = def
+        .object_types
+        .iter()
+        .find(|item| item.id == action.applies_to)
+    {
+        if let Some(hint) = object_type_hint.filter(|value| !value.is_empty()) {
+            if hint != object.id {
+                return Err(SchemaIssue::new(
+                    "object_type",
+                    "object_type_mismatch",
+                    format!(
+                        "action `{}` applies to `{}`, so object_type `{hint}` does not match",
+                        action.id, object.id
+                    ),
+                ));
+            }
+        }
+        return Ok(object);
+    }
+    if def
+        .interfaces
+        .iter()
+        .any(|item| item.id == action.applies_to)
+    {
+        let Some(hint) = object_type_hint.filter(|value| !value.is_empty()) else {
+            return Err(SchemaIssue::new(
+                "object_type",
+                "interface_target_required",
+                format!(
+                    "action `{}` applies to interface `{}`; provide object_type naming an implementing object type",
+                    action.id, action.applies_to
+                ),
+            ));
+        };
+        let Some(object) = def.object_types.iter().find(|item| item.id == hint) else {
+            return Err(SchemaIssue::new(
+                "object_type",
+                "unknown_object_type",
+                format!("object type `{hint}` is not defined"),
+            ));
+        };
+        if !object_implements_interface(def, object, &action.applies_to) {
+            return Err(SchemaIssue::new(
+                "object_type",
+                "interface_not_implemented",
+                format!(
+                    "object type `{hint}` does not implement interface `{}`",
+                    action.applies_to
+                ),
+            ));
+        }
+        return Ok(object);
+    }
+    Err(SchemaIssue::new(
+        "applies_to",
+        "unknown_applies_to",
+        format!(
+            "action `{}` applies_to `{}` is not an object type or interface",
+            action.id, action.applies_to
+        ),
+    ))
+}
+
+fn object_implements_interface(
+    def: &OntologyDefinition,
+    object: &ObjectType,
+    interface_id: &str,
+) -> bool {
+    object.implements.iter().any(|implemented| {
+        implemented == interface_id || interface_extends_interface(def, implemented, interface_id)
+    })
+}
+
+fn interface_extends_interface(def: &OntologyDefinition, child: &str, ancestor: &str) -> bool {
+    let mut stack = vec![child.to_string()];
+    let mut seen = HashSet::new();
+    while let Some(current) = stack.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let Some(interface) = def.interfaces.iter().find(|item| item.id == current) else {
+            continue;
+        };
+        for parent in &interface.extends {
+            if parent == ancestor {
+                return true;
+            }
+            stack.push(parent.clone());
+        }
+    }
+    false
+}
+
+fn action_target_property_names(def: &OntologyDefinition, action: &ActionType) -> HashSet<String> {
+    if let Some(object) = def
+        .object_types
+        .iter()
+        .find(|item| item.id == action.applies_to)
+    {
+        return resolve_object_properties(def, object)
+            .map(|properties| {
+                properties
+                    .into_iter()
+                    .map(|property| property.name)
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    collect_interface_properties(def, &action.applies_to, &mut HashSet::new())
+        .map(|properties| {
+            properties
+                .into_iter()
+                .map(|property| property.name)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn validate_object_property_names(
+    criterion: &SubmissionCriterion,
+    path: &str,
+    names: &HashSet<String>,
+    issues: &mut Vec<SchemaIssue>,
+) {
+    match criterion {
+        SubmissionCriterion::All { criteria, .. } | SubmissionCriterion::Any { criteria, .. } => {
+            for (index, child) in criteria.iter().enumerate() {
+                validate_object_property_names(
+                    child,
+                    &format!("{path}.criteria[{index}]"),
+                    names,
+                    issues,
+                );
+            }
+        }
+        SubmissionCriterion::Not { criterion, .. } => {
+            validate_object_property_names(criterion, &format!("{path}.criterion"), names, issues);
+        }
+        SubmissionCriterion::ObjectProperty { property, .. } => {
+            if !property.trim().is_empty() && !names.contains(property) {
+                issues.push(SchemaIssue::new(
+                    format!("{path}.property"),
+                    "unknown_object_property",
+                    format!(
+                        "object property criterion references unknown property `{property}` on the action target"
+                    ),
+                ));
+            }
+        }
+        SubmissionCriterion::Param { .. } | SubmissionCriterion::CurrentUser { .. } => {}
+    }
 }
 
 /// True when any criterion inspects a live object property.
@@ -1043,6 +1218,7 @@ fn validate_object_type(
 }
 
 fn validate_action_type(
+    def: &OntologyDefinition,
     action: &ActionType,
     path: &str,
     object_ids: &HashSet<&str>,
@@ -1095,13 +1271,11 @@ fn validate_action_type(
             }
         }
     }
+    let target_properties = action_target_property_names(def, action);
     for (index, criterion) in action.submission_criteria.iter().enumerate() {
-        validate_criterion_shape(
-            criterion,
-            &format!("{path}.submission_criteria[{index}]"),
-            &param_names,
-            issues,
-        );
+        let criterion_path = format!("{path}.submission_criteria[{index}]");
+        validate_criterion_shape(criterion, &criterion_path, &param_names, issues);
+        validate_object_property_names(criterion, &criterion_path, &target_properties, issues);
     }
 }
 
@@ -1809,7 +1983,7 @@ pub fn with_param_value_type(mut param: ActionParam, value_type: &str) -> Action
 mod tests {
     use super::*;
     use crate::knowledge_graph::ontology_layer::{
-        ev_repair_ontology, ActionParam, Cardinality, LinkType, ObjectKind, ObjectType,
+        ev_repair_ontology, ActionParam, ActionType, Cardinality, LinkType, ObjectKind, ObjectType,
         OntologyDefinition, PropertySpec, PropertyType,
     };
     use serde_json::json;
@@ -2277,5 +2451,97 @@ mod tests {
         let report = validate_ontology(&def);
         assert!(!report.valid);
         assert!(report.error_message().contains("VehicleModel"));
+    }
+
+    fn diagnosable_fixture() -> (OntologyDefinition, ActionType) {
+        let mut def = empty_def();
+        def.interfaces.push(InterfaceType {
+            id: "Diagnosable".into(),
+            iri: "https://example.test/Diagnosable".into(),
+            label: "Diagnosable".into(),
+            description: String::new(),
+            properties: vec![
+                PropertySpec::new("code", "Code", PropertyType::String).required(),
+                PropertySpec::new("title", "Title", PropertyType::String).required(),
+            ],
+            shared_properties: vec![],
+            extends: vec![],
+            links: vec![],
+        });
+        let mut fault = sample_object(
+            "FaultCode",
+            vec![
+                PropertySpec::new("code", "Code", PropertyType::String).required(),
+                PropertySpec::new("title", "Title", PropertyType::String).required(),
+            ],
+        );
+        fault.implements = vec!["Diagnosable".into()];
+        def.object_types.push(fault);
+        def.object_types.push(sample_object(
+            "Vehicle",
+            vec![PropertySpec::new("vin", "VIN", PropertyType::String).required()],
+        ));
+        let action = ActionType {
+            id: "TagDiagnosable".into(),
+            iri: "https://example.test/action/TagDiagnosable".into(),
+            label: "Tag diagnosable".into(),
+            description: String::new(),
+            applies_to: "Diagnosable".into(),
+            parameters: vec![],
+            preconditions: vec![],
+            side_effects: vec![],
+            icon: "Zap".into(),
+            guardrails: Default::default(),
+            permissions: Default::default(),
+            submission_criteria: vec![SubmissionCriterion::ObjectProperty {
+                property: "code".into(),
+                op: CompareOp::IsNotEmpty,
+                value: json!(null),
+                failure_message: "diagnosable code required".into(),
+            }],
+        };
+        def.action_types.push(action.clone());
+        (def, action)
+    }
+
+    #[test]
+    fn interface_targeted_action_resolves_implementer() {
+        let (def, action) = diagnosable_fixture();
+        assert!(validate_ontology(&def).valid);
+
+        let implementers = object_types_implementing(&def, "Diagnosable");
+        assert_eq!(
+            implementers
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["FaultCode"]
+        );
+
+        let resolved = resolve_action_object_type(&def, &action, Some("FaultCode")).unwrap();
+        assert_eq!(resolved.id, "FaultCode");
+
+        let missing = resolve_action_object_type(&def, &action, None).unwrap_err();
+        assert_eq!(missing.code, "interface_target_required");
+        assert!(missing.message.contains("object_type"));
+
+        let wrong = resolve_action_object_type(&def, &action, Some("Vehicle")).unwrap_err();
+        assert_eq!(wrong.code, "interface_not_implemented");
+        assert!(wrong.message.contains("Vehicle"));
+    }
+
+    #[test]
+    fn interface_action_rejects_unknown_object_property() {
+        let (mut def, mut action) = diagnosable_fixture();
+        action.submission_criteria = vec![SubmissionCriterion::ObjectProperty {
+            property: "vin".into(),
+            op: CompareOp::IsNotEmpty,
+            value: json!(null),
+            failure_message: String::new(),
+        }];
+        def.action_types[0] = action;
+        let report = validate_ontology(&def);
+        assert!(!report.valid);
+        assert!(report.error_message().contains("vin"));
     }
 }

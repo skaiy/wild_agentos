@@ -330,6 +330,34 @@
           ]
         }
       ]
+    },
+    {
+      "id": "TagDiagnosable",
+      "iri": "https://agentos.ontology/ev/action/TagDiagnosable",
+      "label": "Tag diagnosable",
+      "description": "Custom declaration that targets the Diagnosable interface.",
+      "applies_to": "Diagnosable",
+      "parameters": [
+        {
+          "name": "code",
+          "label": "Fault code",
+          "prop_type": "string",
+          "required": true,
+          "value_type": "FaultCodeToken"
+        }
+      ],
+      "preconditions": ["Target implements Diagnosable"],
+      "side_effects": [],
+      "icon": "Tag",
+      "submission_criteria": [
+        {
+          "kind": "object_property",
+          "property": "code",
+          "op": "is_not_empty",
+          "value": null,
+          "failure_message": "diagnosable code required"
+        }
+      ]
     }
   ],
   "functions": [],
