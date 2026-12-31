@@ -1,6 +1,6 @@
 [package]
 name = "wild-agent-os-core"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 license = "AGPL-3.0-only"
 
@@ -190,6 +190,10 @@ path = "src/bin/isolation_migrate.rs"
 [[bin]]
 name = "private-deploy-bench"
 path = "src/bin/private_deploy_bench.rs"
+
+[[bin]]
+name = "runtime-perf-bench"
+path = "src/bin/runtime_perf_bench.rs"
 
 [[bin]]
 name = "vector-store-check"

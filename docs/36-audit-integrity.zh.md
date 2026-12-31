@@ -94,7 +94,7 @@ API、guard 或特权动作审计写入若无法持久化，请求失败，而�
 
 ## HTTP 认证
 
-除 `GET /health` 外，HTTP 路由默认都要求凭证。匿名调用方在进入处理器前
+除 `GET /health` 与 `GET /ready` 外，HTTP 路由默认都要求凭证。匿名调用方在进入处理器前
 得到 `401`。已验证 JWT、有效 API key，或非严格模式下的 `X-Identity`
 视为已认证。
 

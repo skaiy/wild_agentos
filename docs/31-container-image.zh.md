@@ -37,9 +37,14 @@
 ```
 
 它请求 `GET http://127.0.0.1:${AGENT_OS_HTTP_PORT:-8080}/health`，超时 3 秒，不跟随重定向；
-HTTP 200 退出 `0`，其它情况（非 200、连接失败、超时）退出 `1`。不读取任何密钥，
-不输出环境变量值。`Dockerfile` 的 `HEALTHCHECK` 与 `docker-compose.yml` 以 exec 形式
-调用它。Kubernetes 继续用 `httpGet` 探针（`deploy/k8s/deployment.yaml`）。
+HTTP 200 退出 `0`，其它情况（非 200、连接失败、超时）退出 `1`。`/health` 是存活探针并返回 crate 版本。
+`GET /ready`（或 `GET /health?deep=1`）是就绪探针，列出依赖状态且不含密钥。
+`/ready` 在缓存结果超过 5 秒后重新探测嵌入服务，探测带超时。已配置的后端不可达，或配置退化为 unavailable 时，`/ready` 返回 503。
+将 `embedding.enabled` 设为 false，或将 `embedding.provider` 设为 `fallback`，表示健康的可选本地服务，不会导致就绪失败。
+并发 `/ready` 共用一次嵌入探测；热切换之后才结束的旧探测不会覆盖新服务的结果。黑板检查会短暂等待终态锁，随后读取存储且不再持有该锁。锁持续忙碌超过该等待时，`/ready` 返回 503。
+本命令不读取任何密钥，不输出环境变量值。`Dockerfile` 的 `HEALTHCHECK` 与 `docker-compose.yml` 以 exec 形式
+调用 `/health`，因此空数据卷在没有远程嵌入后端时仍保持存活。Kubernetes 存活探针仍用 `/health`，就绪探针改用 `/ready`
+（`deploy/k8s/deployment.yaml`）。
 
 ## 网络绑定
 

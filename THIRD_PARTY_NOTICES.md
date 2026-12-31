@@ -567,8 +567,8 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **wasm-streams** 0.4.2 — `MIT OR Apache-2.0` — Mattias Buelens <mattias@buelens.com> — https://github.com/MattiasBuelens/wasm-streams/
 - **web-sys** 0.3.105 — `MIT OR Apache-2.0` — The wasm-bindgen Developers — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
 - **webpki-roots** 1.0.12 — `CDLA-Permissive-2.0` — https://github.com/rustls/webpki-roots
-- **wild-agent-os-core** 0.6.0 — `AGPL-3.0-only`
-- **wild-code-cli** 0.6.0 — `AGPL-3.0-only`
+- **wild-agent-os-core** 0.7.0 — `AGPL-3.0-only`
+- **wild-code-cli** 0.7.0 — `AGPL-3.0-only`
 - **winapi** 0.3.9 — `MIT OR Apache-2.0` — Peter Atashian <retep998@gmail.com> — https://github.com/retep998/winapi-rs
 - **winapi-i686-pc-windows-gnu** 0.4.0 — `MIT OR Apache-2.0` — Peter Atashian <retep998@gmail.com> — https://github.com/retep998/winapi-rs
 - **winapi-util** 0.1.11 — `Unlicense OR MIT` — Andrew Gallant <jamslam@gmail.com> — https://github.com/BurntSushi/winapi-util
@@ -645,8 +645,8 @@ only because the generator evaluates the workspace graph. Their terms are in
 
 Used by:
 
-- wild-agent-os-core 0.6.0
-- wild-code-cli 0.6.0
+- wild-agent-os-core 0.7.0
+- wild-code-cli 0.7.0
 - hyperspace-engine 0.1.0
 - ontologies 0.1.0
 

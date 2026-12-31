@@ -4,7 +4,8 @@
 
 `POST /api/v1/tasks/{task_id}/cancel` 停止一个任务。`task_id` 就是任务列表里的
 `id` / `iri` / `task_iri`（形如 `iri://task_{uuid}`）。路径段的百分号编码方式与
-`GET /api/v1/tasks/{task_iri}` 相同。
+`GET /api/v1/tasks/{task_iri}` 相同。文档中的未编码形式
+`/api/v1/tasks/iri://task_{uuid}` 也可以使用。
 
 这条路由不是 `POST /v1/invocations/{id}/cancel`。调用（invocation）仍使用自己的生命周期。
 

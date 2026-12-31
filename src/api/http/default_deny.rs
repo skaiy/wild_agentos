@@ -1,4 +1,4 @@
-//! Default-deny authentication for every route except health.
+//! Default-deny authentication for every route except liveness and readiness.
 //!
 //! Anonymous callers receive `401` before a handler or body extractor runs.
 //! A verified JWT, a valid API key, or a non-strict `X-Identity` header
@@ -130,7 +130,7 @@ pub(crate) async fn enforce(
     next: Next,
 ) -> Response {
     let path = request.uri().path().to_string();
-    if path == "/health" {
+    if path == "/health" || path == "/ready" {
         return next.run(request).await;
     }
     if path == "/metrics" {
@@ -255,6 +255,7 @@ mod tests {
         let _env = base_env(dir.path());
         let app = router(dir.path());
         assert_eq!(get(&app, "/health", &[]).await.0, StatusCode::OK);
+        assert_ne!(get(&app, "/ready", &[]).await.0, StatusCode::UNAUTHORIZED);
         for path in [
             "/api/v1/skills",
             "/api/v1/prompts",

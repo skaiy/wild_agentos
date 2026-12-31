@@ -27,7 +27,7 @@ use super::{
 };
 
 /// Routes that are intentionally reachable without credentials.
-pub(crate) const ANONYMOUS_ALLOWLIST: &[(&str, &str)] = &[("GET", "/health")];
+pub(crate) const ANONYMOUS_ALLOWLIST: &[(&str, &str)] = &[("GET", "/health"), ("GET", "/ready")];
 
 /// Routes known to answer anonymous calls. Must stay empty: an open route
 /// fails the sweep, and a listed route that answers 401 must be removed.

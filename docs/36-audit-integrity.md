@@ -116,7 +116,8 @@ fails the request instead of continuing without a record.
 
 ## HTTP authentication
 
-Every HTTP route except `GET /health` requires credentials by default.
+Every HTTP route except `GET /health` and `GET /ready` requires
+credentials by default.
 Anonymous callers receive `401` before the handler runs. A verified JWT,
 a valid API key, or a non-strict `X-Identity` header counts as
 authenticated.

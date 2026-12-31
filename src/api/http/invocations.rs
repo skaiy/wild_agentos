@@ -206,10 +206,15 @@ impl InvocationsRuntime {
         };
         match InvocationStore::open_with_config(InvocationStore::default_path(), config) {
             Ok((store, report)) => {
-                if report.interrupted > 0 || report.swept > 0 || report.idempotency_expired > 0 {
+                if report.interrupted > 0
+                    || report.cancelled > 0
+                    || report.swept > 0
+                    || report.idempotency_expired > 0
+                {
                     tracing::info!(
                         loaded = report.loaded,
                         interrupted = report.interrupted,
+                        cancelled = report.cancelled,
                         swept = report.swept,
                         idempotency_expired = report.idempotency_expired,
                         "invocation store recovered"

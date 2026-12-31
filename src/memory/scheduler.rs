@@ -189,10 +189,59 @@ impl MemoryScheduler {
         // late background write cannot overwrite the archived record or land
         // after a delete.
         self.blackboard.flush_oxigraph();
+        self.blackboard.write_task_terminal_status(
+            task_iri,
+            crate::core::terminal_status::COMPLETED,
+            None,
+            None,
+        )?;
         self.blackboard.archive_completed_task(task_iri)?;
         self.blackboard.evict_subtree(task_iri)?;
         self.memory_bus
-            .publish("TASK_COMPLETED", task_iri, "{}")
+            .publish(
+                "TASK_COMPLETED",
+                task_iri,
+                &serde_json::json!({"status": "completed", "summary": ""}).to_string(),
+            )
+            .await;
+        Ok(())
+    }
+
+    /// Archive a run that finished without success and publish `TASK_FAILED`.
+    ///
+    /// The task record is written `failed` before archive. Archive never
+    /// upgrades that status to `completed`.
+    pub async fn on_task_failed(
+        &self,
+        task_iri: &str,
+        tenant_l0: &L0Store,
+        summary: &str,
+        error_class: &str,
+    ) -> Result<(), CoreError> {
+        if self.reject_closed_task(task_iri).is_err() {
+            return Ok(());
+        }
+        self.blackboard.flush_dirty_subtree(task_iri, tenant_l0)?;
+        self.blackboard.flush_oxigraph();
+        self.blackboard.write_task_terminal_status(
+            task_iri,
+            crate::core::terminal_status::FAILED,
+            Some(error_class),
+            Some(summary),
+        )?;
+        self.blackboard.archive_completed_task(task_iri)?;
+        self.blackboard.evict_subtree(task_iri)?;
+        self.memory_bus
+            .publish(
+                "TASK_FAILED",
+                task_iri,
+                &serde_json::json!({
+                    "status": "failed",
+                    "summary": summary,
+                    "error_class": error_class,
+                })
+                .to_string(),
+            )
             .await;
         Ok(())
     }

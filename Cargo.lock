@@ -6273,7 +6273,7 @@ dependencies = [
 
 [[package]]
 name = "wild-agent-os-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -6355,7 +6355,7 @@ dependencies = [
 
 [[package]]
 name = "wild-code-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",

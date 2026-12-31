@@ -393,3 +393,85 @@ async fn cancelled_run_still_flushes_its_dirty_subtree_into_the_tenant_l0() {
     );
     assert_eq!(harness.legacy_l0.count().unwrap(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_llm_key_fails_the_task_and_does_not_archive_completed() {
+    let harness = production_harness_with_key(Duration::from_millis(0), "").await;
+    let tenant = claims("tenant-a", "project-1");
+    let task_iri = format!("iri://task_{}", uuid::Uuid::new_v4());
+    let config = CoreConfig::default();
+    harness
+        .blackboard
+        .write_node(
+            &task_iri,
+            &serde_json::json!({
+                "@id": task_iri,
+                "@type": "Task",
+                "tenant_id": tenant.tenant_id(),
+                "project_id": tenant.project_id(),
+                "status": "pending",
+                "user_input": "Say hello.",
+                "created_at": "2026-01-02T03:04:05Z"
+            })
+            .to_string(),
+            &config,
+        )
+        .unwrap();
+
+    let mut rx = harness.event_bus.subscribe();
+    let outcome = harness.executor.execute(spec(&task_iri, &tenant)).await;
+    let events = drain(&mut rx, &task_iri);
+    let terminal = terminal_events(&events);
+
+    assert_ne!(outcome.status, "success", "{outcome:?}");
+    assert!(
+        terminal.iter().any(|line| line.starts_with("TASK_FAILED")),
+        "missing LLM key must publish TASK_FAILED: {terminal:?}"
+    );
+    assert!(
+        !terminal
+            .iter()
+            .any(|line| line.starts_with("TASK_COMPLETED")),
+        "missing LLM key must not publish TASK_COMPLETED: {terminal:?}"
+    );
+    let node = harness.blackboard.read_node(&task_iri).unwrap().unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&node.json_ld).unwrap();
+    assert_eq!(doc["status"], "failed", "{doc}");
+    assert_eq!(harness.llm.requests.load(AtomicOrdering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stub_llm_success_archives_completed_and_publishes_task_completed() {
+    let harness = production_harness(Duration::from_millis(0)).await;
+    let tenant = claims("tenant-a", "project-1");
+    let task_iri = format!("iri://task_{}", uuid::Uuid::new_v4());
+    let config = CoreConfig::default();
+    harness
+        .blackboard
+        .write_node(
+            &task_iri,
+            &serde_json::json!({
+                "@id": task_iri,
+                "@type": "Task",
+                "tenant_id": tenant.tenant_id(),
+                "project_id": tenant.project_id(),
+                "status": "pending",
+                "user_input": "Say hello.",
+                "created_at": "2026-01-02T03:04:05Z"
+            })
+            .to_string(),
+            &config,
+        )
+        .unwrap();
+    let events = run_and_collect(&harness, &task_iri, &tenant).await;
+    let terminal = terminal_events(&events);
+    assert!(
+        terminal
+            .iter()
+            .any(|line| line.starts_with("TASK_COMPLETED")),
+        "{terminal:?}"
+    );
+    let node = harness.blackboard.read_node(&task_iri).unwrap().unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&node.json_ld).unwrap();
+    assert_eq!(doc["status"], "completed", "{doc}");
+}
