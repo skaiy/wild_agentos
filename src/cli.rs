@@ -741,7 +741,10 @@ mod tests {
         let check = jwt_secret_status(Some(secret));
         assert_eq!(check.status, CheckStatus::Pass);
         let rendered = format!("{check:?}");
-        assert!(!rendered.contains(secret), "{rendered}");
+        assert!(
+            !rendered.contains(secret),
+            "doctor JWT check debug output must not include the secret"
+        );
         assert!(check.detail.contains("value not shown"));
     }
 
