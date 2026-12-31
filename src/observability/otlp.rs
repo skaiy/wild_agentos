@@ -1,0 +1,193 @@
+//! Optional OTLP/HTTP JSON trace export.
+//!
+//! Disabled by default. The HTTP client is the crate's existing rustls
+//! `reqwest` stack; this module never enables native-tls.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::config::settings::OtlpSettings;
+
+use super::timeline::TimelineStep;
+
+/// Finished spans waiting to be exported.
+pub struct OtlpExporter {
+    enabled: bool,
+    endpoint: String,
+    timeout: Duration,
+    client: Option<reqwest::Client>,
+    pending: Mutex<Vec<TimelineStep>>,
+}
+
+impl OtlpExporter {
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            endpoint: String::new(),
+            timeout: Duration::from_secs(3),
+            client: None,
+            pending: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn from_settings(settings: &OtlpSettings) -> Result<Self, String> {
+        if !settings.enabled {
+            return Ok(Self::disabled());
+        }
+        let endpoint = normalize_endpoint(&settings.endpoint)?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(settings.timeout_ms.max(1)))
+            .use_rustls_tls()
+            .build()
+            .map_err(|e| format!("otlp client: {e}"))?;
+        Ok(Self {
+            enabled: true,
+            endpoint,
+            timeout: Duration::from_millis(settings.timeout_ms.max(1)),
+            client: Some(client),
+            pending: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn record(&self, step: TimelineStep) {
+        if !self.enabled {
+            return;
+        }
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.push(step);
+        if pending.len() >= 16 {
+            let batch = std::mem::take(&mut *pending);
+            drop(pending);
+            self.export_blocking(batch);
+        }
+    }
+
+    pub fn flush(&self) {
+        if !self.enabled {
+            return;
+        }
+        let batch = {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *pending)
+        };
+        if !batch.is_empty() {
+            self.export_blocking(batch);
+        }
+    }
+
+    fn export_blocking(&self, batch: Vec<TimelineStep>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let endpoint = self.endpoint.clone();
+        let timeout = self.timeout;
+        let body = encode_otlp_json(&batch);
+        // Export must never stall the request path on a missing collector.
+        std::thread::spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(_) => return,
+            };
+            runtime.block_on(async move {
+                if let Err(error) = client
+                    .post(&endpoint)
+                    .timeout(timeout)
+                    .header("content-type", "application/json")
+                    .json(&body)
+                    .send()
+                    .await
+                {
+                    tracing::warn!(error = %error, "otlp export failed");
+                }
+            });
+        });
+    }
+}
+
+fn normalize_endpoint(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("observability.otlp.endpoint is empty".to_string());
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("observability.otlp.endpoint must be an http(s) URL".to_string());
+    }
+    if trimmed.ends_with("/v1/traces") {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("{}/v1/traces", trimmed.trim_end_matches('/')))
+    }
+}
+
+/// Encode finished steps as an OTLP/HTTP JSON ExportTraceServiceRequest.
+pub fn encode_otlp_json(steps: &[TimelineStep]) -> Value {
+    let spans: Vec<Value> = steps
+        .iter()
+        .map(|step| {
+            json!({
+                "traceId": hex_pad(&step.trace_id, 32),
+                "spanId": hex_pad(&step.span_id, 16),
+                "name": step.name,
+                "kind": 1,
+                "attributes": attrs_to_otlp(step),
+                "status": {
+                    "code": if step.outcome == "ok" { 1 } else { 2 }
+                }
+            })
+        })
+        .collect();
+    json!({
+        "resourceSpans": [{
+            "resource": {
+                "attributes": [{
+                    "key": "service.name",
+                    "value": { "stringValue": "wild-agent-os" }
+                }]
+            },
+            "scopeSpans": [{
+                "scope": { "name": "wild-agent-os-core" },
+                "spans": spans
+            }]
+        }]
+    })
+}
+
+fn hex_pad(value: &str, width: usize) -> String {
+    let hex: String = value.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if hex.len() >= width {
+        hex[..width].to_string()
+    } else {
+        format!("{hex:0>width$}")
+    }
+}
+
+fn attrs_to_otlp(step: &TimelineStep) -> Vec<Value> {
+    let mut attrs = vec![
+        json!({"key": "wao.kind", "value": {"stringValue": step.kind}}),
+        json!({"key": "wao.outcome", "value": {"stringValue": step.outcome}}),
+    ];
+    if let Some(error) = &step.error_class {
+        attrs.push(json!({"key": "wao.error_class", "value": {"stringValue": error}}));
+    }
+    if let Some(latency) = step.latency_ms {
+        attrs.push(json!({"key": "wao.latency_ms", "value": {"intValue": latency.to_string()}}));
+    }
+    for (key, value) in &step.attrs {
+        let encoded = match value {
+            Value::Number(n) => json!({"intValue": n.to_string()}),
+            Value::Bool(b) => json!({"boolValue": b}),
+            other => json!({"stringValue": other.as_str().unwrap_or(&other.to_string())}),
+        };
+        attrs.push(json!({"key": format!("wao.{key}"), "value": encoded}));
+    }
+    attrs
+}

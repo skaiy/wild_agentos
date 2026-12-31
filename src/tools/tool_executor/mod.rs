@@ -1389,9 +1389,41 @@ impl ToolExecutor {
         input: Value,
         claims: Option<IsolationClaims>,
     ) -> Result<Value, ToolExecutionError> {
-        self.execute_outcome_with_claims(name, input, claims)
-            .await
-            .map(|outcome| outcome.value)
+        let started = std::time::Instant::now();
+        let result = self.execute_outcome_with_claims(name, input, claims).await;
+        self.observe_tool_outcome(name, started, &result);
+        result.map(|outcome| outcome.value)
+    }
+
+    fn observe_tool_outcome(
+        &self,
+        name: &str,
+        started: std::time::Instant,
+        result: &Result<ToolOutcome, ToolExecutionError>,
+    ) {
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let (outcome, error_class) = match result {
+            Ok(outcome) if outcome.policy_denied_by.is_some() => ("denied", Some("policy_denied")),
+            Ok(_) => ("ok", None),
+            Err(_) => ("error", Some("tool_error")),
+        };
+        crate::observability::record_tool_call(name, latency_ms, outcome, error_class);
+        let skill = {
+            let registry = self.shared_skill_registry.read();
+            registry.as_ref().and_then(|registry| {
+                let iri = registry.skill_iri_for_tool_name(name)?;
+                registry.get_skill_basic(&iri)
+            })
+        };
+        if let Some(skill) = skill {
+            crate::observability::record_skill_execution(
+                &skill.name,
+                &skill.version,
+                latency_ms,
+                outcome,
+                error_class,
+            );
+        }
     }
 
     async fn execute_outcome_with_claims(
@@ -1615,7 +1647,8 @@ impl ToolExecutor {
         micro_owner: Option<&MicroToolOwner>,
     ) -> Result<ToolOutcome, ToolExecutionError> {
         // #311: generated readers resolve only for the caller's own run/agent.
-        TOOL_MICRO_OWNER
+        let started = std::time::Instant::now();
+        let result = TOOL_MICRO_OWNER
             .scope(
                 micro_owner.cloned(),
                 self.execute_guarded_in_owner_scope(
@@ -1627,7 +1660,9 @@ impl ToolExecutor {
                     policy,
                 ),
             )
-            .await
+            .await;
+        self.observe_tool_outcome(name, started, &result);
+        result
     }
 
     async fn execute_guarded_in_owner_scope(

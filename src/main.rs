@@ -42,6 +42,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(wild_agent_os_core::utils::healthcheck::run().await);
     }
 
+    // Local operator command: print the step timeline of one invocation.
+    if std::env::args().nth(1).as_deref() == Some("explain") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match wild_agent_os_core::observability::explain::run_cli(&args) {
+            Ok(text) => {
+                println!("{text}");
+                std::process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+        }
+    }
+
     if let Err(error) = wild_agent_os_core::api::http::iam::validate_startup_auth_configuration() {
         eprintln!("Authentication configuration error: {}", error);
         std::process::exit(1);
@@ -71,6 +86,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let _logging_guard = init_logging(&settings.logging);
+
+    if let Err(e) = wild_agent_os_core::observability::init(&settings.observability) {
+        eprintln!("Observability configuration error: {e}");
+        std::process::exit(1);
+    }
 
     if let Err(e) = settings.validate() {
         eprintln!("Configuration error: {}", e);

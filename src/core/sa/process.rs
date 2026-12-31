@@ -85,6 +85,13 @@ impl SupervisorAgent {
         if let Some(claims) = ctx.isolation_claims.clone() {
             self.isolation_claims = Some(claims);
         }
+        if let Some(ctx_now) = crate::observability::current_context() {
+            if let Some(id) = ctx_now.invocation_id {
+                crate::observability::runtime()
+                    .timelines
+                    .set_task_iri(&id, task_iri);
+            }
+        }
         let cycle_id = self.start_cycle(user_input, task_iri).await?;
 
         let mut five_w2h = self.extract_5w2h_from_input(user_input).await;

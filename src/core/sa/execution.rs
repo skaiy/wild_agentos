@@ -348,6 +348,43 @@ impl SupervisorAgent {
         plan: ExecutionPlan,
         task_iri: &str,
         user_input: &str,
+        five_w2h: crate::core::five_w2h::Task5W2H,
+        five_w2h_iri: &str,
+        resumed_messages: Option<Vec<crate::gateway::unified_gateway::ChatMessage>>,
+        initial_prev_summary: Option<String>,
+        resumed_pdca_steps: Vec<PdcaStepKind>,
+    ) -> Result<TaskResult, CoreError> {
+        let started = std::time::Instant::now();
+        let plan_name = plan.plan_id.clone();
+        let result = self
+            .execute_plan_inner(
+                plan,
+                task_iri,
+                user_input,
+                five_w2h,
+                five_w2h_iri,
+                resumed_messages,
+                initial_prev_summary,
+                resumed_pdca_steps,
+            )
+            .await;
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let (outcome, error_class) = match &result {
+            Ok(task) if task.status == "cancelled" => ("cancelled", Some("cancelled")),
+            Ok(task) if task.status == "failed" => ("error", Some("plan_failed")),
+            Ok(_) => ("ok", None),
+            Err(_) => ("error", Some("plan_error")),
+        };
+        crate::observability::spans::record_plan_step(&plan_name, latency_ms, outcome, error_class);
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_plan_inner(
+        &mut self,
+        plan: ExecutionPlan,
+        task_iri: &str,
+        user_input: &str,
         mut five_w2h: crate::core::five_w2h::Task5W2H,
         five_w2h_iri: &str,
         resumed_messages: Option<Vec<crate::gateway::unified_gateway::ChatMessage>>,
@@ -934,18 +971,17 @@ impl SupervisorAgent {
                     let wi = wt.wi;
                     let to = wt.timeout_secs;
                     futs.push(async move {
-                        (
-                            wi,
-                            self_ref
-                                .dispatch_agent(role, ctx, &cid, Some(step), to)
-                                .await,
-                        )
+                        let started = std::time::Instant::now();
+                        let result = self_ref
+                            .dispatch_agent(role, ctx, &cid, Some(step), to)
+                            .await;
+                        (wi, started.elapsed().as_millis() as u64, result)
                     });
                 }
 
                 let dispatch_results = futures::future::join_all(futs).await;
 
-                for (result_wi, result_res) in dispatch_results {
+                for (result_wi, latency_ms, result_res) in dispatch_results {
                     let task_ni = order[result_wi];
                     let task_nd = &dag.graph[task_ni].def;
                     let task_step = crate::core::workflow::adapter::node_to_planstep(task_nd);
@@ -976,6 +1012,7 @@ impl SupervisorAgent {
                             task_step,
                             task_ni,
                             result_wi,
+                            latency_ms,
                             &mut prev_summary,
                             &mut da_output,
                             &mut last_result,
@@ -996,6 +1033,7 @@ impl SupervisorAgent {
                 }
             } else if num_tasks == 1 {
                 let wt = agent_tasks.into_iter().next().unwrap();
+                let started = std::time::Instant::now();
                 let result = self
                     .dispatch_agent(
                         wt.step.role,
@@ -1005,12 +1043,14 @@ impl SupervisorAgent {
                         wt.timeout_secs,
                     )
                     .await?;
+                let latency_ms = started.elapsed().as_millis() as u64;
                 if let Some(failed_task) = self
                     .handle_step_result(
                         result,
                         wt.step,
                         wt.ni,
                         wt.wi,
+                        latency_ms,
                         &mut prev_summary,
                         &mut da_output,
                         &mut last_result,
@@ -1074,6 +1114,7 @@ impl SupervisorAgent {
         step: PlanStep,
         _node_idx: NodeIndex,
         i: usize,
+        latency_ms: u64,
         prev_summary: &mut Option<String>,
         da_output: &mut Option<String>,
         last_result: &mut Option<TaskResult>,
@@ -1093,8 +1134,25 @@ impl SupervisorAgent {
         // A cancelled step is terminal. Skip the failure write, the 5W2H
         // update, and any recursive sub-cycle that would follow.
         if result.status == "cancelled" || self.task_stop_requested(task_iri) {
+            crate::observability::spans::record_plan_step(
+                &format!("{:?}:{}", step.role, step.step_id),
+                latency_ms,
+                "cancelled",
+                Some("cancelled"),
+            );
             return Ok(Some(TaskResult::cancelled(task_iri)));
         }
+        let step_outcome = if result.status == "failed" {
+            ("error", Some("step_failed"))
+        } else {
+            ("ok", None)
+        };
+        crate::observability::spans::record_plan_step(
+            &format!("{:?}:{}", step.role, step.step_id),
+            latency_ms,
+            step_outcome.0,
+            step_outcome.1,
+        );
         let task_id = task_iri
             .strip_prefix("iri://task/")
             .unwrap_or_else(|| task_iri.strip_prefix("iri://").unwrap_or(task_iri));
@@ -1892,6 +1950,7 @@ mod plan_policy_tests {
                     result,
                     plan.steps[0].clone(),
                     order[0],
+                    0,
                     0,
                     &mut prev_summary,
                     &mut da_output,

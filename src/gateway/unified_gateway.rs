@@ -524,6 +524,62 @@ impl UnifiedGateway {
     where
         F: Fn(&Value) -> Result<ChatCompletionResponse, CoreError>,
     {
+        let started = std::time::Instant::now();
+        let model = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let result = self.send_with_retry_inner(url, api_key, body, parse).await;
+        let latency_ms = started.elapsed().as_millis() as u64;
+        match &result {
+            Ok(response) => {
+                let (input_tokens, output_tokens, cost) = response
+                    .usage
+                    .as_ref()
+                    .map(|usage| {
+                        (
+                            u64::from(usage.prompt_tokens),
+                            u64::from(usage.completion_tokens),
+                            usage.cost_usd.map(|usd| (usd * 1_000_000.0).round() as u64),
+                        )
+                    })
+                    .unwrap_or((0, 0, None));
+                crate::observability::record_llm_call(
+                    &model,
+                    input_tokens,
+                    output_tokens,
+                    cost,
+                    latency_ms,
+                    "ok",
+                    None,
+                );
+            }
+            Err(_) => {
+                crate::observability::record_llm_call(
+                    &model,
+                    0,
+                    0,
+                    None,
+                    latency_ms,
+                    "error",
+                    Some("llm_error"),
+                );
+            }
+        }
+        result
+    }
+
+    async fn send_with_retry_inner<F>(
+        &self,
+        url: &str,
+        api_key: &str,
+        body: Value,
+        parse: F,
+    ) -> Result<ChatCompletionResponse, CoreError>
+    where
+        F: Fn(&Value) -> Result<ChatCompletionResponse, CoreError>,
+    {
         Self::ensure_outbound_api_key(api_key)?;
 
         let mut last_error = None;
@@ -1101,6 +1157,33 @@ impl UnifiedGateway {
         api_key: &str,
         body: Value,
     ) -> Result<MessageStream, CoreError> {
+        let started = std::time::Instant::now();
+        let model = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let result = self.send_stream_request_inner(url, api_key, body).await;
+        if result.is_err() {
+            crate::observability::record_llm_call(
+                &model,
+                0,
+                0,
+                None,
+                started.elapsed().as_millis() as u64,
+                "error",
+                Some("llm_stream_error"),
+            );
+        }
+        result.map(|stream| stream.with_observability(&model))
+    }
+
+    async fn send_stream_request_inner(
+        &self,
+        url: &str,
+        api_key: &str,
+        body: Value,
+    ) -> Result<MessageStream, CoreError> {
         Self::ensure_outbound_api_key(api_key)?;
 
         let req = self
@@ -1133,7 +1216,7 @@ impl UnifiedGateway {
                 if let Some(map) = fallback.as_object_mut() {
                     map.remove("stream_options");
                 }
-                return Box::pin(self.send_stream_request(url, api_key, fallback))
+                return Box::pin(self.send_stream_request_inner(url, api_key, fallback))
                     .await
                     .map_err(|error| CoreError::Internal {
                         message: format!(

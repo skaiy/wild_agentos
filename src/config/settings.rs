@@ -462,6 +462,65 @@ pub struct Settings {
     /// Optional operator price table for invocation cost (#337).
     #[serde(default)]
     pub pricing: PricingSettings,
+    /// Tracing export and timeline settings. OTLP stays off unless enabled.
+    #[serde(default)]
+    pub observability: ObservabilitySettings,
+}
+
+/// Observability export. OTLP is off by default.
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct ObservabilitySettings {
+    #[serde(default)]
+    pub otlp: OtlpSettings,
+}
+
+/// OTLP/HTTP JSON exporter. Uses the process rustls client.
+#[derive(Debug, Deserialize, Clone)]
+pub struct OtlpSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_otlp_endpoint")]
+    pub endpoint: String,
+    #[serde(default = "default_otlp_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_otlp_endpoint() -> String {
+    "http://127.0.0.1:4318".to_string()
+}
+
+fn default_otlp_timeout_ms() -> u64 {
+    3000
+}
+
+impl Default for OtlpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: default_otlp_endpoint(),
+            timeout_ms: default_otlp_timeout_ms(),
+        }
+    }
+}
+
+impl ObservabilitySettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.otlp.enabled {
+            let endpoint = self.otlp.endpoint.trim();
+            if endpoint.is_empty() {
+                return Err("observability.otlp.endpoint is empty".to_string());
+            }
+            if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+                return Err(
+                    "observability.otlp.endpoint must be an http:// or https:// URL".to_string(),
+                );
+            }
+            if self.otlp.timeout_ms == 0 {
+                return Err("observability.otlp.timeout_ms must be >= 1".to_string());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Operator-configured unit prices used to compute an invocation's `cost`
@@ -1768,6 +1827,7 @@ impl Default for Settings {
             a2a: A2aSettings::default(),
             online_corpus_watchers: OnlineCorpusWatcherSettings::default(),
             pricing: PricingSettings::default(),
+            observability: ObservabilitySettings::default(),
         }
     }
 }
@@ -1904,6 +1964,7 @@ impl Settings {
                 "a2a.outbound.endpoint must be set when outbound A2A is enabled".to_string(),
             );
         }
+        self.observability.validate()?;
         if self.online_corpus_watchers.poll_interval_seconds == 0
             || self.online_corpus_watchers.max_concurrent_polls == 0
             || self.online_corpus_watchers.queue_capacity == 0

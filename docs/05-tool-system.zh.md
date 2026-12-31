@@ -400,7 +400,7 @@ AgentRunner::new(...)
 | 端点 | 方法 | 说明 |
 |------|------|------|
 | `/api/v1/guard/audit` | GET | 返回完整审核日志 `{ total, entries: [...] }` |
-| `/api/v1/guard/stats` | GET | 返回统计摘要 `{ total_checks, passed_checks, failed_checks, pass_rate }` |
+| `/api/v1/guard/stats` | GET | 返回统计摘要 `{ total_checks, passed_checks, failed_checks, pass_rate }`。`total_checks` 为 0 时 `pass_rate` 为 `null`。 |
 
 ### 5.2.7 ImportScanner — 跨文件导入发现
 

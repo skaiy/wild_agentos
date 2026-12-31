@@ -207,6 +207,9 @@ pub struct MessageStream {
     /// Per-run usage meter this call reports into, once, when the stream
     /// ends (or is dropped early).
     meter: Option<StreamMeter>,
+    obs_model: String,
+    obs_started: std::time::Instant,
+    obs_recorded: bool,
 }
 
 struct StreamMeter {
@@ -229,7 +232,17 @@ impl MessageStream {
             processor: StreamingProcessor::new(),
             buffer: Vec::new(),
             meter: None,
+            obs_model: String::new(),
+            obs_started: std::time::Instant::now(),
+            obs_recorded: false,
         }
+    }
+
+    /// Attach the requested model so the finished stream can record an LLM span.
+    pub fn with_observability(mut self, model: &str) -> Self {
+        self.obs_model = model.to_string();
+        self.obs_started = std::time::Instant::now();
+        self
     }
 
     /// Report this call's upstream usage into `meter` when the stream ends.
@@ -248,10 +261,38 @@ impl MessageStream {
     }
 
     fn finish_metering(&mut self) {
+        let acc = self.processor.get_accumulator();
+        if !self.obs_recorded {
+            self.obs_recorded = true;
+            let model = if self.obs_model.is_empty() {
+                acc.model.clone().unwrap_or_else(|| "unknown".to_string())
+            } else {
+                self.obs_model.clone()
+            };
+            let (input_tokens, output_tokens, cost) = acc
+                .usage
+                .as_ref()
+                .map(|usage| {
+                    (
+                        u64::from(usage.prompt_tokens),
+                        u64::from(usage.completion_tokens),
+                        usage.cost_usd.map(|usd| (usd * 1_000_000.0).round() as u64),
+                    )
+                })
+                .unwrap_or((0, 0, None));
+            crate::observability::record_llm_call(
+                &model,
+                input_tokens,
+                output_tokens,
+                cost,
+                self.obs_started.elapsed().as_millis() as u64,
+                "ok",
+                None,
+            );
+        }
         let Some(stream_meter) = self.meter.take() else {
             return;
         };
-        let acc = self.processor.get_accumulator();
         let usage = acc
             .usage
             .as_ref()

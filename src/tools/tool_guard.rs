@@ -76,12 +76,13 @@ pub struct GuardAuditEntry {
     pub policy_denied_by: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GuardStats {
     pub total_checks: usize,
     pub passed_checks: usize,
     pub failed_checks: usize,
-    pub pass_rate: f64,
+    /// `None` when `total_checks` is 0. A zero-sample ratio is not 100%.
+    pub pass_rate: Option<f64>,
 }
 
 fn guard_audit_entry(
@@ -114,17 +115,6 @@ fn policy_denial_gate(context: &HookContext) -> Option<PolicyGate> {
         .get("policy_denied_by")
         .and_then(Value::as_str)
         .and_then(PolicyGate::parse)
-}
-
-impl Default for GuardStats {
-    fn default() -> Self {
-        Self {
-            total_checks: 0,
-            passed_checks: 0,
-            failed_checks: 0,
-            pass_rate: 1.0,
-        }
-    }
 }
 
 // ─── External Config (guard_rules.json) ───
@@ -703,7 +693,7 @@ impl ToolGuard {
             total_checks: total,
             passed_checks: passed,
             failed_checks: total - passed,
-            pass_rate: passed as f64 / total as f64,
+            pass_rate: Some(passed as f64 / total as f64),
         }
     }
 
@@ -1361,7 +1351,7 @@ mod tests {
         let guard = ToolGuard::new();
         let stats = guard.get_audit_stats();
         assert_eq!(stats.total_checks, 0);
-        assert_eq!(stats.pass_rate, 1.0);
+        assert_eq!(stats.pass_rate, None);
     }
 
     #[test]
@@ -1475,7 +1465,7 @@ mod tests {
         let guard = ToolGuard::new();
         let stats = guard.get_audit_stats();
         assert_eq!(stats.total_checks, 0);
-        assert_eq!(stats.pass_rate, 1.0);
+        assert_eq!(stats.pass_rate, None);
 
         // Add entries via global log (internal log is only pushed during hook execution)
         // Verify the stats method handles empty log

@@ -139,7 +139,9 @@ use ontology::{
     update_link_type_handler, update_object_type_handler, upsert_action_type_handler,
     upsert_function_def_handler, upsert_link_type_handler, upsert_object_type_handler,
 };
-use runtime::{health_handler, metrics_handler, unified_stats_handler};
+use runtime::{
+    health_handler, metrics_handler, runtime_metrics_json_handler, unified_stats_handler,
+};
 use skills::{
     delete_skill_handler, import_git_skill_handler, list_pipeline_runs_handler,
     list_skills_handler, load_user_skills, pipeline_rerun_handler, register_skill_handler,
@@ -566,6 +568,7 @@ pub fn build_router(
     Router::new()
         .route("/health", get(health_handler))
         .route("/metrics", get(metrics_handler))
+        .route("/api/v1/runtime/metrics", get(runtime_metrics_json_handler))
         .route("/api/v1/memory/unified-stats", get(unified_stats_handler))
         .route(
             "/api/v1/config",
@@ -960,6 +963,10 @@ pub fn build_router(
         .route(
             "/v1/invocations/:id/events",
             get(invocations::events_invocation_handler),
+        )
+        .route(
+            "/v1/invocations/:id/timeline",
+            get(invocations::timeline_invocation_handler),
         )
         // ── OpenAI 兼容层（model = agentId，第三方 SDK 可直连）──
         .route("/v1/models", get(openai_list_models_handler))

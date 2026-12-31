@@ -10,8 +10,8 @@
 //!
 //! | Contract | Status | Test |
 //! | --- | --- | --- |
-//! | Anonymous 401 on all 5 routes × STRICT on/off | partial (#317 events) | `invocations_routes_reject_unverified_callers_with_401` in `invocations_tests` |
-//! | Cross-tenant / cross-project / missing id → byte-identical 404 | partial | `cross_scope_get_and_cancel_are_byte_identical_404`, `events_cross_scope_is_byte_identical_404` |
+//! | Anonymous 401 on all 6 routes × STRICT on/off | partial (#317 events) | `invocations_routes_reject_unverified_callers_with_401` in `invocations_tests` |
+//! | Cross-tenant / cross-project / missing id → byte-identical 404 | partial | `cross_scope_get_and_cancel_are_byte_identical_404`, `events_cross_scope_is_byte_identical_404`, `timeline_cross_scope_is_byte_identical_404` |
 //! | Switch off → 503 `execution_disabled`, nothing persisted | done (#314) | `create_is_503_execution_disabled_by_default_and_persists_nothing` |
 //! | Idempotent replay / conflict / concurrent create | done | `invocations_idempotency_tests::*` |
 //! | Illegal transition / If-Match | partial (#316/#314) | `cancel_rules_owner_da_if_match_and_lifecycle` |

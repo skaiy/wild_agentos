@@ -145,6 +145,15 @@ logging:
     - "token"
     - "secret"
 
+# OTLP export is off until an operator sets enabled: true.
+# The HTTP client uses rustls. endpoint is the collector base URL;
+# traces are posted to {endpoint}/v1/traces.
+observability:
+  otlp:
+    enabled: false
+    endpoint: "http://127.0.0.1:4318"
+    timeout_ms: 3000
+
 tool_result_router:
   enabled: true
   threshold_small: 2048

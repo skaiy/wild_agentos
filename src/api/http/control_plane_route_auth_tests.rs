@@ -30,7 +30,7 @@ use super::{
     core_ops::{control_batch_agent_handler, list_batch_agents_handler},
     iam::JwtClaims,
     models::{activate_embedding_handler, provider_models_handler, test_model_handler},
-    runtime::metrics_handler,
+    runtime::{metrics_handler, runtime_metrics_json_handler},
     AppState, TEST_ENV_LOCK,
 };
 use crate::{
@@ -193,6 +193,7 @@ pub(super) fn app(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/api-audit", get(list_api_audit_handler))
         .route("/metrics", get(metrics_handler))
+        .route("/api/v1/runtime/metrics", get(runtime_metrics_json_handler))
         .with_state(state)
 }
 
@@ -789,10 +790,44 @@ async fn metrics_remains_unauthenticated() {
         data_dir.path().to_string_lossy().into_owned(),
     )]);
     let router = app(test_state(data_dir.path()));
-    let (status, body) = request(&router, Method::GET, "/metrics", json!(null), None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.get("l2_nodes").is_some());
-    assert!(body.get("embedding_health").is_some());
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type.starts_with("text/plain"),
+        "expected Prometheus text, got {content_type}"
+    );
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("wao_l2_nodes"), "{text}");
+    assert!(text.contains("# TYPE wao_l2_nodes gauge"), "{text}");
+    assert!(text.contains("wao_events_total"), "{text}");
+    assert!(text.contains("wao_event_subscribers"), "{text}");
+    assert!(!text.contains("\"l2_nodes\""), "{text}");
+
+    let (json_status, _) = request(
+        &router,
+        Method::GET,
+        "/api/v1/runtime/metrics",
+        json!(null),
+        None,
+    )
+    .await;
+    assert_eq!(json_status, StatusCode::UNAUTHORIZED);
 }
 
 #[derive(Debug)]
