@@ -9,12 +9,13 @@
 //! # Storage
 //!
 //! Records live in a `tokio::sync::RwLock<Vec<Invocation>>` mirrored to one
-//! JSON file that is replaced by an atomic rename, following the existing
-//! claims-scoped stores in this crate. Every write:
+//! JSON file that is replaced by [`crate::utils::atomic_file::write_file_atomically`]
+//! (write, fsync, rename), following the existing claims-scoped stores in this
+//! crate. Every write:
 //!
 //! 1. takes the single write lock (writes are serialized per process),
 //! 2. applies the change to a cloned snapshot,
-//! 3. persists the snapshot (`<file>.tmp` + rename), and
+//! 3. persists the snapshot with an fsyncing atomic replace, and
 //! 4. only then publishes the snapshot to memory.
 //!
 //! A failed write therefore leaves both memory and disk at the previous state.
@@ -45,17 +46,17 @@
 //!
 //! # Recovery
 //!
-//! [`InvocationStore::open`] moves every non-terminal record (`queued`,
-//! `running`, `cancel_requested`) to `failed` with `error.code =
-//! "interrupted"`, bumps its revision, records an audit event with actor
-//! `system` and persists the result before the store is returned. Nothing is
-//! re-run automatically.
+//! [`InvocationStore::open`] honors a persisted `cancel_requested` by moving
+//! it to `cancelled`. Other non-terminal records (`queued`, `running`) move
+//! to `failed` with `error.code = "interrupted"`. Recovery bumps revision,
+//! records an audit event with actor `system`, and persists before the store
+//! is returned. Nothing is re-run automatically (`resume_on_restart` stays
+//! off).
 //!
 //! Restart recovery is the single privileged write path: it is the only code
-//! that bypasses [`InvocationState::permits`] (for example `queued → failed`
-//! is not an unconditional lifecycle edge), and it can only move a non-terminal record to
-//! `failed/interrupted`. Terminal records are never touched. Every other write
-//! goes through [`InvocationStore::transition_for_claims`].
+//! that bypasses [`InvocationState::permits`]. Terminal records are never
+//! touched. Every other write goes through
+//! [`InvocationStore::transition_for_claims`].
 //!
 //! # Same-state repeats
 //!
@@ -1071,6 +1072,8 @@ pub(crate) struct InvocationStore {
 pub(crate) struct RecoveryReport {
     pub loaded: usize,
     pub interrupted: usize,
+    /// `cancel_requested` records closed as `cancelled` on startup.
+    pub cancelled: usize,
     /// Expired terminal records removed by the startup sweep.
     pub swept: usize,
     /// Expired idempotency bindings dropped at startup.
@@ -1110,36 +1113,51 @@ impl InvocationStore {
         };
         let now = now_rfc3339();
         let mut interrupted = 0;
+        let mut cancelled = 0;
         for record in records.iter_mut().filter(|r| !r.state.is_terminal()) {
             let from = record.state;
-            record.state = InvocationState::Failed;
             record.revision = record.revision.saturating_add(1);
-            record.error = Some(InvocationErrorInfo::new(
-                INTERRUPTED_ERROR_CODE,
-                "the process restarted before the invocation finished",
-            ));
             record.updated_at = now.clone();
             record.completed_at = Some(now.clone());
             let revision = record.revision;
-            record.push_audit(InvocationAuditEvent {
-                at: now.clone(),
-                from: Some(from),
-                to: InvocationState::Failed,
-                revision,
-                actor_id: SYSTEM_ACTOR_ID.to_string(),
-            });
-            interrupted += 1;
+            if from == InvocationState::CancelRequested {
+                record.state = InvocationState::Cancelled;
+                record.error = None;
+                record.push_audit(InvocationAuditEvent {
+                    at: now.clone(),
+                    from: Some(from),
+                    to: InvocationState::Cancelled,
+                    revision,
+                    actor_id: SYSTEM_ACTOR_ID.to_string(),
+                });
+                cancelled += 1;
+            } else {
+                record.state = InvocationState::Failed;
+                record.error = Some(InvocationErrorInfo::new(
+                    INTERRUPTED_ERROR_CODE,
+                    "the process restarted before the invocation finished",
+                ));
+                record.push_audit(InvocationAuditEvent {
+                    at: now.clone(),
+                    from: Some(from),
+                    to: InvocationState::Failed,
+                    revision,
+                    actor_id: SYSTEM_ACTOR_ID.to_string(),
+                });
+                interrupted += 1;
+            }
         }
         let loaded = records.len();
         let started = jiff::Timestamp::now();
         let swept = sweep_expired_records(&mut records, config.retention, started);
         let idempotency_expired = drop_expired_bindings(&mut records, started);
-        if interrupted > 0 || swept > 0 || idempotency_expired > 0 {
+        if interrupted > 0 || cancelled > 0 || swept > 0 || idempotency_expired > 0 {
             persist(&path, &records)?;
         }
         let report = RecoveryReport {
             loaded,
             interrupted,
+            cancelled,
             swept,
             idempotency_expired,
         };
@@ -1417,6 +1435,15 @@ impl InvocationStore {
             .ok_or(InvocationStoreError::NotFound)
     }
 
+    /// Snapshot of every stored invocation. Startup uses this to project
+    /// recovered terminal states onto bound tasks.
+    pub(crate) fn snapshot_all(&self) -> Vec<Invocation> {
+        self.records
+            .try_read()
+            .map(|records| records.clone())
+            .unwrap_or_default()
+    }
+
     /// Lists the claims' scope, newest first, optionally filtered by state.
     /// Cursor pagination is layered on top by the list route.
     pub(crate) async fn list_for_claims(
@@ -1631,15 +1658,10 @@ fn now_rfc3339() -> String {
 }
 
 fn persist(path: &Path, records: &[Invocation]) -> Result<(), InvocationStoreError> {
-    let error = |e: std::io::Error| InvocationStoreError::Persistence(e.to_string());
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(error)?;
-    }
     let serialized = serde_json::to_vec(records)
         .map_err(|e| InvocationStoreError::Persistence(e.to_string()))?;
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, serialized).map_err(error)?;
-    std::fs::rename(&temporary, path).map_err(error)
+    crate::utils::atomic_file::write_file_atomically(path, &serialized)
+        .map_err(|e| InvocationStoreError::Persistence(e.to_string()))
 }
 
 #[cfg(test)]

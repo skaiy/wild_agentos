@@ -169,6 +169,7 @@ impl SupervisorAgent {
             context
         };
 
+        self.event_bus.clear_dispatch_timeout(&context.task_iri);
         info!(agent_id = %agent.agent_id, role = ?role, task = %context.task_iri, "Dispatching agent with isolation");
 
         self.event_bus
@@ -186,29 +187,52 @@ impl SupervisorAgent {
             .runner
             .execute_with_biz_agent(&agent, context, plan_step);
         let result = if timeout_secs > 0 {
-            match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), exec_fut).await
-            {
-                Ok(r) => r?,
-                Err(_) => {
+            let mut exec_fut = Box::pin(exec_fut);
+            tokio::select! {
+                biased;
+                r = &mut exec_fut => r?,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_secs)) => {
                     warn!(role = ?role, timeout = timeout_secs, "Agent dispatch timed out");
-                    return Ok(TaskResult {
-                        task_iri: iri,
-                        status: "timeout".to_string(),
-                        verdict: Some(crate::core::agent_runner::TaskVerdict::Timeout),
-                        summary: format!(
-                            "Agent {:?} timed out after {} seconds",
-                            role, timeout_secs
-                        ),
-                        output: None,
-                        jsonld_output: None,
-                        artifacts: vec![],
-                        errors: vec![],
-                        turn_count: 0,
-                        tool_call_count: 0,
-                        five_w2h_updates: None,
-                        tracked_actions: vec![],
-                        archive_iri: None,
-                    });
+                    // Signal inner LLM/tool loops, then give them a short
+                    // grace period to unwind before the waiter returns.
+                    self.event_bus.mark_dispatch_timeout(&iri);
+                    let summary = format!(
+                        "Agent {:?} timed out after {} seconds",
+                        role, timeout_secs
+                    );
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        &mut exec_fut,
+                    )
+                    .await
+                    {
+                        Ok(Ok(mut inner)) => {
+                            if inner.status != "cancelled" && inner.status != "canceled" {
+                                inner.status = "timeout".to_string();
+                                inner.verdict =
+                                    Some(crate::core::agent_runner::TaskVerdict::Timeout);
+                                if inner.summary.trim().is_empty() {
+                                    inner.summary = summary;
+                                }
+                            }
+                            inner
+                        }
+                        Ok(Err(_)) | Err(_) => TaskResult {
+                            task_iri: iri,
+                            status: "timeout".to_string(),
+                            verdict: Some(crate::core::agent_runner::TaskVerdict::Timeout),
+                            summary,
+                            output: None,
+                            jsonld_output: None,
+                            artifacts: vec![],
+                            errors: vec!["timeout".to_string()],
+                            turn_count: 0,
+                            tool_call_count: 0,
+                            five_w2h_updates: None,
+                            tracked_actions: vec![],
+                            archive_iri: None,
+                        },
+                    }
                 }
             }
         } else {
@@ -282,31 +306,55 @@ impl SupervisorAgent {
                 let mut agent = AgentInstance::new(agent_id, role);
                 let iri = ctx.task_iri.clone();
                 if timeout_secs > 0 {
-                    match tokio::time::timeout(
-                        std::time::Duration::from_secs(timeout_secs),
-                        runner_clone.execute(&mut agent, ctx),
-                    )
-                    .await
-                    {
-                        Ok(r) => r,
-                        Err(_) => Ok(TaskResult {
-                            task_iri: iri,
-                            status: "timeout".to_string(),
-                            verdict: Some(crate::core::agent_runner::TaskVerdict::Timeout),
-                            summary: format!(
+                    let mut fut = Box::pin(runner_clone.execute(&mut agent, ctx));
+                    tokio::select! {
+                        biased;
+                        r = &mut fut => r,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_secs)) => {
+                            if let Some(bus) = runner_clone.event_bus.as_ref() {
+                                bus.mark_dispatch_timeout(&iri);
+                            }
+                            let summary = format!(
                                 "Parallel agent {:?} timed out after {}s",
                                 role, timeout_secs
-                            ),
-                            output: None,
-                            jsonld_output: None,
-                            artifacts: vec![],
-                            errors: vec![],
-                            turn_count: 0,
-                            tool_call_count: 0,
-                            five_w2h_updates: None,
-                            tracked_actions: vec![],
-                            archive_iri: None,
-                        }),
+                            );
+                            match tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                &mut fut,
+                            )
+                            .await
+                            {
+                                Ok(Ok(mut inner)) => {
+                                    if inner.status != "cancelled" && inner.status != "canceled" {
+                                        inner.status = "timeout".to_string();
+                                        inner.verdict = Some(
+                                            crate::core::agent_runner::TaskVerdict::Timeout,
+                                        );
+                                        if inner.summary.trim().is_empty() {
+                                            inner.summary = summary;
+                                        }
+                                    }
+                                    Ok(inner)
+                                }
+                                Ok(Err(_)) | Err(_) => Ok(TaskResult {
+                                    task_iri: iri,
+                                    status: "timeout".to_string(),
+                                    verdict: Some(
+                                        crate::core::agent_runner::TaskVerdict::Timeout,
+                                    ),
+                                    summary,
+                                    output: None,
+                                    jsonld_output: None,
+                                    artifacts: vec![],
+                                    errors: vec!["timeout".to_string()],
+                                    turn_count: 0,
+                                    tool_call_count: 0,
+                                    five_w2h_updates: None,
+                                    tracked_actions: vec![],
+                                    archive_iri: None,
+                                }),
+                            }
+                        }
                     }
                 } else {
                     runner_clone.execute(&mut agent, ctx).await

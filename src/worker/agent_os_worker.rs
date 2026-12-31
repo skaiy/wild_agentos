@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 use crate::config::GatewaySettings;
 use crate::core::EventBus;
@@ -210,27 +210,27 @@ impl AgentOsWorker {
         // Initialize WorkspaceMonitor (if workspace root is configured)
         let workspace_root_path: Option<std::path::PathBuf> =
             config.workspace_root.as_ref().map(std::path::PathBuf::from);
-        let workspace_monitor_opt: Option<Arc<WorkspaceMonitor>> = if let Some(ref ws_root) =
-            workspace_root_path
-        {
-            let ws_config = WorkspaceMonitorConfig {
-                workspace_root: ws_root.clone(),
-                ..Default::default()
+        let workspace_monitor_opt: Option<Arc<WorkspaceMonitor>> =
+            if let Some(ref ws_root) = workspace_root_path {
+                let ws_config = WorkspaceMonitorConfig {
+                    workspace_root: ws_root.clone(),
+                    ..Default::default()
+                };
+                match WorkspaceMonitor::initialize(ws_config, None, None) {
+                    Ok(ws) => {
+                        ws.register_hooks(&hook_manager);
+                        info!(root = %ws_root.display(), "WorkspaceMonitor initialized");
+                        Some(Arc::new(ws))
+                    }
+                    Err(e) => {
+                        return Err(QueueError::Queue(format!(
+                            "WorkspaceMonitor initialization failed: {e}"
+                        )));
+                    }
+                }
+            } else {
+                None
             };
-            match WorkspaceMonitor::initialize(ws_config, None, None) {
-                Ok(ws) => {
-                    ws.register_hooks(&hook_manager);
-                    info!(root = %ws_root.display(), "WorkspaceMonitor initialized");
-                    Some(Arc::new(ws))
-                }
-                Err(e) => {
-                    warn!("WorkspaceMonitor initialization failed: {}, using default workspace settings", e);
-                    None
-                }
-            }
-        } else {
-            None
-        };
 
         let mut runner_builder = AgentRunner::new(
             gateway,

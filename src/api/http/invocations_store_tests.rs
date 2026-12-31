@@ -653,7 +653,8 @@ async fn invocations_lifecycle_restart_marks_unfinished_interrupted() {
         report,
         RecoveryReport {
             loaded: 6,
-            interrupted: 3,
+            interrupted: 2,
+            cancelled: 1,
             swept: 0,
             idempotency_expired: 0,
         }
@@ -664,20 +665,34 @@ async fn invocations_lifecycle_restart_marks_unfinished_interrupted() {
             assert_eq!(&now, old, "terminal records are untouched");
             continue;
         }
-        assert_eq!(now.state, InvocationState::Failed);
         assert_eq!(now.revision, old.revision + 1);
-        assert_eq!(now.error.as_ref().unwrap().code, INTERRUPTED_ERROR_CODE);
         assert!(now.completed_at.is_some());
         let last = now.audit_events.last().unwrap();
-        assert_eq!(
-            (last.from, last.to, last.revision, last.actor_id.as_str()),
-            (
-                Some(old.state),
-                InvocationState::Failed,
-                now.revision,
-                SYSTEM_ACTOR_ID
-            )
-        );
+        if old.state == InvocationState::CancelRequested {
+            assert_eq!(now.state, InvocationState::Cancelled);
+            assert!(now.error.is_none());
+            assert_eq!(
+                (last.from, last.to, last.revision, last.actor_id.as_str()),
+                (
+                    Some(old.state),
+                    InvocationState::Cancelled,
+                    now.revision,
+                    SYSTEM_ACTOR_ID
+                )
+            );
+        } else {
+            assert_eq!(now.state, InvocationState::Failed);
+            assert_eq!(now.error.as_ref().unwrap().code, INTERRUPTED_ERROR_CODE);
+            assert_eq!(
+                (last.from, last.to, last.revision, last.actor_id.as_str()),
+                (
+                    Some(old.state),
+                    InvocationState::Failed,
+                    now.revision,
+                    SYSTEM_ACTOR_ID
+                )
+            );
+        }
         // Recovery is persisted: a second restart is a no-op.
         let error = store
             .transition_for_claims(
@@ -701,6 +716,7 @@ async fn invocations_lifecycle_restart_marks_unfinished_interrupted() {
         RecoveryReport {
             loaded: 6,
             interrupted: 0,
+            cancelled: 0,
             swept: 0,
             idempotency_expired: 0,
         }

@@ -381,6 +381,39 @@ PY
             check "default demo skill is published" demo_skill_published
         fi
         check "demo knowledge bases readable" expect 200 "$TMP_DIR/demo.header" GET /api/v1/kb/bases
+        if [[ "$HTTP_STATUS" == 200 ]]; then
+            kb_id="$(named_id bases "$KB_NAME")"
+        else
+            kb_id=""
+        fi
+        if [[ -z "$kb_id" ]]; then
+            printf 'FAIL demo knowledge base missing; run seed first\n'
+            FAIL=$((FAIL + 1))
+        else
+            check "demo documents readable" expect 200 "$TMP_DIR/demo.header" GET "/api/v1/kb/bases/$kb_id/documents"
+            if [[ "$HTTP_STATUS" == 200 ]]; then
+                python3 - "$RESPONSE_BODY" <<'PY' || {
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    payload = json.load(source)
+docs = payload.get("documents") or payload.get("items") or payload
+if isinstance(docs, dict):
+    docs = docs.get("documents") or []
+ok = False
+if isinstance(docs, list) and docs:
+    ok = all(
+        (d.get("chunks") or d.get("chunk_count") or 0) > 0
+        and str(d.get("status", "ready")).lower() not in {"failed", "error", "pending"}
+        for d in docs
+        if isinstance(d, dict)
+    )
+sys.exit(0 if ok else 1)
+PY
+                    printf 'FAIL demo documents are missing or not indexed\n'
+                    FAIL=$((FAIL + 1))
+                }
+            fi
+        fi
         check "demo cannot change global config" expect 403 "$TMP_DIR/demo.header" PUT /api/v1/config \
             --header 'Content-Type: application/json' --data '{"gateway":{}}'
         # Since #295 a control-plane DA token reads GET /api/v1/config (200) and
