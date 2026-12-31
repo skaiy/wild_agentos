@@ -52,8 +52,10 @@ through the existing action-audit provenance path. If bookkeeping fails after
 the production write, the engine applies the inverse change set so production
 does not keep a half-recorded apply. Apply, approve, revert, reject, and
 withdraw fail closed if the audit record cannot be written. A failed close
-audit leaves the proposal and its branch unchanged. Preview writes still log
-a provenance failure and continue.
+audit leaves the proposal and its branch unchanged. If the audit write
+succeeds and a later save or branch drop fails, the proposal and branch are
+restored. The audit record stays, because provenance is append-only.
+Preview writes still log a provenance failure and continue.
 
 The proposing actor may withdraw their own proposal, including one that is
 already `Approved` and not yet applied. That close is recorded as
@@ -64,7 +66,9 @@ client that only recognizes `rejected` must also recognize `withdrawn`.
 `/reject` remains the route for both actions. An optional JSON body may
 include a `reason` string. The reason is stored as written and is readable
 by callers in the same tenant and project. A reason that looks like a key,
-token, `Authorization` header, or password is refused with HTTP 400. An
+token, `Authorization` header, or password is refused with HTTP 400 and is
+not stored. The check uses whole words and explicit secret shapes, so
+ordinary words such as `secretary` or `tokenize` are accepted. An
 empty body stays valid for older clients. Any other same-scope caller
 receives HTTP 403 and the proposal stays unchanged. Closing drops the
 branch and leaves production unchanged. If the proposal was approved,

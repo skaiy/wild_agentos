@@ -31,11 +31,23 @@ pub const APPROVER_ROLE: &str = "DA";
 #[cfg(test)]
 thread_local! {
     static FAIL_NEXT_AUDIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_NEXT_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_NEXT_DROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
 pub(crate) fn fail_next_audit_for_test() {
     FAIL_NEXT_AUDIT.with(|flag| flag.set(true));
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_save_for_test() {
+    FAIL_NEXT_SAVE.with(|flag| flag.set(true));
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_drop_for_test() {
+    FAIL_NEXT_DROP.with(|flag| flag.set(true));
 }
 
 /// Process-local proposal locks. They do not coordinate writers that share a
@@ -299,9 +311,7 @@ impl ActionPreviewEngine {
         }
         let withdrawn = record.actor_id == claims.actor_id();
         let close_kind = if withdrawn { "withdrawn" } else { "rejected" };
-        // Audit before dropping the branch so a failed write leaves the proposal unchanged.
-        record.audit_id = Some(self.audit(claims, &record, close_kind)?);
-        let _ = graph::drop_graph(&self.store, &record.branch_graph);
+        let original = record.clone();
         record.status = if withdrawn {
             ProposalStatus::Withdrawn
         } else {
@@ -312,8 +322,22 @@ impl ActionPreviewEngine {
         record.close_kind = Some(close_kind.to_string());
         record.close_reason = reason.map(str::to_string);
         record.result_handle = view::render_preview(&record)?;
+        // Audit is append-only. A later failure does not delete a written record.
+        record.audit_id = Some(self.audit(claims, &record, close_kind)?);
         self.save_proposal(claims, &record)?;
+        if let Err(error) = self.drop_branch(&record.branch_graph) {
+            let _ = self.save_proposal(claims, &original);
+            return Err(error);
+        }
         Ok(record)
+    }
+
+    fn drop_branch(&self, branch_graph: &str) -> Result<(), PreviewError> {
+        #[cfg(test)]
+        if FAIL_NEXT_DROP.with(|flag| flag.replace(false)) {
+            return Err(PreviewError::Storage("graph drop failed".into()));
+        }
+        graph::drop_graph(&self.store, branch_graph)
     }
 
     pub fn apply(
@@ -596,6 +620,10 @@ impl ActionPreviewEngine {
         claims: &IsolationClaims,
         record: &ProposalRecord,
     ) -> Result<(), PreviewError> {
+        #[cfg(test)]
+        if FAIL_NEXT_SAVE.with(|flag| flag.replace(false)) {
+            return Err(PreviewError::Storage("proposal save failed".into()));
+        }
         let json = serde_json::to_string(record).map_err(|error| {
             PreviewError::Storage(format!("proposal serialize failed: {error}"))
         })?;
@@ -783,22 +811,93 @@ fn scope_mutex(claims: &IsolationClaims) -> Arc<Mutex<()>> {
 }
 
 fn reason_looks_sensitive(reason: &str) -> bool {
-    let lower = reason.to_ascii_lowercase();
-    const MARKERS: &[&str] = &[
-        "authorization:",
-        "bearer ",
-        "password",
-        "passwd",
-        "api_key",
-        "apikey",
-        "api-key",
-        "secret",
-        "token",
-        "sk-",
-        "ghp_",
-        "akia",
-    ];
-    MARKERS.iter().any(|marker| lower.contains(marker))
+    let normalized = normalize_reason(reason);
+    if secret_shape(&normalized) {
+        return true;
+    }
+    let words = reason_words(&normalized);
+    if words.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "password"
+                | "passwd"
+                | "pwd"
+                | "secret"
+                | "token"
+                | "bearer"
+                | "authorization"
+                | "apikey"
+        )
+    }) {
+        return true;
+    }
+    words
+        .windows(2)
+        .any(|pair| pair[0] == "api" && pair[1] == "key")
+}
+
+fn normalize_reason(reason: &str) -> String {
+    reason
+        .chars()
+        .map(|ch| match ch {
+            '\u{3000}' => ' ',
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
+            _ => ch,
+        })
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+fn reason_words(normalized: &str) -> Vec<String> {
+    normalized
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn secret_shape(normalized: &str) -> bool {
+    if normalized.contains("github_pat_")
+        || normalized.contains("ghp_")
+        || normalized.contains("authorization:")
+    {
+        return true;
+    }
+    let bytes = normalized.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if !is_base64_byte(bytes[index]) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && is_base64_byte(bytes[index]) {
+            index += 1;
+        }
+        let token = &normalized[start..index];
+        if looks_like_base64_secret(token)
+            || (token.starts_with("akia") && token.len() >= 16)
+            || (token.starts_with("sk-") && token.len() >= 12)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_base64_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b'-' | b'_')
+}
+
+fn looks_like_base64_secret(token: &str) -> bool {
+    if token.len() < 24 {
+        return false;
+    }
+    let has_digit = token.bytes().any(|byte| byte.is_ascii_digit());
+    let has_letter = token.bytes().any(|byte| byte.is_ascii_alphabetic());
+    let padded = token.contains('=');
+    let special = token.bytes().any(|byte| matches!(byte, b'+' | b'/'));
+    has_digit && has_letter && (padded || special || token.len() >= 32)
 }
 
 fn timestamp() -> String {

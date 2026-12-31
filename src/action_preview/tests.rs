@@ -641,18 +641,34 @@ fn reject_reason_is_stored_as_written_and_secrets_are_refused() {
     let peer = claims("tenant-a", "agent-2");
     let (engine, store) = engine_with_seed(&proposer);
     let pending = pending_high_risk(&engine, &proposer);
-    let refused = engine.reject(
-        &proposer,
-        &pending.proposal_id,
-        &[],
-        Some("Authorization: Bearer abc"),
-    );
-    assert!(matches!(refused, Err(PreviewError::InvalidRequest(_))));
-    let unchanged = engine.get(&proposer, &pending.proposal_id).unwrap();
-    assert_eq!(unchanged.status, ProposalStatus::PendingApproval);
-    assert!(unchanged.close_reason.is_none());
+    for reason in [
+        "Authorization: Bearer abc",
+        "api key leaked",
+        "pwd=hunter2",
+        "github_pat_11AAAA",
+        "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=",
+        "ｐｗｄ",
+        "ａｐｉ　ｋｅｙ",
+    ] {
+        let refused = engine.reject(&proposer, &pending.proposal_id, &[], Some(reason));
+        assert!(
+            matches!(refused, Err(PreviewError::InvalidRequest(_))),
+            "{reason}"
+        );
+        let unchanged = engine.get(&proposer, &pending.proposal_id).unwrap();
+        assert_eq!(unchanged.status, ProposalStatus::PendingApproval);
+        assert!(unchanged.close_reason.is_none());
+    }
     let branch = graph::list_triples(&store, &pending.branch_graph).unwrap();
     assert!(!branch.is_empty());
+
+    for reason in ["secretary", "tokenize", "risk-based"] {
+        let other = pending_high_risk(&engine, &proposer);
+        let closed = engine
+            .reject(&proposer, &other.proposal_id, &[], Some(reason))
+            .unwrap();
+        assert_eq!(closed.close_reason.as_deref(), Some(reason));
+    }
 
     let closed = engine
         .reject(
@@ -677,6 +693,32 @@ fn reject_fails_closed_when_the_audit_record_cannot_be_written() {
     assert!(matches!(err, Err(PreviewError::Storage(_))));
     let unchanged = engine.get(&proposer, &pending.proposal_id).unwrap();
     assert_eq!(unchanged.status, ProposalStatus::PendingApproval);
+    let branch = graph::list_triples(&store, &pending.branch_graph).unwrap();
+    assert!(!branch.is_empty());
+}
+
+#[test]
+fn reject_restores_branch_and_proposal_when_save_or_drop_fails() {
+    let proposer = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&proposer);
+
+    let pending = pending_high_risk(&engine, &proposer);
+    super::engine::fail_next_save_for_test();
+    let save_err = engine.reject(&proposer, &pending.proposal_id, &[], Some("scope changed"));
+    assert!(matches!(save_err, Err(PreviewError::Storage(_))));
+    let unchanged = engine.get(&proposer, &pending.proposal_id).unwrap();
+    assert_eq!(unchanged.status, ProposalStatus::PendingApproval);
+    assert!(unchanged.close_reason.is_none());
+    let branch = graph::list_triples(&store, &pending.branch_graph).unwrap();
+    assert!(!branch.is_empty());
+
+    let pending = pending_high_risk(&engine, &proposer);
+    super::engine::fail_next_drop_for_test();
+    let drop_err = engine.reject(&proposer, &pending.proposal_id, &[], Some("scope changed"));
+    assert!(matches!(drop_err, Err(PreviewError::Storage(_))));
+    let restored = engine.get(&proposer, &pending.proposal_id).unwrap();
+    assert_eq!(restored.status, ProposalStatus::PendingApproval);
+    assert!(restored.close_reason.is_none());
     let branch = graph::list_triples(&store, &pending.branch_graph).unwrap();
     assert!(!branch.is_empty());
 }
