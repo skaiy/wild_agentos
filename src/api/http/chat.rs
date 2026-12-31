@@ -80,7 +80,10 @@ pub(crate) async fn agent_chat_handler(
         None => {
             return (
                 StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "verified isolation claims required for chat" })),
+                Json(json!({
+                    "error": "verified isolation claims required for chat",
+                    "hint": "Send Authorization: Bearer <token> with a JWT that includes tenant_id and project_id. For local development, mint one with ./scripts/mint_local_token.sh.",
+                })),
             )
         }
     };

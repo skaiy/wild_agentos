@@ -272,7 +272,7 @@ impl<S: Send + Sync> FromRequestParts<S> for UserIdentity {
                     }
                     return Err((
                         StatusCode::UNAUTHORIZED,
-                        "Bearer token verification failed".to_string(),
+                        "Bearer token verification failed. Next step: mint a local token with ./scripts/mint_local_token.sh after Core is running, then send Authorization: Bearer <token>.".to_string(),
                     ));
                 }
             }
@@ -384,14 +384,14 @@ fn validate_hs256_secret() -> Result<(), String> {
     if secret == DEFAULT_HS256_SECRET {
         return Err(
             "AGENTOS_JWT_SECRET must be explicitly set to a non-default, randomly generated secret for HS256 authentication. \
-             The built-in default is rejected. Generate a new secret and restart."
+             The built-in default is rejected. Next step: export AGENTOS_JWT_SECRET=\"$(openssl rand -hex 32)\" and restart, or run ./scripts/quickstart.sh."
                 .to_string(),
         );
     }
     if secret.len() < 32 {
         return Err(
             "AGENTOS_JWT_SECRET must be at least 32 bytes of securely generated secret material for HS256 authentication. \
-             Generate a longer secret, for example with openssl rand -hex 32."
+             Next step: generate a longer secret with openssl rand -hex 32, export it, and restart Core."
                 .to_string(),
         );
     }

@@ -59,7 +59,7 @@ where
         }
         HEALTHCHECK_ARG => {
             if args.next().is_some() {
-                return Err("healthcheck takes no extra arguments".to_string());
+                return Err("healthcheck takes no extra arguments (try --help)".to_string());
             }
             Ok(Command::Healthcheck)
         }
@@ -88,6 +88,11 @@ Usage:
 
 First run (no paid API key):
   ./scripts/quickstart.sh
+  make quickstart
+
+After the first build, prefer the binary so the command does not recompile:
+  ./target/debug/wild-agent-os-core doctor
+  ./target/debug/wild-agent-os-core --help
 
 Local development needs AGENTOS_JWT_SECRET (at least 32 random bytes).
 Mint a local token with ./scripts/mint_local_token.sh after Core is running.
@@ -721,7 +726,11 @@ mod tests {
     fn help_text_mentions_quickstart_and_jwt() {
         let text = help_text();
         assert!(text.contains("doctor"));
+        assert!(text.contains("doctor --json"));
+        assert!(text.contains("healthcheck"));
         assert!(text.contains("./scripts/quickstart.sh"));
+        assert!(text.contains("make quickstart"));
+        assert!(text.contains("./target/debug/wild-agent-os-core doctor"));
         assert!(text.contains("./scripts/mint_local_token.sh"));
         assert!(text.contains("AGENTOS_JWT_SECRET"));
     }

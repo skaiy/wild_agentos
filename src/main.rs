@@ -118,17 +118,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(port) => port,
             Err(error) => {
                 eprintln!("Configuration error: {error}");
+                eprintln!(
+                    "Next step: set AGENT_OS_HTTP_PORT to an integer from 1 to 65535, \
+                     or unset it to listen on 8080. Then start Core again."
+                );
                 std::process::exit(1);
             }
         };
 
-    std::fs::create_dir_all(&settings.output.directory)?;
-    std::fs::create_dir_all(&settings.memory.l0.path)?;
+    if let Err(error) = std::fs::create_dir_all(&settings.output.directory) {
+        eprintln!(
+            "Configuration error: cannot create output.directory {:?}: {error}",
+            settings.output.directory
+        );
+        eprintln!(
+            "Next step: set output.directory or AGENT_OS_OUTPUT_DIRECTORY to a writable path."
+        );
+        std::process::exit(1);
+    }
+    if let Err(error) = std::fs::create_dir_all(&settings.memory.l0.path) {
+        eprintln!(
+            "Configuration error: cannot create memory.l0.path {:?}: {error}",
+            settings.memory.l0.path
+        );
+        eprintln!(
+            "Next step: set memory.l0.path or AGENT_OS_MEMORY_L0_PATH to a writable directory."
+        );
+        std::process::exit(1);
+    }
 
     let addr = match parse_grpc_listen_addr(&settings.api.grpc_addr) {
         Ok(addr) => addr,
         Err(error) => {
             eprintln!("Configuration error: {error}");
+            eprintln!(
+                "Next step: set api.grpc_addr or AGENT_OS_API_GRPC_ADDR to host:port, \
+                 for example 127.0.0.1:50051."
+            );
             std::process::exit(1);
         }
     };
@@ -160,6 +186,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Err(e) => {
                 tracing::error!("Failed to bind HTTP server on {}: {}", http_addr, e);
+                eprintln!(
+                    "Startup error: cannot bind HTTP on {http_addr}: {e}. \
+                     Next step: stop the process using that port, or set AGENT_OS_HTTP_PORT to a free port."
+                );
                 Err(e.to_string())
             }
         }
@@ -176,7 +206,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ))
             .serve_with_shutdown(addr, grpc_shutdown.cancelled_owned())
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| {
+                eprintln!(
+                    "Startup error: cannot serve gRPC on {addr}: {error}. \
+                     Next step: stop the other listener, or set AGENT_OS_API_GRPC_ADDR to a free address."
+                );
+                error.to_string()
+            })
     });
 
     tokio::select! {

@@ -56,6 +56,8 @@ make test
 
 See [docs/00-quickstart.md](docs/00-quickstart.md) for doctor, local JWT setup, and real gateway configuration.
 
+Local HS256 startup needs `AGENTOS_JWT_SECRET` of at least 32 random bytes. After Core is running, mint a token with `./scripts/mint_local_token.sh`. Copy `.env.example` only as a local checklist; never commit a real secret.
+
 ### IDE Setup
 
 We recommend using [VS Code](https://code.visualstudio.com/) with the [rust-analyzer](https://rust-analyzer.github.io/) extension. Open the project root, and rust-analyzer will pick up the configuration automatically.

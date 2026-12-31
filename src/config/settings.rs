@@ -1922,7 +1922,7 @@ impl Settings {
         }
         if self.memory.l0.path.trim().is_empty() {
             return Err(
-                "memory.l0.path must not be empty. Set memory.l0.path in config.yaml to a writable directory."
+                "memory.l0.path must not be empty. Set memory.l0.path or AGENT_OS_MEMORY_L0_PATH to a writable directory."
                     .to_string(),
             );
         }
