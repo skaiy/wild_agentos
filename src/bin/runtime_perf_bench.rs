@@ -71,7 +71,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let server_bin = server_binary(&repo_root)?;
     let work = output_dir.join("work");
-    let _ = fs::remove_dir_all(&work);
+    constrain_output_dir(&repo_root, requested_output)?;
+    if let Ok(metadata) = work.symlink_metadata() {
+        if metadata.file_type().is_symlink() {
+            return Err("output path must not contain a symlink".into());
+        }
+        fs::remove_dir_all(&work)?;
+    }
     fs::create_dir_all(work.join("home"))?;
     fs::create_dir_all(work.join("data"))?;
     fs::create_dir_all(work.join("l0"))?;
@@ -549,28 +555,38 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn resolve_loose(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let mut missing = Vec::new();
-    let mut current = path.to_path_buf();
-    while !current.exists() {
-        if let Some(name) = current.file_name() {
-            missing.push(name.to_os_string());
-        }
-        if !current.pop() {
-            break;
+fn strip_trailing_slashes(raw: &str) -> &str {
+    let mut trimmed = raw;
+    while trimmed.len() > 1 && trimmed.ends_with('/') {
+        trimmed = &trimmed[..trimmed.len() - 1];
+    }
+    trimmed
+}
+
+fn reject_symlink_components(
+    repo_root: &Path,
+    raw: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut current = repo_root.to_path_buf();
+    for component in Path::new(raw).components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err("output path must not contain a symlink".into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error.into()),
         }
     }
-    let mut resolved = current.canonicalize()?;
-    for name in missing.into_iter().rev() {
-        resolved.push(name);
-    }
-    Ok(resolved)
+    Ok(())
 }
 
 fn constrain_output_dir(
     repo_root: &Path,
     raw: &str,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let raw = strip_trailing_slashes(raw);
     if raw.is_empty() {
         return Err("output path is empty".into());
     }
@@ -589,12 +605,13 @@ fn constrain_output_dir(
     }) {
         return Err("output path must not contain ..".into());
     }
-    let target = resolve_loose(&repo_root.join("target"))?;
-    let resolved = resolve_loose(&repo_root.join(path))?;
-    if resolved == target || !resolved.starts_with(&target) {
+    let mut parts = path.components();
+    let first = parts.next();
+    if first != Some(Component::Normal("target".as_ref())) || parts.next().is_none() {
         return Err("output path must resolve below the repository target/ directory".into());
     }
-    Ok(resolved)
+    reject_symlink_components(repo_root, raw)?;
+    Ok(repo_root.join(path))
 }
 
 fn server_binary(repo_root: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {

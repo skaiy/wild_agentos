@@ -28,13 +28,16 @@ CI 或更快的本地冒烟：
 ```
 
 可用 `RUNTIME_BENCH_OUTPUT_DIR` 把报告放到 `target/` 下的其他目录。
-该路径必须是相对路径，不能包含 `..`，并且解析后必须位于仓库
-`target/` 之下。绝对路径以及 `target/../../x` 这类值会在任何删除之前被拒绝。
+该路径必须是相对路径，不能包含 `..`，`target/` 及其后的任何一级都不能是
+符号链接，并且必须位于仓库 `target/` 之下。判定前会去掉尾部斜杠。
+绝对路径以及 `target/../../x` 这类值会在任何删除之前被拒绝。删除前会再
+校验一次，然后先把目录改名到 `target/` 内的临时名再删除。
 `runtime-perf-bench --output` 使用同一规则。
 可用 `AGENTOS_PERF_SERVER_BIN` 指向已经构建好的 `wild-agent-os-core`。
 
-`./scripts/test_perf_gates.sh` 会检查 `target/../../x` 被拒绝，以及缺少
-延迟字段的报告无法通过 CI 门禁。
+`./scripts/test_perf_gates.sh` 会检查 `target/../../x`、符号链接路径和带
+尾部斜杠的逃逸路径被拒绝，以及缺少延迟字段、含 NaN 或负延迟的报告无法
+通过 CI 门禁。
 
 图后端 Criterion 基准：
 

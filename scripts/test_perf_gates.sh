@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves the runtime benchmark gates reject path escape and missing latency fields.
+# Proves the runtime benchmark gates reject path escape and invalid latency fields.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,33 +13,75 @@ fail() {
 
 escape_name="perf-gate-sentinel-$$"
 sentinel="$(dirname "$repo_root")/$escape_name"
+selfcheck_out="$(mktemp)"
+selfcheck_err="$(mktemp)"
+target_backup=""
+external_target=""
+mid_link="target/perf-gate-midlink-$$"
+
 cleanup() {
-  rm -rf -- "$sentinel"
+  rm -f -- "$selfcheck_out" "$selfcheck_err"
+  rm -rf -- "$sentinel" "$external_target"
+  rm -f -- "$mid_link"
+  if [[ -n "$target_backup" && -d "$target_backup" ]]; then
+    if [[ -L target ]]; then
+      rm -f -- target
+    fi
+    if [[ ! -e target ]]; then
+      mv -- "$target_backup" target
+    fi
+  fi
 }
 trap cleanup EXIT
+
 mkdir -p "$sentinel"
 echo keep >"$sentinel/keep"
 
 assert_rejected() {
   local label="$1"
-  shift
-  if "$@" >/tmp/perf-gate-selfcheck.out 2>/tmp/perf-gate-selfcheck.err; then
+  local sentinel_file="$2"
+  shift 2
+  if "$@" >"$selfcheck_out" 2>"$selfcheck_err"; then
     fail "$label accepted an escaping output path"
   fi
-  [[ -f "$sentinel/keep" ]] || fail "$label deleted the sentinel outside target/"
+  [[ -f "$sentinel_file" ]] || fail "$label deleted the sentinel outside target/"
 }
 
-assert_rejected "bench_runtime.sh" \
+assert_rejected "bench_runtime.sh" "$sentinel/keep" \
   env RUNTIME_BENCH_OUTPUT_DIR="target/../../$escape_name" ./scripts/bench_runtime.sh --micro
-assert_rejected "check_perf_regression.sh" \
+assert_rejected "check_perf_regression.sh" "$sentinel/keep" \
   env RUNTIME_BENCH_OUTPUT_DIR="target/../../$escape_name" ./scripts/check_perf_regression.sh
-assert_rejected "absolute RUNTIME_BENCH_OUTPUT_DIR" \
+assert_rejected "absolute RUNTIME_BENCH_OUTPUT_DIR" "$sentinel/keep" \
   env RUNTIME_BENCH_OUTPUT_DIR="$sentinel" ./scripts/bench_runtime.sh --micro
+assert_rejected "trailing slash" "$sentinel/keep" \
+  env RUNTIME_BENCH_OUTPUT_DIR="target/../../$escape_name/" ./scripts/bench_runtime.sh --micro
 
 cargo build --locked --bin runtime-perf-bench
-bench_bin="target/debug/runtime-perf-bench"
-assert_rejected "runtime-perf-bench --output" \
+bench_bin="$repo_root/target/debug/runtime-perf-bench"
+assert_rejected "runtime-perf-bench --output" "$sentinel/keep" \
   "$bench_bin" --micro --output "target/../../$escape_name"
+assert_rejected "runtime-perf-bench trailing slash" "$sentinel/keep" \
+  "$bench_bin" --micro --output "target/../../$escape_name/"
+
+ln -s "$sentinel" "$mid_link"
+assert_rejected "intermediate symlink" "$sentinel/keep" \
+  env RUNTIME_BENCH_OUTPUT_DIR="$mid_link/out" ./scripts/bench_runtime.sh --micro
+assert_rejected "runtime-perf-bench intermediate symlink" "$sentinel/keep" \
+  "$bench_bin" --micro --output "$mid_link/out"
+rm -f -- "$mid_link"
+
+external_target="$(mktemp -d)"
+echo keep >"$external_target/keep"
+target_backup="$(mktemp -d)/target-backup"
+mv -- target "$target_backup"
+ln -s "$external_target" target
+assert_rejected "target symlink" "$external_target/keep" \
+  env RUNTIME_BENCH_OUTPUT_DIR="target/runtime-perf-bench" ./scripts/bench_runtime.sh --micro
+assert_rejected "runtime-perf-bench target symlink" "$external_target/keep" \
+  "$bench_bin" --micro --output "target/runtime-perf-bench"
+rm -f -- target
+mv -- "$target_backup" target
+target_backup=""
 
 python3 - "$repo_root" <<'PY'
 import json, subprocess, sys, tempfile
@@ -104,6 +146,23 @@ if bad_cold.returncode == 0:
     raise SystemExit("missing cold_start_ms passed the gate")
 if "missing report 1 cold_start_ms" not in bad_cold.stdout:
     raise SystemExit(f"missing cold_start_ms was not reported as missing:\n{bad_cold.stdout}")
+
+nan_report = report()
+nan_report["latency_ms"]["invocation_get"]["p95"] = float("nan")
+bad_nan = run([nan_report, report(), report()])
+if bad_nan.returncode == 0:
+    raise SystemExit("NaN latency passed the gate")
+if "not finite" not in bad_nan.stdout:
+    raise SystemExit(f"NaN latency was not rejected as non-finite:\n{bad_nan.stdout}")
+
+negative_report = report()
+negative_report["latency_ms"]["invocation_create"]["p50"] = -1.0
+negative_report["latency_ms"]["invocation_create"]["samples"] = -3
+bad_neg = run([negative_report, report(), report()])
+if bad_neg.returncode == 0:
+    raise SystemExit("negative latency or samples passed the gate")
+if "negative" not in bad_neg.stdout:
+    raise SystemExit(f"negative latency was not rejected:\n{bad_neg.stdout}")
 
 print("perf gate self-check passed")
 PY

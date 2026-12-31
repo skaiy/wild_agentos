@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import statistics
 import sys
 from pathlib import Path
@@ -24,7 +25,11 @@ def require_number(errors: list[str], container: object, key: str, label: str) -
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         errors.append(f"{label} is not numeric")
         return None
-    return float(value)
+    number = float(value)
+    if not math.isfinite(number):
+        errors.append(f"{label} is not finite")
+        return None
+    return number
 
 
 def validate_reports(reports: list[dict], reps: int) -> list[str]:
@@ -39,7 +44,10 @@ def validate_reports(reports: list[dict], reps: int) -> list[str]:
     for index, report in enumerate(reports, start=1):
         cold = require_number(errors, report, "cold_start_ms", f"report {index} cold_start_ms")
         if cold is not None:
-            cold_values.append(cold)
+            if cold < 0:
+                errors.append(f"report {index} cold_start_ms is negative")
+            else:
+                cold_values.append(cold)
     if len(cold_values) == len(reports) and reports:
         cold = statistics.median(cold_values)
         # Local debug ci-micro on the recording VM, five repetitions:
@@ -73,6 +81,10 @@ def validate_reports(reports: list[dict], reps: int) -> list[str]:
             p95 = require_number(errors, metric, "p95", f"report {index} latency_ms.{name}.p95")
             p99 = require_number(errors, metric, "p99", f"report {index} latency_ms.{name}.p99")
             if None in (sample, p50, p95, p99):
+                complete = False
+                continue
+            if sample < 0 or p50 < 0 or p95 < 0 or p99 < 0:
+                errors.append(f"report {index} latency_ms.{name} has a negative value")
                 complete = False
                 continue
             samples.append(int(sample))

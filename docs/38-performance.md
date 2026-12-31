@@ -29,15 +29,19 @@ For CI or a quicker local smoke run:
 ```
 
 Set `RUNTIME_BENCH_OUTPUT_DIR` to keep reports elsewhere under `target/`.
-The path must be relative, must not contain `..`, and must resolve below the
-repository `target/` directory. Absolute paths and values such as
-`target/../../x` are rejected before any deletion. The same rule applies to
+The path must be relative, must not contain `..`, must not contain a symlink
+on `target/` or any later component, and must stay below the repository
+`target/` directory. Trailing slashes are stripped before that check.
+Absolute paths and values such as `target/../../x` are rejected before any
+deletion. Deletion rechecks the path, then renames the directory to a
+temporary name inside `target/` before removing it. The same rule applies to
 `runtime-perf-bench --output`.
 Set `AGENTOS_PERF_SERVER_BIN` to point at an already built
 `wild-agent-os-core` binary.
 
-`./scripts/test_perf_gates.sh` checks that `target/../../x` is rejected and
-that a report missing a latency field fails the CI gate.
+`./scripts/test_perf_gates.sh` checks that `target/../../x`, symlink paths,
+and trailing-slash escapes are rejected, and that a report missing a latency
+field or containing NaN or a negative latency fails the CI gate.
 
 The existing graph Criterion bench is:
 

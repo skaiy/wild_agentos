@@ -30,7 +30,7 @@ if [[ -z "$server_bin" ]]; then
   fi
 fi
 
-rm -rf -- "$output_dir"
+python3 "$repo_root/scripts/require_target_output_dir.py" --delete "$repo_root" "$output_dir"
 AGENTOS_PERF_SERVER_BIN="$server_bin" \
   cargo run --release --locked --bin runtime-perf-bench -- --output "$output_dir" "${profile_args[@]}"
 echo "Reports written to $output_dir/report.json and $output_dir/report.md"
