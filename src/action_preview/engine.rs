@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use base64::Engine;
+
 use dashmap::DashMap;
 use once_cell::sync::Lazy;
 use oxigraph::store::Store;
@@ -811,29 +813,60 @@ fn scope_mutex(claims: &IsolationClaims) -> Arc<Mutex<()>> {
 }
 
 fn reason_looks_sensitive(reason: &str) -> bool {
-    let normalized = normalize_reason(reason);
-    if secret_shape(&normalized) {
+    text_looks_sensitive(&normalize_reason(reason)) || encoded_secret(reason)
+}
+
+fn text_looks_sensitive(normalized: &str) -> bool {
+    if secret_shape(normalized) {
         return true;
     }
-    let words = reason_words(&normalized);
+    credential_words(&reason_words(normalized))
+}
+
+fn credential_words(words: &[String]) -> bool {
     if words.iter().any(|word| {
         matches!(
             word.as_str(),
-            "password"
-                | "passwd"
-                | "pwd"
-                | "secret"
-                | "token"
-                | "bearer"
-                | "authorization"
-                | "apikey"
+            "password" | "passwd" | "pwd" | "bearer" | "authorization" | "apikey"
         )
     }) {
         return true;
     }
-    words
-        .windows(2)
-        .any(|pair| pair[0] == "api" && pair[1] == "key")
+    (2..=4).any(|width| {
+        words.windows(width).any(|window| {
+            let joined = window.concat();
+            matches!(joined.as_str(), "password" | "passwd" | "pwd" | "apikey")
+        })
+    })
+}
+
+fn encoded_secret(reason: &str) -> bool {
+    let bytes = reason.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if !is_base64_byte(bytes[index]) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && is_base64_byte(bytes[index]) {
+            index += 1;
+        }
+        let token = &reason[start..index];
+        if token.len() < 8 || !token.len().is_multiple_of(4) {
+            continue;
+        }
+        let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(token) else {
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&decoded) else {
+            continue;
+        };
+        if text_looks_sensitive(&normalize_reason(text)) {
+            return true;
+        }
+    }
+    false
 }
 
 fn normalize_reason(reason: &str) -> String {
@@ -875,8 +908,7 @@ fn secret_shape(normalized: &str) -> bool {
             index += 1;
         }
         let token = &normalized[start..index];
-        if looks_like_base64_secret(token)
-            || (token.starts_with("akia") && token.len() >= 16)
+        if (token.starts_with("akia") && token.len() >= 16)
             || (token.starts_with("sk-") && token.len() >= 12)
         {
             return true;
@@ -886,18 +918,7 @@ fn secret_shape(normalized: &str) -> bool {
 }
 
 fn is_base64_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b'-' | b'_')
-}
-
-fn looks_like_base64_secret(token: &str) -> bool {
-    if token.len() < 24 {
-        return false;
-    }
-    let has_digit = token.bytes().any(|byte| byte.is_ascii_digit());
-    let has_letter = token.bytes().any(|byte| byte.is_ascii_alphabetic());
-    let padded = token.contains('=');
-    let special = token.bytes().any(|byte| matches!(byte, b'+' | b'/'));
-    has_digit && has_letter && (padded || special || token.len() >= 32)
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
 }
 
 fn timestamp() -> String {

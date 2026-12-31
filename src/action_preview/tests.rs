@@ -646,7 +646,8 @@ fn reject_reason_is_stored_as_written_and_secrets_are_refused() {
         "api key leaked",
         "pwd=hunter2",
         "github_pat_11AAAA",
-        "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=",
+        "pass word",
+        "cGFzc3dvcmQ=",
         "ｐｗｄ",
         "ａｐｉ　ｋｅｙ",
     ] {
@@ -662,7 +663,14 @@ fn reject_reason_is_stored_as_written_and_secrets_are_refused() {
     let branch = graph::list_triples(&store, &pending.branch_graph).unwrap();
     assert!(!branch.is_empty());
 
-    for reason in ["secretary", "tokenize", "risk-based"] {
+    for reason in [
+        "secretary",
+        "tokenize",
+        "risk-based",
+        "token bucket resized",
+        "secret santa",
+        "550e8400-e29b-41d4-a716-446655440000",
+    ] {
         let other = pending_high_risk(&engine, &proposer);
         let closed = engine
             .reject(&proposer, &other.proposal_id, &[], Some(reason))
