@@ -40,6 +40,8 @@ impl OtlpExporter {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(settings.timeout_ms.max(1)))
             .use_rustls_tls()
+            // A collector redirect must not send telemetry to another host.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("otlp client: {e}"))?;
         Ok(Self {
@@ -98,7 +100,7 @@ impl OtlpExporter {
                 Err(_) => return,
             };
             runtime.block_on(async move {
-                if let Err(error) = client
+                match client
                     .post(&endpoint)
                     .timeout(timeout)
                     .header("content-type", "application/json")
@@ -106,11 +108,30 @@ impl OtlpExporter {
                     .send()
                     .await
                 {
-                    tracing::warn!(error = %error, "otlp export failed");
+                    Ok(response) if response.status().is_redirection() => {
+                        tracing::warn!(
+                            status = %response.status(),
+                            "otlp export refused a redirect"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(error = %error, "otlp export failed");
+                    }
                 }
             });
         });
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .use_rustls_tls()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("otlp test client")
 }
 
 fn normalize_endpoint(raw: &str) -> Result<String, String> {

@@ -16,7 +16,7 @@ the client audit ingest in [32-client-audit-events.md](32-client-audit-events.md
 | --- | --- | --- |
 | `invocation` | A run starts and when it reaches a terminal state | `tenant`, `project`, `invocation_id`, `agent` (`agent_id@revision` when both are known) |
 | `step` | A plan or PDCA step finishes | plan id or `Role:step_id`, `latency_ms`, `outcome`, `error_class` |
-| `llm` | A non-streaming call returns, or a stream ends | `model`, `token_in`, `token_out`, `cost` (micro-USD when the gateway reported one), `latency_ms` |
+| `llm` | A non-streaming call returns, or a stream ends, fails, or is dropped | `model`, `token_in`, `token_out`, `cost` (micro-USD when the gateway reported one), `latency_ms`, `outcome` |
 | `tool` | A tool call finishes, including a policy denial | tool name, `latency_ms`, `outcome` (`ok` / `error` / `denied`) |
 | `skill` | The tool resolved to a registered skill | `skill@version` |
 
@@ -25,6 +25,9 @@ Use it to open the same run again from the invocation resource or the task.
 
 Timelines are stored under `<data_dir>/invocation_timelines/<invocation_id>.json`.
 Writes are atomic and owner-only. A timeline keeps at most 2,000 steps.
+Finished timelines stay in memory only up to 256 runs; older finished runs
+are read back from disk. Timeline files older than 7 days are removed, and
+in-memory timelines older than 7 days are dropped with them.
 
 ## Logs
 
@@ -49,9 +52,10 @@ replaced with `[REDACTED]` before the line is written. Existing text logs
 keep the same fields they had before; redaction still applies.
 
 A missing gateway API key is a permanent configuration error
-(`llm_not_configured`). The run records that LLM failure once, does not fall
-back from streaming to non-streaming, and does not start another PDCA cycle.
-The invocation stays failed.
+(`llm_not_configured`). The class is the typed error, not a substring match.
+The run records that LLM failure once, does not fall back from streaming to
+non-streaming, and does not start another PDCA cycle. The invocation stays
+failed. A later call outside that invocation uses a key configured afterwards.
 
 ## Metrics
 
@@ -94,8 +98,8 @@ format.
 ## Traces (OTLP)
 
 OTLP export is off until `observability.otlp.enabled` is `true`. The client
-uses rustls. `endpoint` is the collector base URL; spans are posted to
-`{endpoint}/v1/traces` as OTLP/HTTP JSON.
+uses rustls and does not follow redirects. `endpoint` is the collector base
+URL; spans are posted to `{endpoint}/v1/traces` as OTLP/HTTP JSON.
 
 ```yaml
 observability:

@@ -494,7 +494,7 @@ Output only JSON, no other content."#,
                 }
             }
             Err(e) => {
-                if crate::gateway::is_permanent_llm_config_error(&e.to_string()) {
+                if crate::gateway::is_permanent_llm_config_error(&e) {
                     tracing::warn!(
                         "5W2H extraction failed: {}, permanent LLM configuration error",
                         e

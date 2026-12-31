@@ -210,6 +210,8 @@ pub struct MessageStream {
     obs_model: String,
     obs_started: std::time::Instant,
     obs_recorded: bool,
+    obs_complete: bool,
+    obs_failed: bool,
 }
 
 struct StreamMeter {
@@ -235,6 +237,8 @@ impl MessageStream {
             obs_model: String::new(),
             obs_started: std::time::Instant::now(),
             obs_recorded: false,
+            obs_complete: false,
+            obs_failed: false,
         }
     }
 
@@ -280,14 +284,21 @@ impl MessageStream {
                     )
                 })
                 .unwrap_or((0, 0, None));
+            let (outcome, error_class) = if self.obs_complete && !self.obs_failed {
+                ("ok", None)
+            } else if self.obs_failed {
+                ("error", Some("llm_stream_error"))
+            } else {
+                ("error", Some("llm_stream_incomplete"))
+            };
             crate::observability::record_llm_call(
                 &model,
                 input_tokens,
                 output_tokens,
                 cost,
                 self.obs_started.elapsed().as_millis() as u64,
-                "ok",
-                None,
+                outcome,
+                error_class,
             );
         }
         let Some(stream_meter) = self.meter.take() else {
@@ -317,30 +328,56 @@ impl MessageStream {
             }
 
             if self.processor.is_done() {
-                let remaining = self.processor.finish()?;
+                let remaining = match self.processor.finish() {
+                    Ok(events) => events,
+                    Err(error) => {
+                        self.obs_failed = true;
+                        self.finish_metering();
+                        return Err(error);
+                    }
+                };
                 self.processor.pending.extend(remaining);
                 if let Some(event) = self.processor.pending.pop_front() {
                     return Ok(Some(event));
                 }
+                self.obs_complete = true;
                 self.finish_metering();
                 return Ok(None);
             }
 
-            let chunk = self
-                .response
-                .chunk()
-                .await
-                .map_err(|e| SseError(e.to_string()))?;
+            let chunk = match self.response.chunk().await {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    self.obs_failed = true;
+                    self.finish_metering();
+                    return Err(SseError(error.to_string()));
+                }
+            };
 
             match chunk {
                 Some(bytes) => {
-                    let events = self.processor.push_chunk(&bytes)?;
+                    let events = match self.processor.push_chunk(&bytes) {
+                        Ok(events) => events,
+                        Err(error) => {
+                            self.obs_failed = true;
+                            self.finish_metering();
+                            return Err(error);
+                        }
+                    };
                     self.processor.pending.extend(events);
                 }
                 None => {
-                    let remaining = self.processor.finish()?;
+                    let remaining = match self.processor.finish() {
+                        Ok(events) => events,
+                        Err(error) => {
+                            self.obs_failed = true;
+                            self.finish_metering();
+                            return Err(error);
+                        }
+                    };
                     self.processor.pending.extend(remaining);
                     if self.processor.pending.is_empty() {
+                        self.obs_complete = true;
                         self.finish_metering();
                         return Ok(None);
                     }
@@ -353,6 +390,7 @@ impl MessageStream {
         while let Some(event) = self.next_event().await? {
             debug!("Collected stream event: {:?}", event);
         }
+        self.obs_complete = true;
         self.finish_metering();
         Ok(std::mem::take(&mut self.processor).into_response())
     }
@@ -367,6 +405,7 @@ impl MessageStream {
         while let Some(event) = self.next_event().await? {
             callback(&event);
         }
+        self.obs_complete = true;
         self.finish_metering();
         Ok(std::mem::take(&mut self.processor).into_response())
     }

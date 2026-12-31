@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | `invocation` | 一次运行开始，以及进入终态时 | `tenant`、`project`、`invocation_id`、`agent`（已知时为 `agent_id@revision`） |
 | `step` | 计划或 PDCA 步骤结束 | 计划 id 或 `Role:step_id`、`latency_ms`、`outcome`、`error_class` |
-| `llm` | 非流式调用返回，或流结束 | `model`、`token_in`、`token_out`、`cost`（网关报告时为微美元）、`latency_ms` |
+| `llm` | 非流式调用返回，或流结束、失败或被丢弃 | `model`、`token_in`、`token_out`、`cost`（网关报告时为微美元）、`latency_ms`、`outcome` |
 | `tool` | 工具调用结束，含策略拒绝 | 工具名、`latency_ms`、`outcome`（`ok` / `error` / `denied`） |
 | `skill` | 该工具解析到已注册技能 | `skill@version` |
 
@@ -24,7 +24,9 @@
 调用资源或任务。
 
 时间线写在 `<data_dir>/invocation_timelines/<invocation_id>.json`。写入是原子的，
-并且仅所有者可读写。一条时间线最多保留 2000 步。
+并且仅所有者可读写。一条时间线最多保留 2000 步。内存里最多保留 256 条已结束
+的时间线，更早的从磁盘读回。超过 7 天的时间线文件会被删除，超过 7 天的内存
+时间线也会去掉。
 
 ## 日志
 
@@ -45,8 +47,9 @@ logging:
 配置的敏感字段以及看起来像凭据的值，会在写出前替换成 `[REDACTED]`。原有文本
 日志字段保持不变，脱敏同样生效。
 
-网关 API key 缺失是永久性配置错误（`llm_not_configured`）。这次运行只记录一次
-该 LLM 失败，不会从流式回退到非流式，也不会再开下一轮 PDCA。调用保持失败。
+网关 API key 缺失是永久性配置错误（`llm_not_configured`）。判定看类型化错误，
+不靠子串匹配。这次运行只记录一次该 LLM 失败，不会从流式回退到非流式，也不会
+再开下一轮 PDCA。调用保持失败。该调用之外的后续请求会使用之后配上的 key。
 
 ## 指标
 
@@ -84,7 +87,7 @@ Prometheus 抓取继续使用 `GET /metrics`，并按文本格式解析。
 ## 追踪（OTLP）
 
 在把 `observability.otlp.enabled` 设为 `true` 之前，OTLP 导出保持关闭。客户端使用
-rustls。`endpoint` 是采集器根 URL；span 以 OTLP/HTTP JSON 发到
+rustls，并且不跟随重定向。`endpoint` 是采集器根 URL；span 以 OTLP/HTTP JSON 发到
 `{endpoint}/v1/traces`。
 
 ```yaml

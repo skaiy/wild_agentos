@@ -12,21 +12,27 @@ use crate::gateway::usage_meter::{CallUsage, RunUsageMeter};
 use crate::llm::stream_processor::MessageStream;
 use crate::CoreError;
 
+/// Exact error class for a missing gateway or provider API key.
+pub const LLM_NOT_CONFIGURED: &str = "llm_not_configured";
+
 /// Permanent configuration failure: a missing gateway key will not succeed on retry.
-pub fn is_permanent_llm_config_error(text: &str) -> bool {
-    text.contains("llm_not_configured")
+pub fn is_permanent_llm_config_error(error: &CoreError) -> bool {
+    matches!(error, CoreError::LlmNotConfigured)
+}
+
+/// Exact class match for a recorded PDCA error. A retryable message that merely
+/// mentions the class token is not permanent.
+pub fn is_permanent_llm_config_class(class: &str) -> bool {
+    class == LLM_NOT_CONFIGURED
 }
 
 fn llm_not_configured_error() -> CoreError {
-    CoreError::Internal {
-        message: "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped"
-            .to_string(),
-    }
+    CoreError::LlmNotConfigured
 }
 
 /// Stream fallback is useful for a transient stream failure. A missing key fails
 /// the non-streaming call the same way, so that fallback is not a retry.
-pub fn should_fallback_stream_to_non_streaming(error: &str) -> bool {
+pub fn should_fallback_stream_to_non_streaming(error: &CoreError) -> bool {
     !is_permanent_llm_config_error(error)
 }
 
@@ -36,12 +42,12 @@ pub fn should_retry_pdca_after_failure(status: &str, summary: &str, errors: &[St
     if status != "failed" {
         return true;
     }
-    if is_permanent_llm_config_error(summary) {
+    if is_permanent_llm_config_class(summary) {
         return false;
     }
     !errors
         .iter()
-        .any(|error| is_permanent_llm_config_error(error))
+        .any(|error| is_permanent_llm_config_class(error))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2125,30 +2131,59 @@ mod tests {
 
     #[test]
     fn permanent_llm_config_error_is_not_retried() {
-        let error =
-            "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped";
-        assert!(super::is_permanent_llm_config_error(error));
-        assert!(!super::should_fallback_stream_to_non_streaming(error));
+        let error = CoreError::LlmNotConfigured;
+        assert!(super::is_permanent_llm_config_error(&error));
+        assert!(!super::should_fallback_stream_to_non_streaming(&error));
         assert!(!super::should_retry_pdca_after_failure(
             "failed",
-            error,
+            "llm_not_configured",
             &["llm_not_configured".to_string()]
         ));
-        assert!(super::should_fallback_stream_to_non_streaming(
-            "stream error: connection reset"
-        ));
+        let retryable = CoreError::Internal {
+            message: "upstream mentioned llm_not_configured during a 503".to_string(),
+        };
+        assert!(!super::is_permanent_llm_config_error(&retryable));
+        assert!(super::should_fallback_stream_to_non_streaming(&retryable));
         assert!(super::should_retry_pdca_after_failure(
             "failed",
             "Agent Do failed at step step_1",
             &["tool timeout".to_string()]
         ));
+        assert!(super::should_retry_pdca_after_failure(
+            "failed",
+            "upstream mentioned llm_not_configured during a 503",
+            &["stream error: connection reset".to_string()]
+        ));
         let failed = crate::core::agent_runner::TaskResult::failed(
             "iri://task/config",
-            error,
+            error.to_string(),
             "llm_not_configured",
         );
         assert_eq!(failed.status, "failed");
         assert_ne!(failed.status, "success");
+    }
+
+    #[tokio::test]
+    async fn configured_key_is_used_after_out_of_scope_missing_key_failure() {
+        use std::sync::atomic::Ordering;
+
+        let (base, hits, server) = spawn_counting_mock().await;
+        let gateway = gateway_with(&base, "", 0);
+        let first = gateway
+            .chat_with_model("test-model", vec![user_msg("hi")])
+            .await
+            .unwrap_err();
+        assert!(matches!(first, CoreError::LlmNotConfigured));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        gateway.set_api_key("sk-test-key".to_string());
+        let resp = gateway
+            .chat_with_model("test-model", vec![user_msg("again")])
+            .await
+            .expect("a later out-of-scope call must use the configured key");
+        assert_eq!(resp.choices[0].message.content.as_deref(), Some("pong"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        server.abort();
     }
 
     #[tokio::test]
@@ -2170,8 +2205,8 @@ mod tests {
                 .chat_with_model("test-model", vec![user_msg("again")])
                 .await
                 .unwrap_err();
-            assert!(first.to_string().contains("llm_not_configured"));
-            assert!(second.to_string().contains("llm_not_configured"));
+            assert!(matches!(first, CoreError::LlmNotConfigured));
+            assert!(matches!(second, CoreError::LlmNotConfigured));
         })
         .await;
         guard.finish("error", Some("llm_not_configured"));

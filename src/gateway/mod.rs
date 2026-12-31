@@ -8,6 +8,7 @@ pub use cache::ResponseCache;
 pub use model_router::ModelRouter;
 pub use rate_limiter::RateLimiter;
 pub use unified_gateway::{
-    is_permanent_llm_config_error, should_fallback_stream_to_non_streaming,
-    should_retry_pdca_after_failure, UnifiedGateway,
+    is_permanent_llm_config_class, is_permanent_llm_config_error,
+    should_fallback_stream_to_non_streaming, should_retry_pdca_after_failure, UnifiedGateway,
+    LLM_NOT_CONFIGURED,
 };

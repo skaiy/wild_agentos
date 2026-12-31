@@ -50,6 +50,11 @@ pub enum CoreError {
     #[error("Internal error: {message}")]
     Internal { message: String },
 
+    /// Permanent gateway configuration failure. Retrying cannot succeed until
+    /// a key is configured. Display keeps the `llm_not_configured` class token.
+    #[error("llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped")]
+    LlmNotConfigured,
+
     #[error("Permission denied: agent '{agent}' cannot {action} on '{resource}'")]
     PermissionDenied {
         agent: String,

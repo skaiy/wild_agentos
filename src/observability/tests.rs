@@ -188,6 +188,145 @@ fn otlp_stays_disabled_by_default() {
     assert!(!exporter.enabled());
 }
 
+#[tokio::test]
+async fn otlp_export_does_not_follow_redirects() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let redirected_hits = Arc::new(AtomicUsize::new(0));
+    let redirected_hits_handler = redirected_hits.clone();
+    let sink = axum::Router::new().route(
+        "/v1/traces",
+        axum::routing::post(move || {
+            let redirected_hits_handler = redirected_hits_handler.clone();
+            async move {
+                redirected_hits_handler.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::OK
+            }
+        }),
+    );
+    let sink_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sink_addr = sink_listener.local_addr().unwrap();
+    let sink_server = tokio::spawn(async move {
+        axum::serve(sink_listener, sink).await.unwrap();
+    });
+
+    let redirect = axum::Router::new().route(
+        "/v1/traces",
+        axum::routing::post(move || async move {
+            axum::response::Redirect::temporary(&format!("http://{sink_addr}/v1/traces"))
+        }),
+    );
+    let redirect_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect_addr = redirect_listener.local_addr().unwrap();
+    let redirect_server = tokio::spawn(async move {
+        axum::serve(redirect_listener, redirect).await.unwrap();
+    });
+
+    let response = otlp::test_client()
+        .post(format!("http://{redirect_addr}/v1/traces"))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("redirect response");
+    assert!(
+        response.status().is_redirection(),
+        "OTLP client must return the redirect instead of following it"
+    );
+    assert_eq!(
+        redirected_hits.load(Ordering::SeqCst),
+        0,
+        "redirect target must not receive telemetry"
+    );
+    sink_server.abort();
+    redirect_server.abort();
+}
+
+#[tokio::test]
+async fn completed_stream_records_ok_and_dropped_stream_records_error() {
+    async fn spawn_sse(hold_open: bool) -> (String, tokio::task::JoinHandle<()>) {
+        let app = axum::Router::new().route(
+            "/sse",
+            axum::routing::get(move || async move {
+                let body = if hold_open {
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n"
+                } else {
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                };
+                let stream = async_stream::stream! {
+                    yield Ok::<_, std::convert::Infallible>(body.to_string());
+                    if hold_open {
+                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    }
+                };
+                axum::body::Body::from_stream(stream)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}/sse"), server)
+    }
+
+    let (complete_url, complete_server) = spawn_sse(false).await;
+    let complete_guard =
+        InvocationGuard::start("inv_stream_ok", "tenant-a", "project-a", None, None);
+    crate::observability::spans::scope_invocation(&complete_guard, async {
+        let response = reqwest::Client::new()
+            .get(&complete_url)
+            .send()
+            .await
+            .unwrap();
+        let mut stream = crate::llm::stream_processor::MessageStream::new(response)
+            .with_observability("demo-model");
+        stream.collect_all().await.expect("complete stream");
+    })
+    .await;
+    complete_guard.finish("ok", None);
+    let complete = super::runtime()
+        .timelines
+        .load("inv_stream_ok")
+        .expect("complete timeline");
+    let complete_llm = complete
+        .steps
+        .iter()
+        .find(|step| step.kind == "llm")
+        .expect("completed stream records an llm step");
+    assert_eq!(complete_llm.outcome, "ok");
+    complete_server.abort();
+
+    let (hold_url, hold_server) = spawn_sse(true).await;
+    let drop_guard = InvocationGuard::start("inv_stream_drop", "tenant-a", "project-a", None, None);
+    crate::observability::spans::scope_invocation(&drop_guard, async {
+        let response = reqwest::Client::new().get(&hold_url).send().await.unwrap();
+        let mut stream = crate::llm::stream_processor::MessageStream::new(response)
+            .with_observability("demo-model");
+        let _ = stream.next_event().await.expect("first event");
+        drop(stream);
+    })
+    .await;
+    drop_guard.finish("error", Some("llm_stream_incomplete"));
+    let dropped = super::runtime()
+        .timelines
+        .load("inv_stream_drop")
+        .expect("dropped timeline");
+    let dropped_llm = dropped
+        .steps
+        .iter()
+        .find(|step| step.kind == "llm")
+        .expect("dropped stream records an llm step");
+    assert_eq!(dropped_llm.outcome, "error");
+    assert_ne!(dropped_llm.outcome, "ok");
+    assert_eq!(
+        dropped_llm.error_class.as_deref(),
+        Some("llm_stream_incomplete")
+    );
+    hold_server.abort();
+}
+
 #[test]
 fn json_log_line_includes_trace_and_span_ids_after_redaction() {
     let fields = vec!["api_key".to_string()];

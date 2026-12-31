@@ -3,12 +3,18 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use crate::utils::atomic_file::write_file_atomically;
 
 const MAX_STEPS: usize = 2_000;
+/// In-memory timelines kept for live explain. Older finished runs stay on disk
+/// until the retention sweep removes the file.
+const MAX_MEMORY_TIMELINES: usize = 256;
+/// Same default window as invocation terminal-record retention.
+const TIMELINE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const TIMELINE_DIR: &str = "invocation_timelines";
 
 /// One recorded step in an invocation.
@@ -59,10 +65,12 @@ pub struct TimelineStore {
 
 impl TimelineStore {
     pub fn from_data_dir(data_dir: impl AsRef<Path>) -> Self {
-        Self {
+        let store = Self {
             dir: data_dir.as_ref().join(TIMELINE_DIR),
             memory: Mutex::new(HashMap::new()),
-        }
+        };
+        store.sweep_expired();
+        store
     }
 
     pub fn path_for(&self, invocation_id: &str) -> PathBuf {
@@ -74,8 +82,10 @@ impl TimelineStore {
         {
             let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
             memory.insert(id.clone(), timeline.clone());
+            evict_memory(&mut memory, Some(&id));
         }
         let _ = self.persist(&timeline);
+        self.sweep_expired();
     }
 
     pub fn push_step(&self, invocation_id: &str, step: TimelineStep) {
@@ -96,7 +106,9 @@ impl TimelineStore {
             if timeline.steps.len() < MAX_STEPS {
                 timeline.steps.push(step);
             }
-            timeline.clone()
+            let snapshot = timeline.clone();
+            evict_memory(&mut memory, Some(invocation_id));
+            snapshot
         };
         let _ = self.persist(&snapshot);
     }
@@ -112,6 +124,11 @@ impl TimelineStore {
     ) {
         let snapshot = {
             let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+            if !memory.contains_key(invocation_id) {
+                if let Some(loaded) = self.load_from_disk(invocation_id) {
+                    memory.insert(invocation_id.to_string(), loaded);
+                }
+            }
             let Some(timeline) = memory.get_mut(invocation_id) else {
                 return;
             };
@@ -124,7 +141,9 @@ impl TimelineStore {
                     step.attrs.insert(k, v);
                 }
             }
-            timeline.clone()
+            let snapshot = timeline.clone();
+            evict_memory(&mut memory, Some(invocation_id));
+            snapshot
         };
         let _ = self.persist(&snapshot);
     }
@@ -132,6 +151,11 @@ impl TimelineStore {
     pub fn set_task_iri(&self, invocation_id: &str, task_iri: &str) {
         let snapshot = {
             let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+            if !memory.contains_key(invocation_id) {
+                if let Some(loaded) = self.load_from_disk(invocation_id) {
+                    memory.insert(invocation_id.to_string(), loaded);
+                }
+            }
             let Some(timeline) = memory.get_mut(invocation_id) else {
                 return;
             };
@@ -143,13 +167,78 @@ impl TimelineStore {
     }
 
     pub fn load(&self, invocation_id: &str) -> Option<Timeline> {
+        self.sweep_expired();
         {
             let memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(timeline) = memory.get(invocation_id) {
                 return Some(timeline.clone());
             }
         }
+        self.load_from_disk(invocation_id)
+    }
+
+    /// Drop expired timeline files and the matching in-memory entries.
+    pub fn sweep_expired(&self) -> usize {
+        self.sweep_expired_before(SystemTime::now())
+    }
+
+    fn sweep_expired_before(&self, now: SystemTime) -> usize {
+        let cutoff = now
+            .checked_sub(TIMELINE_RETENTION)
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut removed = 0;
+        let mut expired_ids = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                let expired = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|meta| meta.modified().ok())
+                    .is_some_and(|modified| modified < cutoff);
+                if !expired {
+                    continue;
+                }
+                if std::fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                    if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                        expired_ids.push(stem.to_string());
+                    }
+                }
+            }
+        }
+        let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+        for id in expired_ids {
+            memory.remove(&id);
+        }
+        memory.retain(|id, timeline| {
+            if timeline_is_running(timeline) {
+                return true;
+            }
+            let path = self.path_for(id);
+            if let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) {
+                return modified >= cutoff;
+            }
+            !timeline_older_than(timeline, cutoff)
+        });
+        removed
+    }
+
+    fn load_from_disk(&self, invocation_id: &str) -> Option<Timeline> {
         let path = self.path_for(invocation_id);
+        let cutoff = SystemTime::now()
+            .checked_sub(TIMELINE_RETENTION)
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|modified| modified < cutoff)
+        {
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
         let bytes = std::fs::read(path).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
@@ -159,6 +248,67 @@ impl TimelineStore {
         let bytes = serde_json::to_vec_pretty(timeline)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         write_file_atomically(&self.path_for(&timeline.invocation_id), &bytes)
+    }
+
+    #[cfg(test)]
+    fn memory_len(&self) -> usize {
+        self.memory.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+fn timeline_finished(timeline: &Timeline) -> bool {
+    timeline
+        .steps
+        .iter()
+        .find(|step| step.kind == "invocation")
+        .is_some_and(|step| step.outcome != "running")
+}
+
+fn timeline_is_running(timeline: &Timeline) -> bool {
+    timeline
+        .steps
+        .iter()
+        .find(|step| step.kind == "invocation")
+        .is_some_and(|step| step.outcome == "running")
+}
+
+fn timeline_older_than(timeline: &Timeline, cutoff: SystemTime) -> bool {
+    let stamp = timeline
+        .steps
+        .iter()
+        .rev()
+        .find_map(|step| step.ended_at.as_deref().or(Some(step.started_at.as_str())));
+    let Some(stamp) = stamp else {
+        return false;
+    };
+    let Ok(parsed) = stamp.parse::<jiff::Timestamp>() else {
+        return false;
+    };
+    let Ok(cutoff) = jiff::Timestamp::try_from(cutoff) else {
+        return false;
+    };
+    parsed < cutoff
+}
+
+fn evict_memory(memory: &mut HashMap<String, Timeline>, keep: Option<&str>) {
+    while memory.len() > MAX_MEMORY_TIMELINES {
+        let victim = memory
+            .iter()
+            .filter(|(id, timeline)| {
+                keep.is_none_or(|keep_id| id.as_str() != keep_id) && timeline_finished(timeline)
+            })
+            .map(|(id, _)| id.clone())
+            .next()
+            .or_else(|| {
+                memory
+                    .keys()
+                    .find(|id| keep.is_none_or(|keep_id| id.as_str() != keep_id))
+                    .cloned()
+            });
+        let Some(id) = victim else {
+            break;
+        };
+        memory.remove(&id);
     }
 }
 
@@ -171,4 +321,97 @@ pub fn now_rfc3339() -> String {
 /// Load a timeline from an explicit data directory (CLI / tests).
 pub fn load_from_data_dir(data_dir: impl AsRef<Path>, invocation_id: &str) -> Option<Timeline> {
     TimelineStore::from_data_dir(data_dir).load(invocation_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn running_timeline(id: &str) -> Timeline {
+        Timeline {
+            invocation_id: id.into(),
+            trace_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            tenant: Some("tenant-a".into()),
+            project: Some("project-a".into()),
+            agent: None,
+            task_iri: None,
+            replay_ref: id.into(),
+            steps: vec![TimelineStep {
+                step_id: format!("{id}-inv"),
+                parent_step_id: None,
+                kind: "invocation".into(),
+                name: "invocation".into(),
+                trace_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                span_id: "bbbbbbbbbbbbbbbb".into(),
+                started_at: "2026-12-31T00:00:00Z".into(),
+                ended_at: None,
+                latency_ms: None,
+                outcome: "running".into(),
+                error_class: None,
+                attrs: serde_json::Map::new(),
+            }],
+        }
+    }
+
+    fn finished_timeline(id: &str) -> Timeline {
+        let mut timeline = running_timeline(id);
+        timeline.steps[0].outcome = "ok".into();
+        timeline.steps[0].ended_at = Some("2026-12-31T00:00:01Z".into());
+        timeline
+    }
+
+    #[test]
+    fn memory_evicts_finished_timelines_over_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TimelineStore::from_data_dir(dir.path());
+        for i in 0..(MAX_MEMORY_TIMELINES + 3) {
+            store.start_invocation(finished_timeline(&format!("inv_mem_{i}")));
+        }
+        assert!(
+            store.memory_len() <= MAX_MEMORY_TIMELINES,
+            "in-memory timelines must stay within the bound"
+        );
+        assert!(
+            store.path_for("inv_mem_0").exists(),
+            "evicted memory entries stay on disk until retention"
+        );
+        assert!(store.load("inv_mem_0").is_some());
+    }
+
+    #[test]
+    fn retention_removes_expired_timeline_files_and_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TimelineStore::from_data_dir(dir.path());
+        store.start_invocation(finished_timeline("inv_old"));
+        store.start_invocation(finished_timeline("inv_fresh"));
+        let old = store.path_for("inv_old");
+        let past = SystemTime::now() - TIMELINE_RETENTION - Duration::from_secs(60);
+        let file = std::fs::File::options().write(true).open(&old).unwrap();
+        file.set_modified(past).unwrap();
+        drop(file);
+        let removed = store.sweep_expired();
+        assert!(removed >= 1, "expired timeline file must be removed");
+        assert!(!old.exists());
+        assert!(store.load("inv_old").is_none());
+        assert!(store.load("inv_fresh").is_some());
+        assert!(store.path_for("inv_fresh").exists());
+    }
+
+    #[test]
+    fn retention_evicts_expired_in_memory_timelines_without_a_fresh_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TimelineStore::from_data_dir(dir.path());
+        store.start_invocation(finished_timeline("inv_mem_old"));
+        let path = store.path_for("inv_mem_old");
+        std::fs::remove_file(&path).unwrap();
+        {
+            let mut memory = store.memory.lock().unwrap_or_else(|e| e.into_inner());
+            let timeline = memory.get_mut("inv_mem_old").unwrap();
+            timeline.steps[0].started_at = "2020-01-01T00:00:00Z".into();
+            timeline.steps[0].ended_at = Some("2020-01-01T00:00:01Z".into());
+        }
+        store.sweep_expired();
+        assert_eq!(store.memory_len(), 0);
+        assert!(store.load("inv_mem_old").is_none());
+    }
 }

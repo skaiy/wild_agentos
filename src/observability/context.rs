@@ -8,7 +8,6 @@ tokio::task_local! {
 
 thread_local! {
     static THREAD_CONTEXT: RefCell<Option<ObsContext>> = const { RefCell::new(None) };
-    static THREAD_LLM_CONFIG_FAILED: RefCell<bool> = const { RefCell::new(false) };
 }
 
 tokio::task_local! {
@@ -73,26 +72,18 @@ pub fn current_context() -> Option<ObsContext> {
         .or_else(|| THREAD_CONTEXT.with(|slot| slot.borrow().clone()))
 }
 
-/// True after this invocation has already seen `llm_not_configured`.
+/// True only inside the current invocation after `llm_not_configured`.
+/// Out-of-scope calls do not keep a thread-local marker.
 pub fn permanent_llm_config_error_seen() -> bool {
     LLM_CONFIG_FAILED
         .try_with(|flag| flag.get())
-        .unwrap_or_else(|_| THREAD_LLM_CONFIG_FAILED.with(|flag| *flag.borrow()))
+        .unwrap_or(false)
 }
 
 /// Remember that the current invocation hit a permanent LLM configuration error.
+/// Calls outside an invocation scope are ignored so a later configured key is used.
 pub fn mark_permanent_llm_config_error() {
     let _ = LLM_CONFIG_FAILED.try_with(|flag| flag.set(true));
-    THREAD_LLM_CONFIG_FAILED.with(|flag| *flag.borrow_mut() = true);
-}
-
-fn reset_permanent_llm_config_error() -> bool {
-    THREAD_LLM_CONFIG_FAILED.with(|flag| flag.replace(false))
-}
-
-fn restore_permanent_llm_config_error(previous: bool) {
-    THREAD_LLM_CONFIG_FAILED.with(|flag| *flag.borrow_mut() = previous);
-    let _ = LLM_CONFIG_FAILED.try_with(|flag| flag.set(previous));
 }
 
 /// Run `fut` with `ctx` installed on this task and thread.
@@ -101,11 +92,9 @@ where
     F: std::future::Future<Output = T>,
 {
     let previous = THREAD_CONTEXT.with(|slot| slot.replace(Some(ctx.clone())));
-    let previous_config_failure = reset_permanent_llm_config_error();
     let result = LLM_CONFIG_FAILED
         .scope(std::cell::Cell::new(false), OBS_CONTEXT.scope(ctx, fut))
         .await;
-    restore_permanent_llm_config_error(previous_config_failure);
     THREAD_CONTEXT.with(|slot| {
         *slot.borrow_mut() = previous;
     });
@@ -115,9 +104,7 @@ where
 /// Install `ctx` on the current thread for synchronous work.
 pub fn scope_sync<T>(ctx: ObsContext, f: impl FnOnce() -> T) -> T {
     let previous = THREAD_CONTEXT.with(|slot| slot.replace(Some(ctx)));
-    let previous_config_failure = reset_permanent_llm_config_error();
     let result = f();
-    restore_permanent_llm_config_error(previous_config_failure);
     THREAD_CONTEXT.with(|slot| {
         *slot.borrow_mut() = previous;
     });
