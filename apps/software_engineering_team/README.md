@@ -19,7 +19,7 @@
 │  │  API Server   │  │  Agent Core  │  │  Sandbox (Docker)        │  │
 │  │  (axum)       │──│  (SA/DA)     │──│  - 安全执行环境          │  │
 │  │  /api/health  │  │  LLM Client  │  │  - 代码编译/测试         │  │
-│  │  /api/chat    │  │  async-openai│  │  - 文件操作              │  │
+│  │  /api/chat    │  │  reqwest     │  │  - 文件操作              │  │
 │  │  /api/ws      │  └──────┬───────┘  └──────────────────────────┘  │
 │  └───────┬───────┘         │                                         │
 │          │                 │                                         │
@@ -53,7 +53,7 @@
 | 层级 | 语言 | 框架 | 职责 |
 |------|------|------|------|
 | **Center** | Go 1.25+ | Gin + Temporal + gRPC | 工作流编排、项目管理、Agent 注册、API 网关 |
-| **Edge Daemon** | Rust 1.94+ | axum + async-openai + bollard | 本地 LLM 执行、Docker 沙箱、图数据缓存、VS Code 通信 |
+| **Edge Daemon** | Rust 1.94+ | axum + reqwest + bollard | 本地 LLM 执行、Docker 沙箱、图数据缓存、VS Code 通信 |
 | **VS Code Plugin** | TypeScript | VS Code API + WebSocket | 开发者交互界面、任务视图、实时日志、图可视化 |
 
 ## 目录结构
