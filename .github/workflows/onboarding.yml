@@ -71,3 +71,25 @@ jobs:
           test "$status" -ne 0
       - name: Run the no-key quickstart
         run: ./scripts/quickstart.sh --skip-build
+      - name: Claims smoke uses a DA token and rejects a token without DA
+        run: |
+          set -euo pipefail
+          export AGENTOS_JWT_SECRET
+          AGENTOS_JWT_SECRET="$(openssl rand -hex 32)"
+          export AGENTOS_DATA_DIR="$RUNNER_TEMP/claims-data"
+          export AGENT_OS_OUTPUT_DIRECTORY="$RUNNER_TEMP/claims-output"
+          export AGENT_OS_MEMORY_L0_PATH="$RUNNER_TEMP/claims-l0"
+          export AGENT_OS_EMBEDDING_ENABLED=false
+          mkdir -p "$AGENTOS_DATA_DIR" "$AGENT_OS_OUTPUT_DIRECTORY" "$AGENT_OS_MEMORY_L0_PATH"
+          ./target/debug/wild-agent-os-core > "$RUNNER_TEMP/claims-core.log" 2>&1 &
+          core_pid=$!
+          cleanup() { kill "$core_pid" 2>/dev/null || true; }
+          trap cleanup EXIT
+          for _ in $(seq 1 60); do
+            if curl -sf --max-time 1 http://127.0.0.1:8080/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sf --max-time 2 http://127.0.0.1:8080/health >/dev/null
+          ./scripts/claims-smoke.sh

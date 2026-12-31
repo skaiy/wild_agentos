@@ -50,7 +50,8 @@ require_secret() {
 
 mint_jwt() {
     local tenant_id="$1"
-    python3 - "$tenant_id" <<'PY'
+    local roles_csv="${2-DA}"
+    python3 - "$tenant_id" "$roles_csv" <<'PY'
 import base64
 import hashlib
 import hmac
@@ -63,10 +64,12 @@ def encode(value):
     return base64.urlsafe_b64encode(value).rstrip(b"=")
 
 header = encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+roles = [role.strip() for role in sys.argv[2].split(",") if role.strip()]
 claims = encode(json.dumps({
     "sub": f"claims-smoke-{sys.argv[1]}",
     "tenant_id": sys.argv[1],
     "project_id": "project-a",
+    "roles": roles,
     "exp": int(time.time()) + 300,
 }, separators=(",", ":")).encode())
 signed = header + b"." + claims
@@ -124,6 +127,12 @@ print(value)
 PY
 }
 
+json_field_equals() {
+    local field="$1"
+    local expected="$2"
+    [ "$(json_field "$field")" = "$expected" ]
+}
+
 json_list_contains() {
     local list_field="$1"
     local needle="$2"
@@ -158,8 +167,9 @@ PY
 }
 
 require_secret
-TOKEN_A="$(mint_jwt tenant-a)"
-TOKEN_B="$(mint_jwt tenant-b)"
+TOKEN_A="$(mint_jwt tenant-a DA)"
+TOKEN_B="$(mint_jwt tenant-b DA)"
+TOKEN_NO_DA="$(mint_jwt tenant-a "")"
 
 header "Authentication"
 check "Anonymous GET /api/v1/agents is rejected" expect_status 401 GET /api/v1/agents
@@ -168,6 +178,8 @@ check "Anonymous GET /api/v1/tasks/trends is rejected" expect_status 401 GET /ap
 
 header "Agents"
 AGENT_PAYLOAD='{"name":"claims smoke agent","description":"Local isolation smoke test"}'
+check "Token without DA cannot create an agent" expect_status 403 POST /api/v1/agents "$TOKEN_NO_DA" "$AGENT_PAYLOAD"
+check "Missing DA response names required_role DA" json_field_equals required_role DA
 check "Tenant A creates a user agent" expect_status 201 POST /api/v1/agents "$TOKEN_A" "$AGENT_PAYLOAD"
 AGENT_ID="$(json_field id)"
 check "Tenant A lists its agent" expect_status 200 GET /api/v1/agents "$TOKEN_A"

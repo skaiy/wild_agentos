@@ -186,6 +186,8 @@ make test
 默认 binary 启动 HTTP/SSE server（端口 `8080`）与 gRPC（`127.0.0.1:50051`）。
 gRPC 要求与 HTTP 相同的已验证 JWT（`authorization: Bearer`）。监听其他地址请设置
 `api.grpc_addr` 或 `AGENT_OS_API_GRPC_ADDR`；该覆盖是显式的。
+`docker-compose.yml` 会发布 gRPC，并设置 `AGENT_OS_API_GRPC_ADDR=0.0.0.0:50051`，
+以便已发布端口接受连接。本地进程仍使用回环默认值。
 Prometheus 指标通过该 HTTP 口的 `GET /metrics` 抓取（不是 `api.metrics_port` /
 9090——该端口当前没有监听）。本地 HS256 启动还需要至少 32 字节的
 `AGENTOS_JWT_SECRET`。在 checkout 根目录使用提供的 `config.yaml` 启动：

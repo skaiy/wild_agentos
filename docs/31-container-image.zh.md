@@ -41,6 +41,9 @@ HTTP 200 退出 `0`，其它情况（非 200、连接失败、超时）退出 `1
 不输出环境变量值。`Dockerfile` 的 `HEALTHCHECK` 与 `docker-compose.yml` 以 exec 形式
 调用它。Kubernetes 继续用 `httpGet` 探针（`deploy/k8s/deployment.yaml`）。
 
+进程默认 gRPC 监听 `127.0.0.1:50051`。`docker-compose.yml` 发布 50051 端口，并设置
+`AGENT_OS_API_GRPC_ADDR=0.0.0.0:50051`，以便容器外的客户端连接。
+
 ## 升级已有部署
 
 - Compose：新镜像要配合新的 `docker-compose.yml`（`healthcheck.test` 不再调用 curl）。

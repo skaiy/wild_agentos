@@ -89,6 +89,10 @@ export AGENTOS_JWT_SECRET="$(openssl rand -hex 32)"
 
 `GET http://127.0.0.1:8080/health` should return 200.
 
+A local Core process listens for gRPC on `127.0.0.1:50051`.
+`docker-compose.yml` publishes that port and sets
+`AGENT_OS_API_GRPC_ADDR=0.0.0.0:50051`.
+
 The shipped `config.yaml` leaves the LLM gateway empty. Chat then fails closed
 with `llm_not_configured` and a hint. Embedding is enabled by default and
 expects Ollama on port 11434 unless you configure another provider. Chat can

@@ -24,6 +24,7 @@ required = [
     Path("scripts/test_local_echo_llm.py"),
     Path("scripts/mint_local_token.sh"),
     Path("scripts/test_mint_local_token.sh"),
+    Path("scripts/claims-smoke.sh"),
     Path(".env.example"),
 ]
 for path in required:
@@ -38,6 +39,7 @@ for path in (
     Path("scripts/test_local_echo_llm.py"),
     Path("scripts/mint_local_token.sh"),
     Path("scripts/test_mint_local_token.sh"),
+    Path("scripts/claims-smoke.sh"),
 ):
     if path.exists() and not (path.stat().st_mode & 0o111):
         errors.append(f"{path} is not executable")
@@ -93,8 +95,8 @@ for file in files:
 
 # Documented commands that must stay real.
 needles = {
-    Path("README.md"): ["./scripts/quickstart.sh", "wild-agent-os-core doctor", "docs/00-quickstart.md", "./scripts/mint_local_token.sh", "build-essential", "libstdc++", "Arch Linux", "WSL"],
-    Path("README.zh.md"): ["./scripts/quickstart.sh", "wild-agent-os-core doctor", "docs/00-quickstart.zh.md", "./scripts/mint_local_token.sh", "build-essential", "libstdc++", "Arch Linux", "WSL"],
+    Path("README.md"): ["./scripts/quickstart.sh", "wild-agent-os-core doctor", "docs/00-quickstart.md", "./scripts/mint_local_token.sh", "build-essential", "libstdc++", "Arch Linux", "WSL", "0.0.0.0:50051", "127.0.0.1:50051"],
+    Path("README.zh.md"): ["./scripts/quickstart.sh", "wild-agent-os-core doctor", "docs/00-quickstart.zh.md", "./scripts/mint_local_token.sh", "build-essential", "libstdc++", "Arch Linux", "WSL", "0.0.0.0:50051", "127.0.0.1:50051"],
     Path("docs/00-quickstart.md"): ["./scripts/quickstart.sh", "local echo", "./scripts/mint_local_token.sh", "Arch Linux", "WSL"],
     Path("docs/00-quickstart.zh.md"): ["./scripts/quickstart.sh", "./scripts/mint_local_token.sh", "Arch Linux", "WSL"],
     Path(".env.example"): ["AGENTOS_JWT_SECRET"],
@@ -112,6 +114,25 @@ makefile = Path("Makefile").read_text(encoding="utf-8") if Path("Makefile").exis
 for target in ("quickstart:", "doctor:", "docs-drift:", "mint-token:"):
     if target not in makefile:
         errors.append(f"Makefile missing target {target[:-1]}")
+
+compose = Path("docker-compose.yml").read_text(encoding="utf-8") if Path("docker-compose.yml").exists() else ""
+if 'AGENT_OS_API_GRPC_ADDR: "0.0.0.0:50051"' not in compose:
+    errors.append("docker-compose.yml must set AGENT_OS_API_GRPC_ADDR to 0.0.0.0:50051")
+
+claims_smoke = Path("scripts/claims-smoke.sh").read_text(encoding="utf-8") if Path("scripts/claims-smoke.sh").exists() else ""
+if '"roles": roles' not in claims_smoke and "'roles': roles" not in claims_smoke:
+    errors.append("scripts/claims-smoke.sh must mint JWTs with a roles claim")
+if "required_role" not in claims_smoke:
+    errors.append("scripts/claims-smoke.sh must keep a negative check for a token without DA")
+
+# GNU time is optional on developer machines. Scripts must not invoke it.
+gnu_time = "/" + "usr/bin/time"
+for path in [Path("Makefile"), *sorted(Path("scripts").glob("*.sh")), *sorted(Path(".github/workflows").glob("*.yml"))]:
+    if not path.exists() or path.name == "check_docs_drift.sh":
+        continue
+    text = path.read_text(encoding="utf-8")
+    if gnu_time in text:
+        errors.append(f"{path} must not depend on GNU time")
 
 if errors:
     print("docs drift check failed:")

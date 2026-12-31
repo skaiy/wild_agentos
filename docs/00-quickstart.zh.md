@@ -73,6 +73,9 @@ export AGENTOS_JWT_SECRET="$(openssl rand -hex 32)"
 
 `GET http://127.0.0.1:8080/health` 应返回 200。
 
+本地 Core 进程的 gRPC 监听 `127.0.0.1:50051`。
+`docker-compose.yml` 会发布该端口，并设置 `AGENT_OS_API_GRPC_ADDR=0.0.0.0:50051`。
+
 仓库自带的 `config.yaml` 把 LLM 网关留空。此时聊天会以 `llm_not_configured` 失败，并给出提示。embedding 默认开启，除非另行配置，否则期望本机 11434 端口的 Ollama。embedding 不可用时聊天仍可运行，知识库索引不行。
 
 `.env.example` 只作为本地清单。把 `AGENTOS_JWT_SECRET` 填成生成值。没有真实密钥时，网关字段保持为空。

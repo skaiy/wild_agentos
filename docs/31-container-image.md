@@ -49,6 +49,10 @@ failure, timeout). It reads no secrets and prints no environment values. The
 `Dockerfile` `HEALTHCHECK` and `docker-compose.yml` use it in exec form.
 Kubernetes keeps its `httpGet` probes (`deploy/k8s/deployment.yaml`).
 
+The process default gRPC bind is `127.0.0.1:50051`. `docker-compose.yml`
+publishes port 50051 and sets `AGENT_OS_API_GRPC_ADDR=0.0.0.0:50051` so
+clients outside the container can connect.
+
 ## Upgrading an existing deployment
 
 - Compose: pull the new `docker-compose.yml` (its `healthcheck.test` no longer
