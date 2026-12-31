@@ -475,21 +475,40 @@ impl SupervisorAgent {
                 return Ok(result);
             }
 
+            let evidence = format!(
+                "{} {} {}",
+                result.status,
+                result.summary,
+                result.errors.join(" ")
+            );
+            let non_retryable = crate::core::terminal_status::is_non_retryable_error(&evidence);
             let last_cycle = cycle_num + 1 >= max_cycles;
-            if last_cycle {
-                info!(task_iri = %task_iri, cycle_num = cycle_num + 1, "All PDCA cycles exhausted");
-                self.emit_sa_thought(
-                    task_iri,
-                    &format!(
-                        "⚠️ All {} PDCA cycles completed without full pass — returning last result",
-                        max_cycles
-                    ),
-                    "pdca_cycles_exhausted",
-                )
-                .await;
+            if last_cycle || non_retryable {
+                if non_retryable {
+                    info!(
+                        task_iri = %task_iri,
+                        cycle_num = cycle_num + 1,
+                        error_class = crate::core::terminal_status::classify_error_text(&evidence),
+                        "PDCA stopped on a non-retryable failure"
+                    );
+                } else {
+                    info!(task_iri = %task_iri, cycle_num = cycle_num + 1, "All PDCA cycles exhausted");
+                    self.emit_sa_thought(
+                        task_iri,
+                        &format!(
+                            "⚠️ All {} PDCA cycles completed without full pass — returning last result",
+                            max_cycles
+                        ),
+                        "pdca_cycles_exhausted",
+                    )
+                    .await;
+                }
                 final_result = Some(result);
                 break;
             }
+
+            let backoff_ms = 200u64.saturating_mul(1u64 << cycle_num.min(4));
+            tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
 
             cycle_feedback = Some(format!(
                 "PDCA Cycle #{} result:\nStatus: {}\n\nAA Evaluation:\n{}\n\n---\nPlease analyze the issues above and create an improved approach.",
@@ -498,20 +517,7 @@ impl SupervisorAgent {
             final_result = Some(result);
         }
 
-        if let Some(scheduler) = &self.scheduler {
-            if let Err(error) = scheduler
-                .on_task_complete(task_iri, &self.runner.l0_store)
-                .await
-            {
-                warn!(
-                    task_iri = %task_iri,
-                    error = %error,
-                    "Scheduler completion handling failed"
-                );
-                return Err(error);
-            }
-        }
-        Ok(final_result.unwrap_or_else(|| TaskResult {
+        let mut result = final_result.unwrap_or_else(|| TaskResult {
             task_iri: task_iri.to_string(),
             status: "failed".to_string(),
             verdict: None,
@@ -525,7 +531,44 @@ impl SupervisorAgent {
             five_w2h_updates: None,
             tracked_actions: Vec::new(),
             archive_iri: None,
-        }))
+        });
+        if !crate::core::terminal_status::is_success_status(&result.status) {
+            let evidence = format!("{} {}", result.status, result.summary);
+            let error_class = crate::core::terminal_status::error_class_for_result(
+                &result.status,
+                &result.summary,
+            )
+            .unwrap_or("task_failed");
+            if result.status != "cancelled" && result.status != "canceled" {
+                result.status = "failed".to_string();
+            }
+            if !result.errors.iter().any(|item| item == error_class) {
+                result.errors.push(error_class.to_string());
+            }
+            if result.summary.trim().is_empty() {
+                result.summary = format!("Task failed ({error_class})");
+            }
+            if let Some(scheduler) = &self.scheduler {
+                if let Err(error) = scheduler
+                    .on_task_failed(
+                        task_iri,
+                        &self.runner.l0_store,
+                        &result.summary,
+                        error_class,
+                    )
+                    .await
+                {
+                    warn!(
+                        task_iri = %task_iri,
+                        error = %error,
+                        "Scheduler failure handling failed"
+                    );
+                    return Err(error);
+                }
+            }
+            let _ = evidence;
+        }
+        Ok(result)
     }
 
     /// 从 blackboard 中的任务节点提取 HTTP 层写入的 user_id 与 tenant_id。

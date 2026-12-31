@@ -45,9 +45,12 @@ There is no curl in the image. The binary has a `healthcheck` subcommand:
 
 It requests `GET http://127.0.0.1:${AGENT_OS_HTTP_PORT:-8080}/health` with a
 3-second timeout, never follows redirects, and exits `0` on HTTP 200, `1` otherwise (non-200, connection
-failure, timeout). It reads no secrets and prints no environment values. The
+failure, timeout). `/health` is liveness and reports the crate version.
+`GET /ready` (or `GET /health?deep=1`) is readiness and lists dependency
+status without secrets. It reads no secrets and prints no environment values. The
 `Dockerfile` `HEALTHCHECK` and `docker-compose.yml` use it in exec form.
-Kubernetes keeps its `httpGet` probes (`deploy/k8s/deployment.yaml`).
+Kubernetes keeps liveness on `/health` and readiness on `/ready`
+(`deploy/k8s/deployment.yaml`).
 
 ## Upgrading an existing deployment
 

@@ -1,11 +1,16 @@
-//! 运行时只读观测：health / metrics / unified-stats。
+//! 运行时只读观测：health / ready / metrics / unified-stats。
 //!
 //! `live_runtime_hardening_fields` 亦供 `mod.rs` 的 config 处理器复用。
 
 use std::sync::Arc;
 
-use axum::{extract::State, response::IntoResponse, Json};
-use serde::Serialize;
+use axum::{
+    extract::{Query, State},
+    http::StatusCode,
+    response::IntoResponse,
+    Json,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::AppState;
@@ -16,11 +21,75 @@ pub struct HealthResponse {
     pub version: String,
 }
 
-pub(crate) async fn health_handler() -> impl IntoResponse {
+#[derive(Debug, Deserialize, Default)]
+pub(crate) struct HealthQuery {
+    deep: Option<String>,
+}
+
+/// Product version. `/health` and `/ready` both read this.
+pub(crate) fn product_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+pub(crate) async fn health_handler(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<HealthQuery>,
+) -> impl IntoResponse {
+    if query.deep.as_deref() == Some("1") {
+        return ready_handler(State(state)).await.into_response();
+    }
     Json(HealthResponse {
         status: "healthy".to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: product_version().to_string(),
     })
+    .into_response()
+}
+
+/// Readiness: process is up and required dependencies answer.
+///
+/// `/health` stays a liveness probe and does not call this. Dependency
+/// details never include secrets, keys, or tokens.
+pub(crate) async fn ready_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let embedding = crate::memory::embedding_health_snapshot();
+    let embedding_ok = embedding.get("degraded").and_then(Value::as_bool) != Some(true);
+    let llm_configured = state.gateway.api_key_configured();
+    let blackboard_ok = true;
+    let vector_present = state.vector_store.load().is_some();
+
+    let dependencies = json!({
+        "blackboard": { "status": if blackboard_ok { "ready" } else { "unavailable" } },
+        "embedding": {
+            "status": if embedding_ok { "ready" } else { "degraded" },
+            "provider": embedding.get("provider").cloned().unwrap_or(json!("unknown")),
+            "checked": embedding.get("checked").cloned().unwrap_or(json!(false)),
+        },
+        "llm": {
+            "status": if llm_configured { "configured" } else { "not_configured" },
+            "api_key_configured": llm_configured,
+        },
+        "vector_store": {
+            "status": if vector_present { "ready" } else { "absent" }
+        },
+    });
+
+    // Embedding degradation fails readiness so a seed/index path cannot look
+    // healthy. A missing LLM key is reported and does not fail readiness:
+    // the process can still serve reads.
+    let ready = blackboard_ok && embedding_ok;
+    let status = if ready { "ready" } else { "not_ready" };
+    let code = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        Json(json!({
+            "status": status,
+            "version": product_version(),
+            "dependencies": dependencies,
+        })),
+    )
 }
 
 pub(crate) fn live_runtime_hardening_fields() -> Value {

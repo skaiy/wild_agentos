@@ -2070,6 +2070,56 @@ impl Blackboard {
         }
     }
 
+    /// Write a terminal status onto a live task record. Archive later keeps
+    /// that status. A missing or already closed record is left unchanged.
+    pub fn write_task_terminal_status(
+        &self,
+        task_iri: &str,
+        status: &str,
+        error_class: Option<&str>,
+        summary: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let _terminal = self
+            .terminal_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(node) = self.read_node(task_iri)? else {
+            return Ok(false);
+        };
+        let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&node.json_ld) else {
+            return Ok(false);
+        };
+        if !is_task_document(&doc) {
+            return Ok(false);
+        }
+        let current = doc.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if is_terminal_status(current)
+            || doc.get("read_only").and_then(|v| v.as_bool()) == Some(true)
+        {
+            return Ok(false);
+        }
+        doc["status"] = serde_json::Value::String(status.to_string());
+        if let Some(error_class) = error_class {
+            doc["error_class"] = serde_json::Value::String(error_class.to_string());
+        }
+        if let Some(summary) = summary {
+            doc["summary"] = serde_json::Value::String(summary.to_string());
+        }
+        let json = serde_json::to_string(&doc).map_err(|error| CoreError::InvalidJsonLd {
+            message: error.to_string(),
+        })?;
+        // Drop the lock before write_node: write_node does not take terminal_lock,
+        // but holding it across a graph sync would stall cancel.
+        drop(_terminal);
+        self.write_node(
+            task_iri,
+            &json,
+            &crate::core::core_types::CoreConfig::default(),
+        )?;
+        self.persist_server_task_record(task_iri, &doc)?;
+        Ok(true)
+    }
+
     /// Write a read-only copy of the task at `task_iri` into the persistent
     /// graph and the claims-scoped archive. Does not remove the cache entry;
     /// completion evicts afterwards.
@@ -2095,8 +2145,15 @@ impl Blackboard {
             return Ok(false);
         }
         let status = doc.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        // Archive never invents `completed`. A pending, running, or failed
+        // record keeps the status the pipeline already wrote. Callers that
+        // finish successfully must write a terminal success status first.
         if !is_terminal_status(status) {
-            doc["status"] = serde_json::Value::String("completed".into());
+            return Ok(false);
+        }
+        if crate::core::terminal_status::is_success_status(status) {
+            doc["status"] =
+                serde_json::Value::String(crate::core::terminal_status::COMPLETED.into());
         }
         doc["read_only"] = serde_json::Value::Bool(true);
         if doc.get("archived_at").and_then(|v| v.as_str()).is_none() {
@@ -2125,6 +2182,80 @@ impl Blackboard {
                 node.dirty = false;
                 *slot = Arc::new(node);
             }
+        }
+        Ok(true)
+    }
+
+    /// Project an invocation terminal state onto its bound task.
+    ///
+    /// The invocation is the authority: a `failed` or `cancelled` invocation
+    /// rewrites a task that was archived `completed`, and a non-terminal task
+    /// is closed to match. A missing record is left untouched.
+    pub fn project_invocation_terminal(
+        &self,
+        task_iri: &str,
+        status: &str,
+        error_class: Option<&str>,
+        summary: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let _terminal = self
+            .terminal_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.flush_oxigraph();
+        let Some(node) = self.read_node(task_iri)? else {
+            return Ok(false);
+        };
+        let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&node.json_ld) else {
+            return Ok(false);
+        };
+        if !is_task_document(&doc) {
+            return Ok(false);
+        }
+        let current = doc.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if current == status && doc.get("read_only").and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(false);
+        }
+        doc["status"] = serde_json::Value::String(status.to_string());
+        if let Some(error_class) = error_class {
+            doc["error_class"] = serde_json::Value::String(error_class.to_string());
+        }
+        if let Some(summary) = summary {
+            doc["summary"] = serde_json::Value::String(summary.to_string());
+        }
+        doc["read_only"] = serde_json::Value::Bool(true);
+        if doc.get("archived_at").and_then(|v| v.as_str()).is_none() {
+            doc["archived_at"] = serde_json::Value::String(
+                jiff::Timestamp::now()
+                    .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
+                    .to_string(),
+            );
+        }
+        if doc.get("@id").is_none() {
+            doc["@id"] = serde_json::Value::String(task_iri.to_string());
+        }
+        if sparql_subject(task_iri).is_none() {
+            return Err(CoreError::SparqlError {
+                message: format!("task IRI cannot be projected: {task_iri}"),
+            });
+        }
+        // Closed records reject `write_node`. Use the same privileged graph
+        // write as archive and cancel so a failed invocation can rewrite a
+        // task that was stored `completed`.
+        Self::sync_to_oxigraph_sync(&self.store, task_iri, &doc)?;
+        self.persist_server_task_record(task_iri, &doc)?;
+        if document_has_scope(&doc) {
+            Self::sync_named_task_graph(&self.store, TASK_ARCHIVE_GRAPH, task_iri, &doc)?;
+        }
+        let archived = serde_json::to_string(&doc).map_err(|error| CoreError::InvalidJsonLd {
+            message: error.to_string(),
+        })?;
+        if let Some(mut slot) = self.node_cache.get_mut(task_iri) {
+            let mut node = (**slot).clone();
+            node.size = archived.len();
+            node.json_ld = archived;
+            node.dirty = false;
+            *slot = Arc::new(node);
         }
         Ok(true)
     }
@@ -2832,10 +2963,7 @@ fn node_from_document(task_iri: &str, doc: &serde_json::Value) -> Result<Node, C
 }
 
 fn is_terminal_status(status: &str) -> bool {
-    matches!(
-        status,
-        "completed" | "failed" | "cancelled" | "canceled" | "success" | "succeeded"
-    )
+    crate::core::terminal_status::is_terminal_status(status)
 }
 
 /// Keep the read-only archive when the working copy and the archive both exist.
@@ -3262,7 +3390,7 @@ mod tests {
             "@type": "Task",
             "tenant_id": "tenant-a",
             "project_id": "project-a",
-            "status": "pending",
+            "status": "completed",
             "user_input": "say \"hello\"\nnext",
             "created_at": "2026-01-02T03:04:05Z"
         });
@@ -3320,7 +3448,52 @@ mod tests {
         assert_eq!(parsed["status"], "completed");
         assert_eq!(parsed["read_only"], true);
         assert_eq!(parsed["tenant_id"], "tenant-a");
+
+        let pending = serde_json::json!({
+            "@id": "iri://task_pending_archive",
+            "@type": "Task",
+            "tenant_id": "tenant-a",
+            "project_id": "project-a",
+            "status": "pending",
+            "created_at": "2026-01-02T03:04:05Z"
+        });
+        bb.write_node("iri://task_pending_archive", &pending.to_string(), &config)
+            .unwrap();
+        assert!(
+            !bb.archive_completed_task("iri://task_pending_archive")
+                .unwrap(),
+            "archive must not invent completed for a pending task"
+        );
+        let still = bb.read_node("iri://task_pending_archive").unwrap().unwrap();
+        let still_doc: serde_json::Value = serde_json::from_str(&still.json_ld).unwrap();
+        assert_eq!(still_doc["status"], "pending");
+
+        bb.write_task_terminal_status(
+            "iri://task_pending_archive",
+            "failed",
+            Some("task_failed"),
+            None,
+        )
+        .unwrap();
+        assert!(bb
+            .archive_completed_task("iri://task_pending_archive")
+            .unwrap());
+        let failed = bb.read_node("iri://task_pending_archive").unwrap().unwrap();
+        let failed_doc: serde_json::Value = serde_json::from_str(&failed.json_ld).unwrap();
+        assert_eq!(failed_doc["status"], "failed");
         assert_eq!(parsed["project_id"], "project-a");
+
+        bb.project_invocation_terminal(
+            "iri://task_quote",
+            "failed",
+            Some("task_failed"),
+            Some("invocation failed"),
+        )
+        .unwrap();
+        let projected = bb.read_node("iri://task_quote").unwrap().unwrap();
+        let projected_doc: serde_json::Value = serde_json::from_str(&projected.json_ld).unwrap();
+        assert_eq!(projected_doc["status"], "failed");
+        assert_eq!(projected_doc["error_class"], "task_failed");
 
         let same_tenant = bb.tasks_in_scope("tenant-a", "project-b").unwrap();
         assert!(same_tenant.is_empty());

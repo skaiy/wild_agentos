@@ -1,8 +1,26 @@
 # Changelog
 
-日期以 [GitHub Releases](https://github.com/skaiy/wild_agentos/releases) 为准。crate 版本号为 `0.6.0`。
+日期以 [GitHub Releases](https://github.com/skaiy/wild_agentos/releases) 为准。crate 版本号为 `0.7.0`。
 
 ## [Unreleased]
+
+- Task terminal status is a single source of truth: failed or exhausted PDCA
+  runs archive as `failed`, SSE reports `failed`, and archive never defaults a
+  non-terminal record to `completed`. Non-retryable errors such as
+  `llm_not_configured` stop PDCA immediately.
+- `GET /health` remains liveness and reports crate version `0.7.0`.
+  `GET /ready` and `GET /health?deep=1` report per-dependency readiness
+  without secrets.
+- Task create/stream JSON errors use a JSON envelope with `hint`. Unencoded
+  `iri://task_…` path segments are accepted.
+- `GET /api/v1/tasks/trends` counts claims-scoped blackboard tasks.
+- Invocation persistence uses the fsyncing atomic writer. A persisted
+  `cancel_requested` is honored as `cancelled` on startup.
+- LLM gateway retries `429` and `5xx` with bounded backoff and `Retry-After`.
+  A `2xx` parse failure is metered once and is not retried.
+- Invocation terminal state is projected onto the bound task. PDCA dispatch
+  timeout signals inner LLM and tool calls before the waiter returns.
+  WorkspaceMonitor start failure stops startup.
 
 - Hardened claims-scoped KB retrieval: foreign KB ids now use a uniform
   not-found response, and KB ownership validation is cached and invalidated on

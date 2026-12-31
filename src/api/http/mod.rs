@@ -139,7 +139,7 @@ use ontology::{
     update_link_type_handler, update_object_type_handler, upsert_action_type_handler,
     upsert_function_def_handler, upsert_link_type_handler, upsert_object_type_handler,
 };
-use runtime::{health_handler, metrics_handler, unified_stats_handler};
+use runtime::{health_handler, metrics_handler, ready_handler, unified_stats_handler};
 use skills::{
     delete_skill_handler, import_git_skill_handler, list_pipeline_runs_handler,
     list_skills_handler, load_user_skills, pipeline_rerun_handler, register_skill_handler,
@@ -458,6 +458,11 @@ pub fn build_router(
         input_refs.freeze();
         embedders.freeze();
         let runtime = invocations::InvocationsRuntime::open_default().with_input_refs(input_refs);
+        if let Some(store) = runtime.store() {
+            for invocation in store.snapshot_all() {
+                invocations_execution::project_terminal_invocation(&core, &invocation);
+            }
+        }
         match (runtime.store(), task_executor.as_ref()) {
             (Some(store), Some(executor)) => {
                 let bridge = std::sync::Arc::new(
@@ -565,6 +570,7 @@ pub fn build_router(
 
     Router::new()
         .route("/health", get(health_handler))
+        .route("/ready", get(ready_handler))
         .route("/metrics", get(metrics_handler))
         .route("/api/v1/memory/unified-stats", get(unified_stats_handler))
         .route(
@@ -1013,6 +1019,19 @@ pub fn build_router(
         .route("/api/v1/prompts/:id/canary", put(canary_prompt_handler))
         .route("/api/v1/prompts/:id", delete(delete_prompt_handler))
         .with_state(state)
+}
+
+/// Wrap `router` so unencoded `iri://task_…` paths are rewritten before routing.
+///
+/// `Router::layer` runs after routing, so this must wrap the whole router.
+pub fn rewrite_unencoded_task_iri(
+    router: Router,
+) -> tower::util::MapRequest<Router, fn(axum::extract::Request) -> axum::extract::Request> {
+    use tower::Layer;
+    tower::util::MapRequestLayer::new(
+        tasks::encode_unencoded_task_iri as fn(axum::extract::Request) -> axum::extract::Request,
+    )
+    .layer(router)
 }
 
 #[cfg(test)]

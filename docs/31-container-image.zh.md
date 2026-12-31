@@ -37,9 +37,11 @@
 ```
 
 它请求 `GET http://127.0.0.1:${AGENT_OS_HTTP_PORT:-8080}/health`，超时 3 秒，不跟随重定向；
-HTTP 200 退出 `0`，其它情况（非 200、连接失败、超时）退出 `1`。不读取任何密钥，
+HTTP 200 退出 `0`，其它情况（非 200、连接失败、超时）退出 `1`。`/health` 是存活探针并返回 crate 版本。
+`GET /ready`（或 `GET /health?deep=1`）是就绪探针，列出依赖状态且不含密钥。本命令不读取任何密钥，
 不输出环境变量值。`Dockerfile` 的 `HEALTHCHECK` 与 `docker-compose.yml` 以 exec 形式
-调用它。Kubernetes 继续用 `httpGet` 探针（`deploy/k8s/deployment.yaml`）。
+调用它。Kubernetes 存活探针仍用 `/health`，就绪探针改用 `/ready`
+（`deploy/k8s/deployment.yaml`）。
 
 ## 升级已有部署
 
