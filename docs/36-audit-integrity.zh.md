@@ -75,8 +75,8 @@ API 审计记录和护栏工具调用记录在写入前脱敏。看起来像凭�
   仍然拦截。
 - 主机只解析一次，客户端固定到这些答案。禁用代理。不跟随重定向。
 
-目录 MCP 出站调用在所有模式下都要求 `MCP_OUTBOUND_ALLOWED_ORIGINS`。
-未设置该名单时拒绝目标。provider 探测路由继续使用
+目录 MCP 出站调用在所有模式下都使用 `MCP_OUTBOUND_ALLOWED_ORIGINS`。
+未设置或空名单时进程仍可启动，并拒绝该目标。provider 探测路由继续使用
 `PROVIDER_OUTBOUND_ALLOWED_ORIGINS`。
 
 API、guard 或特权动作审计写入若无法持久化，请求失败，而不是在没有记录的情况下继续。
@@ -105,9 +105,8 @@ API、guard 或特权动作审计写入若无法持久化，请求失败，而�
 
 `AGENTOS_AUTH_STRICT` 在未设置时保持关闭，只有设为 `true` 才开启。评估过
 把严格模式改为默认开启，但没有改默认值。严格模式会拒绝开发用
-`X-Identity`。无论严格模式是否开启，未设置
-`MCP_OUTBOUND_ALLOWED_ORIGINS` 时进程都拒绝启动。全新安装冒烟测试会设置
-一个占位 origin。已经发送已验证 JWT 或有效 API key 的客户端，在当前默认值下继续可用。
+`X-Identity`。未设置 `MCP_OUTBOUND_ALLOWED_ORIGINS` 不会拒绝启动；
+在设置该名单之前，Catalog MCP 出站调用会被拒绝。已经发送已验证 JWT 或有效 API key 的客户端，在当前默认值下继续可用。
 
 生产部署应设置 `AGENTOS_AUTH_STRICT=true`，并同时设置
 `MCP_OUTBOUND_ALLOWED_ORIGINS` 与 `AGENTOS_EGRESS_ALLOWED_ORIGINS`。仍需

@@ -210,8 +210,10 @@ fn configured_outbound_mcp_origins() -> Result<Option<HashSet<String>>, &'static
         .filter(|origin| !origin.is_empty())
         .map(endpoint_origin)
         .collect::<Result<_, _>>()?;
+    // An empty list is the same deny-all policy as an unset variable.
+    // Startup stays available; catalog outbound calls are refused later.
     if origins.is_empty() {
-        return Err("MCP_OUTBOUND_ALLOWED_ORIGINS must contain at least one http(s) origin");
+        return Ok(None);
     }
     Ok(Some(origins))
 }
@@ -255,9 +257,9 @@ pub(crate) fn validate_strict_mcp_outbound_configuration() -> Result<(), &'stati
             "deprecated MCP subject environment variable is set"
         );
     }
-    if configured_outbound_mcp_origins()?.is_none() {
-        return Err("MCP_OUTBOUND_ALLOWED_ORIGINS must be configured");
-    }
+    // Unset or empty means deny catalog outbound calls. It does not refuse startup.
+    // A present but invalid origin still fails closed.
+    configured_outbound_mcp_origins()?;
     if strict_mode {
         configured_outbound_mcp_private_cidrs()?;
     }
@@ -327,7 +329,7 @@ fn validate_outbound_mcp_endpoint(server: &Value) -> Result<(), &'static str> {
         return Err("catalog MCP endpoint does not match its registered origin");
     }
     let Some(allowed_origins) = configured_outbound_mcp_origins()? else {
-        return Err("MCP_OUTBOUND_ALLOWED_ORIGINS must be configured");
+        return Err("catalog MCP endpoint origin is not allowed");
     };
     if !allowed_origins.contains(&origin) {
         return Err("catalog MCP endpoint origin is not allowed");
@@ -1124,6 +1126,26 @@ async fn invoke_mcp_server(
         )
             .into_response();
     }
+    match configured_outbound_mcp_origins() {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "mcp_outbound_allowlist_required",
+                    "message": "MCP_OUTBOUND_ALLOWED_ORIGINS is unset or empty",
+                })),
+            )
+                .into_response();
+        }
+        Err(error) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error": "mcp_outbound_allowlist_required", "message": error})),
+            )
+                .into_response();
+        }
+    }
     if request.tool_name.trim().is_empty() || !request.arguments.is_object() {
         return (
             StatusCode::BAD_REQUEST,
@@ -1902,11 +1924,11 @@ mod tests {
         let previous_origins = std::env::var_os("MCP_OUTBOUND_ALLOWED_ORIGINS");
         std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS");
         std::env::remove_var("AGENTOS_AUTH_STRICT");
-        assert!(validate_strict_mcp_outbound_configuration().is_err());
+        assert!(validate_strict_mcp_outbound_configuration().is_ok());
         std::env::set_var("AGENTOS_AUTH_STRICT", "true");
-        assert!(validate_strict_mcp_outbound_configuration().is_err());
+        assert!(validate_strict_mcp_outbound_configuration().is_ok());
         std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", "");
-        assert!(validate_strict_mcp_outbound_configuration().is_err());
+        assert!(validate_strict_mcp_outbound_configuration().is_ok());
         std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", "https://mcp.example.test");
         assert!(validate_strict_mcp_outbound_configuration().is_ok());
         match previous_strict {
@@ -3985,6 +4007,119 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unset_mcp_allowlist_starts_and_denies_outbound_invoke() {
+        let _guard = crate::api::http::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let saved: Vec<_> = [
+            "AGENTOS_AUTH_STRICT",
+            "AGENTOS_AUTH_MODE",
+            "AGENTOS_JWT_SECRET",
+            "MCP_OUTBOUND_ALLOWED_ORIGINS",
+            "AGENTOS_DATA_DIR",
+        ]
+        .into_iter()
+        .map(|name| (name, std::env::var_os(name)))
+        .collect();
+        let data_dir = tempfile::tempdir().unwrap();
+        std::env::remove_var("AGENTOS_AUTH_STRICT");
+        std::env::set_var("AGENTOS_AUTH_MODE", "hs256");
+        std::env::set_var(
+            "AGENTOS_JWT_SECRET",
+            "test-hs256-secret-at-least-32-bytes-long",
+        );
+        std::env::set_var("AGENTOS_DATA_DIR", data_dir.path());
+
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let accept_count = accepts.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                accept_count.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut input = [0u8; 1024];
+                    let _ = stream.read(&mut input).await;
+                });
+            }
+        });
+
+        for allowlist in [None, Some("")] {
+            match allowlist {
+                Some(value) => std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", value),
+                None => std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS"),
+            }
+            let state = test_app_state(vec![]);
+            let app = crate::api::http::build_router(
+                state.core.clone(),
+                state.gateway.clone(),
+                state.kg_store.clone(),
+                json!({}),
+                state.agents_info.clone(),
+                state.vector_store.clone(),
+                None,
+                None,
+                crate::config::OnlineCorpusWatcherSettings::default(),
+                state.shutdown.clone(),
+            );
+            let health = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/health")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(health.status(), StatusCode::OK);
+
+            let invoke = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/mcp/servers/invoke")
+                        .header("content-type", "application/json")
+                        .header(
+                            "authorization",
+                            format!(
+                                "Bearer {}",
+                                inbound_identity_token_with_roles(vec!["DA", "mcp_admin"])
+                            ),
+                        )
+                        .body(Body::from(
+                            json!({
+                                "server": format!("http://{address}/mcp"),
+                                "tool_name": "read_status",
+                                "arguments": {},
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(invoke.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body = axum::body::to_bytes(invoke.into_body(), 4096)
+                .await
+                .unwrap();
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            assert!(body.contains("mcp_outbound_allowlist_required"), "{body}");
+        }
+        assert_eq!(accepts.load(Ordering::SeqCst), 0);
+
+        for (name, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn strict_mode_requires_allowlist_and_refuses_catalog_operations_without_it() {
         let _guard = crate::api::http::TEST_ENV_LOCK
             .lock()
@@ -4005,10 +4140,7 @@ mod tests {
         std::env::set_var("MCP_JWT_SECRET", "outbound-mcp-test-secret");
         std::env::set_var("AGENTOS_AUTH_MODE", "hs256");
         std::env::set_var("AGENTOS_DATA_DIR", data_dir.path());
-        assert_eq!(
-            validate_strict_mcp_outbound_configuration(),
-            Err("MCP_OUTBOUND_ALLOWED_ORIGINS must be configured")
-        );
+        assert!(validate_strict_mcp_outbound_configuration().is_ok());
 
         async fn mock_handler() -> Json<Value> {
             Json(json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}))
@@ -4102,7 +4234,8 @@ mod tests {
         let delete_status = delete.oneshot(delete_request).await.unwrap().status();
         assert_eq!(register_status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(invoke_status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(delete_status, StatusCode::SERVICE_UNAVAILABLE);
+        // Deleting a catalog row is not an outbound call.
+        assert_eq!(delete_status, StatusCode::NO_CONTENT);
 
         for (name, value) in saved {
             match value {

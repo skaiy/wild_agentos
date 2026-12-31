@@ -53,8 +53,10 @@ Kubernetes keeps its `httpGet` probes (`deploy/k8s/deployment.yaml`).
 
 The process default HTTP bind is `127.0.0.1:8080`. The container image and
 `docker-compose.yml` set `AGENT_OS_API_HTTP_ADDR=0.0.0.0:8080` so the
-published port accepts connections. Catalog MCP outbound calls also require
-`MCP_OUTBOUND_ALLOWED_ORIGINS` before the process starts.
+published port accepts connections. An unset or empty
+`MCP_OUTBOUND_ALLOWED_ORIGINS` lets the container start and denies catalog
+MCP outbound calls. Set the variable to the catalog origins the deployment
+may call.
 
 ## Upgrading an existing deployment
 

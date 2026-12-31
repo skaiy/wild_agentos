@@ -19,7 +19,8 @@ services:
       # Explicit non-loopback bind so the published port accepts connections.
       # The process default is 127.0.0.1:50051.
       AGENT_OS_API_GRPC_ADDR: "0.0.0.0:50051"
-      # Required before startup. Replace with the catalog origins this deployment may call.
+      # Unset denies catalog MCP outbound calls and still allows startup.
+      # Replace with the catalog origins this deployment may call.
       MCP_OUTBOUND_ALLOWED_ORIGINS: "${MCP_OUTBOUND_ALLOWED_ORIGINS:-https://mcp.invalid}"
       # 网关(密钥来自 .env)
       AGENT_OS_GATEWAY_BASE_URL: "https://api.deepseek.com"

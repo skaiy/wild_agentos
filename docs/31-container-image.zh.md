@@ -45,7 +45,8 @@ HTTP 200 退出 `0`，其它情况（非 200、连接失败、超时）退出 `1
 
 进程默认 HTTP 绑定为 `127.0.0.1:8080`。容器镜像与 `docker-compose.yml`
 设置 `AGENT_OS_API_HTTP_ADDR=0.0.0.0:8080`，以便已发布端口接受连接。
-Catalog MCP 出站调用还要求在进程启动前设置 `MCP_OUTBOUND_ALLOWED_ORIGINS`。
+未设置或空的 `MCP_OUTBOUND_ALLOWED_ORIGINS` 时，容器仍可启动，并拒绝
+Catalog MCP 出站调用。需要调用目录服务时，把该变量设为此部署允许的 origin。
 
 ## 升级已有部署
 

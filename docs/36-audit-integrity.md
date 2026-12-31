@@ -91,8 +91,9 @@ runtime MCP HTTP, outbound A2A) goes through one policy:
 - The host is resolved once and the client is pinned to those answers.
   Proxies are disabled. Redirects are not followed.
 
-Catalog MCP outbound calls require `MCP_OUTBOUND_ALLOWED_ORIGINS` in every
-mode. An unset list denies the destination. Provider-probe routes keep
+Catalog MCP outbound calls use `MCP_OUTBOUND_ALLOWED_ORIGINS` in every
+mode. An unset or empty list lets the process start and denies the
+destination. Provider-probe routes keep
 `PROVIDER_OUTBOUND_ALLOWED_ORIGINS`.
 
 An API, guard, or privileged-action audit write that cannot be persisted
@@ -126,9 +127,9 @@ clients send credentials.
 
 `AGENTOS_AUTH_STRICT` stays off unless it is set to `true`. Making strict
 mode the default was evaluated and not changed. Strict mode rejects the
-development `X-Identity` header. The process refuses to start until
-`MCP_OUTBOUND_ALLOWED_ORIGINS` is set, including when strict mode is off.
-The fresh-install smoke sets a placeholder origin. Clients that already
+development `X-Identity` header. An unset
+`MCP_OUTBOUND_ALLOWED_ORIGINS` does not refuse startup; catalog MCP
+outbound calls are denied until the list is set. Clients that already
 send a verified JWT or a valid API key keep working with the current default.
 
 Production deployments should set `AGENTOS_AUTH_STRICT=true` together with

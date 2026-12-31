@@ -54,9 +54,10 @@ MCP_OUTBOUND_MAX_RESPONSE_BYTES=1048576
 
 请将 `PRIVATE_NETWORK_CIDR` 替换为您的私有网络所路由的 CIDR。
 
-所有模式都必须设置 `MCP_OUTBOUND_ALLOWED_ORIGINS`。未设置或空值会阻止启动；
-Catalog 的登记和调用也会再次拒绝该配置。无效或已改变的 endpoint 会在发送任何
-出站请求前被拒绝。超时和响应大小设置均为可选的正整数；上面的值即安全默认值。
+所有模式下，`MCP_OUTBOUND_ALLOWED_ORIGINS` 都是 Catalog 出站允许名单。
+未设置或空值时进程仍可启动，并拒绝每一次 Catalog MCP 出站调用。
+Catalog 的登记和调用会拒绝这些请求。名单已设置但含有无效 origin 时仍然失败关闭。
+无效或已改变的 endpoint 会在发送任何出站请求前被拒绝。超时和响应大小设置均为可选的正整数；上面的值即安全默认值。
 HTTP redirect 永远不会被跟随。
 
 每次 Catalog 调用在签发 JWT 之前仅解析 hostname 一次；只要返回的任一地址未获许可，

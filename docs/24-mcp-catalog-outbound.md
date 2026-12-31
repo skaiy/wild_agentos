@@ -62,9 +62,11 @@ MCP_OUTBOUND_MAX_RESPONSE_BYTES=1048576
 
 Replace `PRIVATE_NETWORK_CIDR` with the CIDR routed by your private network.
 
-`MCP_OUTBOUND_ALLOWED_ORIGINS` is required in every mode. An unset or empty
-value prevents startup, and catalog register/invoke requests also reject it.
-Invalid or changed endpoints are rejected before any outbound request.
+`MCP_OUTBOUND_ALLOWED_ORIGINS` is the catalog outbound allowlist in every mode.
+An unset or empty value lets the process start and denies every catalog MCP
+outbound call. Catalog register and invoke reject those calls. A present list
+that contains an invalid origin still fails closed. Invalid or changed
+endpoints are rejected before any outbound request.
 The timeout and response-size settings are optional positive integers; the
 values shown are the secure defaults. HTTP redirects are never followed.
 
