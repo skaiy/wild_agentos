@@ -1331,8 +1331,23 @@ impl ToolExecutor {
     }
 
     /// A call that must not run on a standalone executor with no skill registry.
+    ///
+    /// This covers default skill names, `iri://` and `skill://` prefixes,
+    /// handlers recorded by [`Self::register_skill_handler`], and a custom
+    /// skill registered through [`Self::register`] under a name that is not a
+    /// builtin non-skill tool. Unregistered names stay `NotFound`.
     fn call_requires_skill_registry(&self, name: &str) -> bool {
-        SkillRegistry::call_name_requires_registry(name) || self.skill_handler_names.contains(name)
+        if SkillRegistry::call_name_requires_registry(name)
+            || self.skill_handler_names.contains(name)
+        {
+            return true;
+        }
+        if self.is_internal_micro_tool(name) || !self.tools.contains_key(name) {
+            return false;
+        }
+        // Builtin tools that are not skills stay callable. A later `register`
+        // override of one of those names is still an ordinary tool.
+        !self.builtin_tool_names.contains(name) || SkillRegistry::is_default_skill_name(name)
     }
 
     fn register_handler(

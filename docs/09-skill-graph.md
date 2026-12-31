@@ -160,7 +160,8 @@ that share that name. When an invocation records a pin, the executor enforces
 it. An ordinary `POST /mcp` request has no recorded pin and runs the
 current signed revision. With no pin, a newly signed revision takes
 effect. A standalone executor with no registry refuses every skill call,
-including a custom skill name outside the default list.
+including a custom skill name outside the default list, whether that skill
+was registered with `register` or `register_skill_handler`.
 Existing unsigned user skills remain listed but cannot execute until they
 are signed; the migration path is in
 [37-skill-packages.md](37-skill-packages.md).

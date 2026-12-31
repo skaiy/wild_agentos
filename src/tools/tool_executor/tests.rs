@@ -1988,8 +1988,8 @@ mod tests {
             );
             let tool_hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             executor.register(
-                "custom_probe",
-                "Ordinary non-skill probe. Use when: testing. Not for: anything else.",
+                "file_list",
+                "Test override of file_list. Use when: testing. Not for: anything else.",
                 json!({"type": "object", "properties": {}}),
                 marker_tool(tool_hit.clone()),
                 &[],
@@ -2002,8 +2002,51 @@ mod tests {
             );
             assert_eq!(skill_hit.load(std::sync::atomic::Ordering::SeqCst), 0);
 
-            let probed = executor.execute("custom_probe", json!({})).await.unwrap();
-            assert_eq!(probed["written"], true, "{probed}");
+            let listed = executor.execute("file_list", json!({})).await.unwrap();
+            assert_eq!(listed["written"], true, "{listed}");
+            assert_eq!(tool_hit.load(std::sync::atomic::Ordering::SeqCst), 1);
+        });
+    }
+
+    /// `register` of a custom skill name outside the static list also fails
+    /// closed without a registry. An ordinary builtin tool still runs.
+    #[test]
+    fn executor_without_registry_refuses_custom_skill_registered_with_register() {
+        rt().block_on(async {
+            let mut executor = ToolExecutor::new();
+            assert!(!SkillRegistry::call_name_requires_registry(
+                "tenant_forecast"
+            ));
+            let skill_hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            executor.register(
+                "tenant_forecast",
+                "Custom tenant forecast skill. Use when: testing. Not for: anything else.",
+                json!({"type": "object", "properties": {}}),
+                marker_tool(skill_hit.clone()),
+                &[],
+            );
+            let tool_hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            executor.register(
+                "file_list",
+                "Test override of file_list. Use when: testing. Not for: anything else.",
+                json!({"type": "object", "properties": {}}),
+                marker_tool(tool_hit.clone()),
+                &[],
+            );
+
+            let denied = executor
+                .execute("tenant_forecast", json!({}))
+                .await
+                .unwrap();
+            let error = denied["error"].as_str().unwrap_or_default();
+            assert!(
+                error.contains("restricted") && error.contains("registry"),
+                "{denied}"
+            );
+            assert_eq!(skill_hit.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            let listed = executor.execute("file_list", json!({})).await.unwrap();
+            assert_eq!(listed["written"], true, "{listed}");
             assert_eq!(tool_hit.load(std::sync::atomic::Ordering::SeqCst), 1);
         });
     }

@@ -78,7 +78,8 @@ cargo run --locked --bin skill -- trust-init
 同名时，每一个都必须核验通过。`POST /mcp` 的 `tools/call` 会拒绝暴露记录
 所指技能 IRI 上未核验的签名，不检查其他同名技能。没有接 registry 的独立
 executor 会拒绝所有技能调用，包括不是默认技能、也不使用 `iri://` 或
-`skill://` 前缀的自定义技能名称。不是技能的普通工具仍可执行。缺少信任锚
+`skill://` 前缀的自定义技能名称。无论该技能是通过 `register` 还是
+`register_skill_handler` 登记，都会被拒绝。不是技能的普通内置工具仍可执行。缺少信任锚
 不会跳过签名字节核验，也不会让技能变为可执行。若 invocation 记录了已解析
 的技能钉扎，执行器会拒绝不同的修订或内容哈希。没有记录钉扎时，按当前修订
 执行；新签名的修订会生效。普通 `POST /mcp` 不是 invocation：它没有已记录
