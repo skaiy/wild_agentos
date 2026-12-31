@@ -806,6 +806,53 @@ mod tests {
         assert_hello_event(&events);
     }
 
+    /// BOM split after the second byte: first chunk EF BB, second chunk BF plus
+    /// the first event.
+    #[test]
+    fn leading_utf8_bom_split_after_second_byte_parses_first_event() {
+        let payload = hello_event_bytes();
+        let mut parser = SseParser::new();
+        assert!(parser
+            .push(&UTF8_BOM[..2])
+            .expect("two-byte BOM prefix must buffer")
+            .is_empty());
+        let mut rest = vec![UTF8_BOM[2]];
+        rest.extend_from_slice(&payload);
+        let events = parser
+            .push(&rest)
+            .expect("BOM completed after the second byte must parse");
+        assert_hello_event(&events);
+    }
+
+    /// A BOM after the stream has started is payload, not a second prefix to strip.
+    #[test]
+    fn mid_stream_utf8_bom_is_preserved() {
+        let mut parser = SseParser::new();
+        let first = parser
+            .push(&hello_event_bytes())
+            .expect("first event must parse");
+        assert_hello_event(&first);
+
+        let mut second = br#"data: {"choices":[{"index":0,"delta":{"content":"A"#.to_vec();
+        second.extend_from_slice(&UTF8_BOM);
+        second.extend_from_slice(
+            br#"B"}}]}
+
+"#,
+        );
+        let events = parser.push(&second).expect("mid-stream BOM must not panic");
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0],
+            StreamEvent::ContentBlockDelta(ContentBlockDeltaEvent {
+                index: 0,
+                delta: ContentBlockDelta::TextDelta {
+                    text: "A\u{feff}B".to_string()
+                },
+            })
+        );
+    }
+
     #[test]
     fn test_sse_parser_single_frame() {
         let frame = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"}}]}\n\n";

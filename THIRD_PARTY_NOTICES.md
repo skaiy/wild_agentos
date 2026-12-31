@@ -87,6 +87,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **convert_case** 0.6.0 — `MIT` — Rutrum <dave@rutrum.net> — https://github.com/rutrum/convert-case
 - **convert_case** 0.10.0 — `MIT` — rutrum <dave@rutrum.net> — https://github.com/rutrum/convert-case
 - **core-foundation** 0.9.4 — `MIT OR Apache-2.0` — The Servo Project Developers — https://github.com/servo/core-foundation-rs
+- **core-foundation** 0.10.1 — `MIT OR Apache-2.0` — The Servo Project Developers — https://github.com/servo/core-foundation-rs
 - **core-foundation-sys** 0.8.7 — `MIT OR Apache-2.0` — The Servo Project Developers — https://github.com/servo/core-foundation-rs
 - **core_detect** 1.0.0 — `MIT OR Apache-2.0` — Thom Chiovoloni <chiovolonit@gmail.com> — https://github.com/thomcc/core_detect
 - **core_maths** 0.1.1 — `MIT` — Robert Bastian <me@robertbastian.dev — https://github.com/robertbastian/core_maths
@@ -316,6 +317,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **onig** 6.5.3 — `MIT` — Will Speak <will@willspeak.me>; Ivan Ivashchenko <defuz@me.com> — https://github.com/iwillspeak/rust-onig
 - **onig_sys** 69.9.3 — `MIT` — Will Speak <will@willspeak.me>; Ivan Ivashchenko <defuz@me.com> — https://github.com/rust-onig/rust-onig
 - **ontologies** 0.1.0 — `AGPL-3.0-only`
+- **openssl-probe** 0.2.2 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com> — https://github.com/rustls/openssl-probe
 - **ordered-multimap** 0.7.3 — `MIT` — Scott Godwin <sgodwincs@gmail.com> — https://github.com/sgodwincs/ordered-multimap-rs
 - **oxigraph** 0.5.11 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/oxigraph
 - **oxilangtag** 0.1.6 — `MIT` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxilangtag
@@ -417,6 +419,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **rustix** 0.38.44 — `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com> — https://github.com/bytecodealliance/rustix
 - **rustix** 1.1.4 — `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com> — https://github.com/bytecodealliance/rustix
 - **rustls** 0.23.45 — `Apache-2.0 OR MIT OR ISC` — https://github.com/rustls/rustls
+- **rustls-native-certs** 0.8.5 — `Apache-2.0 OR ISC OR MIT` — https://github.com/rustls/rustls-native-certs
 - **rustls-pki-types** 1.15.1 — `MIT OR Apache-2.0` — https://github.com/rustls/pki-types
 - **rustls-webpki** 0.103.15 — `ISC` — https://github.com/rustls/webpki
 - **rustversion** 1.0.23 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/rustversion
@@ -426,8 +429,11 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **ryu-js** 1.0.3 — `Apache-2.0 OR BSL-1.0` — David Tolnay <dtolnay@gmail.com>; boa-dev — https://github.com/boa-dev/ryu-js
 - **ryu_floating_decimal** 0.1.0 — `Apache-2.0` — Matt Torrence — https://github.com/torrencem/ryu-floating-decimal
 - **same-file** 1.0.6 — `Unlicense OR MIT` — Andrew Gallant <jamslam@gmail.com> — https://github.com/BurntSushi/same-file
+- **schannel** 0.1.31 — `MIT` — Steven Fackler <sfackler@gmail.com>; Steffen Butzer <steffen.butzer@outlook.com> — https://github.com/steffengy/schannel-rs
 - **scopeguard** 1.2.0 — `MIT OR Apache-2.0` — bluss — https://github.com/bluss/scopeguard
 - **sec1** 0.8.1 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
+- **security-framework** 3.7.0 — `MIT OR Apache-2.0` — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net> — https://github.com/kornelski/rust-security-framework
+- **security-framework-sys** 2.17.0 — `MIT OR Apache-2.0` — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net> — https://github.com/kornelski/rust-security-framework
 - **semver** 1.0.28 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/semver
 - **serde** 1.0.229 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
 - **serde_core** 1.0.229 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
@@ -7647,6 +7653,7 @@ Used by:
 - const-random 0.1.18 — Tom Kaitchuck <Tom.Kaitchuck@gmail.com>
 - contextual 0.1.6 — Timothée Haudebourg <author@haudebourg.net>
 - core-foundation-sys 0.8.7 — The Servo Project Developers
+- core-foundation 0.10.1 — The Servo Project Developers
 - core-foundation 0.9.4 — The Servo Project Developers
 - crossbeam-channel 0.5.17
 - crossbeam-utils 0.8.23
@@ -7710,6 +7717,7 @@ Used by:
 - num-traits 0.2.19 — The Rust Project Developers
 - num 0.4.3 — The Rust Project Developers
 - once_cell 1.21.4 — Aleksey Kladov <aleksey.kladov@gmail.com>
+- openssl-probe 0.2.2 — Alex Crichton <alex@alexcrichton.com>
 - oxiri 0.2.11 — Tpt <thomas@pellissier-tanon.fr>
 - parking_lot 0.12.5 — Amanieu d'Antras <amanieu@gmail.com>
 - parking_lot_core 0.9.12 — Amanieu d'Antras <amanieu@gmail.com>
@@ -7736,8 +7744,11 @@ Used by:
 - rustc_version 0.4.1
 - rustix 0.38.44 — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com>
 - rustix 1.1.4 — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com>
+- rustls-native-certs 0.8.5
 - rustls 0.23.45
 - scopeguard 1.2.0 — bluss
+- security-framework-sys 2.17.0 — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net>
+- security-framework 3.7.0 — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net>
 - signal-hook-mio 0.2.5 — Michal 'vorner' Vaner <vorner@vorner.cz>; Thomas Himmelstoss <thimm@posteo.de>
 - signal-hook-registry 1.4.8 — Michal 'vorner' Vaner <vorner@vorner.cz>; Masaki Hara <ackie.h.gmai@gmail.com>
 - signal-hook 0.3.18 — Michal 'vorner' Vaner <vorner@vorner.cz>; Thomas Himmelstoss <thimm@posteo.de>
@@ -12269,6 +12280,24 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
 LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+~~~~
+
+### MIT
+
+Used by:
+
+- schannel 0.1.31 — Steven Fackler <sfackler@gmail.com>; Steffen Butzer <steffen.butzer@outlook.com>
+
+~~~~
+Copyright (c) 2015 steffengy
+Portions of `src/link.rs` copyright (c) Microsoft Corporation.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ~~~~
 
