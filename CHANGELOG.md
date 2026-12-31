@@ -14,8 +14,11 @@
   result is older than 5 seconds, and each probe has a timeout. An
   unavailable or unreachable configured backend makes readiness return 503.
   `embedding.enabled: false` and `provider: fallback` are a healthy optional
-  local service. The blackboard readiness check reports not ready when the
-  terminal lock is busy, then reads the store without holding that lock.
+  local service. Concurrent `/ready` probes share one embedding check, and a
+  probe that finishes after a hot reload does not overwrite the new service.
+  The blackboard readiness check waits briefly for the terminal lock, then
+  reads the store without holding that lock. A lock that stays busy past
+  that wait makes readiness return 503.
   Docker `HEALTHCHECK` still calls `/health`, so an empty data volume stays
   live when a remote embedding backend is absent.
 - Task create/stream JSON errors use a JSON envelope with `hint`. Unencoded

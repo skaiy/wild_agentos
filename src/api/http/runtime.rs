@@ -430,6 +430,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ready_stays_200_when_terminal_lock_is_held_only_briefly() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let saved = std::env::var("AGENTOS_DATA_DIR").ok();
+        let (router, state) = router_after_embedding_init(dir.path(), &fallback_embedding());
+        let blackboard = state.core.blackboard.clone();
+        let held = std::thread::spawn(move || {
+            let _lock = blackboard.hold_terminal_lock_for_test();
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(5));
+
+        let (status, body) = get(&router, "/ready").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["dependencies"]["blackboard"]["status"], "ready");
+        held.join().unwrap();
+
+        match saved {
+            Some(value) => std::env::set_var("AGENTOS_DATA_DIR", value),
+            None => std::env::remove_var("AGENTOS_DATA_DIR"),
+        }
+    }
+
+    #[tokio::test]
     async fn ready_is_503_when_blackboard_probe_cannot_take_the_lock() {
         let _guard = TEST_ENV_LOCK
             .lock()

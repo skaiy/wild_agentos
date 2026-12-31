@@ -52,9 +52,11 @@ cached result is older than 5 seconds, and each probe has a timeout. A
 configured backend that is unreachable, or a provider that falls back to
 unavailable, makes `/ready` return 503. Setting `embedding.enabled` to
 false, or `embedding.provider` to `fallback`, is a healthy optional local
-service and does not fail readiness. The blackboard check reports not ready
-when the terminal lock is busy, then reads the store without holding that
-lock. The healthcheck
+service and does not fail readiness. Concurrent `/ready` probes share one embedding
+check, and a probe that finishes after a hot reload does not overwrite the
+new service. The blackboard check waits briefly for the terminal lock, then
+reads the store without holding that lock. A lock that stays busy past that
+wait makes `/ready` return 503. The healthcheck
 command reads no secrets and prints no environment values. The
 `Dockerfile` `HEALTHCHECK` and `docker-compose.yml` use `/health` in exec
 form, so an empty data volume stays live when no remote embedding backend
