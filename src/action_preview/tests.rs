@@ -592,13 +592,14 @@ fn reject_requires_the_proposer_or_a_different_da() {
             &reviewer,
             &pending.proposal_id,
             &da_roles(),
-            Some("not ready"),
+            Some("  not ready  "),
         )
         .unwrap();
     assert_eq!(rejected.status, ProposalStatus::Rejected);
     assert_eq!(rejected.close_kind.as_deref(), Some("rejected"));
     assert_eq!(rejected.closed_by.as_deref(), Some("reviewer-1"));
-    assert_eq!(rejected.close_reason.as_deref(), Some("not ready"));
+    assert_eq!(rejected.close_reason.as_deref(), Some("  not ready  "));
+    assert!(rejected.decided_by.is_none());
     assert_eq!(production_count(&store, &proposer), before);
 
     let own = pending_high_risk(&engine, &proposer);
@@ -632,6 +633,70 @@ fn withdrawing_an_approved_proposal_keeps_the_approver() {
     assert_eq!(production_count(&store, &proposer), before);
     let after = engine.get(&proposer, &pending.proposal_id).unwrap();
     assert_eq!(after.status, ProposalStatus::Withdrawn);
+}
+
+#[test]
+fn reject_reason_is_stored_as_written_and_secrets_are_refused() {
+    let proposer = claims("tenant-a", "agent-1");
+    let peer = claims("tenant-a", "agent-2");
+    let (engine, store) = engine_with_seed(&proposer);
+    let pending = pending_high_risk(&engine, &proposer);
+    let refused = engine.reject(
+        &proposer,
+        &pending.proposal_id,
+        &[],
+        Some("Authorization: Bearer abc"),
+    );
+    assert!(matches!(refused, Err(PreviewError::InvalidRequest(_))));
+    let unchanged = engine.get(&proposer, &pending.proposal_id).unwrap();
+    assert_eq!(unchanged.status, ProposalStatus::PendingApproval);
+    assert!(unchanged.close_reason.is_none());
+    let branch = graph::list_triples(&store, &pending.branch_graph).unwrap();
+    assert!(!branch.is_empty());
+
+    let closed = engine
+        .reject(
+            &proposer,
+            &pending.proposal_id,
+            &[],
+            Some("  scope changed  "),
+        )
+        .unwrap();
+    assert_eq!(closed.close_reason.as_deref(), Some("  scope changed  "));
+    let visible = engine.get(&peer, &pending.proposal_id).unwrap();
+    assert_eq!(visible.close_reason.as_deref(), Some("  scope changed  "));
+}
+
+#[test]
+fn reject_fails_closed_when_the_audit_record_cannot_be_written() {
+    let proposer = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&proposer);
+    let pending = pending_high_risk(&engine, &proposer);
+    super::engine::fail_next_audit_for_test();
+    let err = engine.reject(&proposer, &pending.proposal_id, &[], None);
+    assert!(matches!(err, Err(PreviewError::Storage(_))));
+    let unchanged = engine.get(&proposer, &pending.proposal_id).unwrap();
+    assert_eq!(unchanged.status, ProposalStatus::PendingApproval);
+    let branch = graph::list_triples(&store, &pending.branch_graph).unwrap();
+    assert!(!branch.is_empty());
+}
+
+#[test]
+fn revert_keeps_the_original_decision_maker() {
+    let proposer = claims("tenant-a", "agent-1");
+    let reviewer = claims("tenant-a", "reviewer-1");
+    let reverter = claims("tenant-a", "agent-3");
+    let (engine, _) = engine_with_seed(&proposer);
+    let pending = pending_high_risk(&engine, &proposer);
+    engine
+        .approve(&reviewer, &pending.proposal_id, &da_roles())
+        .unwrap();
+    let applied = engine.apply(&reviewer, &pending.proposal_id).unwrap();
+    assert_eq!(applied.decided_by.as_deref(), Some("reviewer-1"));
+    let reverted = engine.revert(&reverter, &pending.proposal_id).unwrap();
+    assert_eq!(reverted.status, ProposalStatus::Reverted);
+    assert_eq!(reverted.decided_by.as_deref(), Some("reviewer-1"));
+    assert_eq!(reverted.reverted_by.as_deref(), Some("agent-3"));
 }
 
 #[test]

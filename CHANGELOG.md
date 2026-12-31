@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- Ontology action proposal close states are now `rejected` and `withdrawn`.
+  Clients that only recognize `rejected` must also recognize `withdrawn`.
 - Hardened claims-scoped KB retrieval: foreign KB ids now use a uniform
   not-found response, and KB ownership validation is cached and invalidated on
   vector mutations.

@@ -175,6 +175,11 @@ pub struct ProposalRecord {
     pub close_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close_reason: Option<String>,
+    /// Actor who reverted an applied proposal. Separate from `decided_by`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverted_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverted_at: Option<String>,
     pub branch_graph: String,
     pub base_fingerprint: String,
     pub statements: Vec<String>,

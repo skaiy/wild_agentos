@@ -177,6 +177,8 @@ impl ActionPreviewEngine {
             closed_at: None,
             close_kind: None,
             close_reason: None,
+            reverted_by: None,
+            reverted_at: None,
             branch_graph: branch,
             base_fingerprint: graph::fingerprint_subjects(&before, &change_set.touched_subjects()),
             statements: built
@@ -288,8 +290,17 @@ impl ActionPreviewEngine {
             )));
         }
         require_reject_authority(&record, claims, roles)?;
+        if let Some(reason) = reason {
+            if reason_looks_sensitive(reason) {
+                return Err(PreviewError::InvalidRequest(
+                    "reject reason looks like a secret".into(),
+                ));
+            }
+        }
         let withdrawn = record.actor_id == claims.actor_id();
         let close_kind = if withdrawn { "withdrawn" } else { "rejected" };
+        // Audit before dropping the branch so a failed write leaves the proposal unchanged.
+        record.audit_id = Some(self.audit(claims, &record, close_kind)?);
         let _ = graph::drop_graph(&self.store, &record.branch_graph);
         record.status = if withdrawn {
             ProposalStatus::Withdrawn
@@ -299,12 +310,8 @@ impl ActionPreviewEngine {
         record.closed_by = Some(claims.actor_id().to_string());
         record.closed_at = Some(timestamp());
         record.close_kind = Some(close_kind.to_string());
-        record.close_reason = reason
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string);
+        record.close_reason = reason.map(str::to_string);
         record.result_handle = view::render_preview(&record)?;
-        record.audit_id = self.audit_best_effort(claims, &record, close_kind)?;
         self.save_proposal(claims, &record)?;
         Ok(record)
     }
@@ -394,8 +401,8 @@ impl ActionPreviewEngine {
             )?;
             journal_written = true;
             record.status = ProposalStatus::Reverted;
-            record.decided_by = Some(claims.actor_id().to_string());
-            record.decided_at = Some(timestamp());
+            record.reverted_by = Some(claims.actor_id().to_string());
+            record.reverted_at = Some(timestamp());
             record.result_handle = view::render_preview(&record)?;
             record.audit_id = Some(self.audit(claims, &record, "reverted")?);
             self.save_proposal(claims, &record)?;
@@ -773,6 +780,25 @@ fn scope_mutex(claims: &IsolationClaims) -> Arc<Mutex<()>> {
         .entry(key)
         .or_insert_with(|| Arc::new(Mutex::new(())))
         .clone()
+}
+
+fn reason_looks_sensitive(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "authorization:",
+        "bearer ",
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "api-key",
+        "secret",
+        "token",
+        "sk-",
+        "ghp_",
+        "akia",
+    ];
+    MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
 fn timestamp() -> String {

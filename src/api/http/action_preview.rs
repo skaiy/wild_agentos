@@ -984,4 +984,111 @@ mod http_tests {
             .unwrap();
         assert_eq!(apply.status(), StatusCode::CONFLICT);
     }
+
+    #[tokio::test]
+    async fn reject_reason_is_readable_in_scope_and_secrets_return_400() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("preview_http_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _env = EnvGuard::set(&[(
+            "AGENTOS_JWT_SECRET",
+            "test-hs256-secret-at-least-32-bytes-long".into(),
+        )]);
+        let state = test_state(&tmp);
+        let proposer_claims =
+            IsolationClaims::from_verified("tenant-a", "repair", "agent-1").unwrap();
+        seed_repair_graph(&state, &proposer_claims);
+        let app = app(state);
+        let proposer = jwt("tenant-a", "agent-1");
+        let proposal_id = propose_high_risk(app.clone(), &proposer).await;
+
+        let secret = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/v1/ontology/action-proposals/{proposal_id}/reject"
+                    ))
+                    .header("authorization", format!("Bearer {proposer}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"reason":"password=hunter2"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(secret.status(), StatusCode::BAD_REQUEST);
+        let still_open = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/ontology/action-proposals/{proposal_id}"))
+                    .header("authorization", format!("Bearer {proposer}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let open_body: Value =
+            serde_json::from_slice(&to_bytes(still_open.into_body(), 1_000_000).await.unwrap())
+                .unwrap();
+        assert_eq!(open_body["status"], "pending_approval");
+        assert!(open_body.get("close_reason").is_none());
+
+        let closed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/v1/ontology/action-proposals/{proposal_id}/reject"
+                    ))
+                    .header("authorization", format!("Bearer {proposer}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"reason":"  scope changed  "}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(closed.status(), StatusCode::OK);
+        let closed_body: Value =
+            serde_json::from_slice(&to_bytes(closed.into_body(), 1_000_000).await.unwrap())
+                .unwrap();
+        assert_eq!(closed_body["close_reason"], "  scope changed  ");
+        assert!(closed_body.get("decided_by").is_none() || closed_body["decided_by"].is_null());
+
+        let peer = jwt("tenant-a", "agent-2");
+        let readable = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/ontology/action-proposals/{proposal_id}"))
+                    .header("authorization", format!("Bearer {peer}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(readable.status(), StatusCode::OK);
+        let readable_body: Value =
+            serde_json::from_slice(&to_bytes(readable.into_body(), 1_000_000).await.unwrap())
+                .unwrap();
+        assert_eq!(readable_body["close_reason"], "  scope changed  ");
+
+        let other_tenant = jwt("tenant-b", "other-actor");
+        let hidden = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/ontology/action-proposals/{proposal_id}"))
+                    .header("authorization", format!("Bearer {other_tenant}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+    }
 }

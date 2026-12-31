@@ -50,31 +50,38 @@ Apply writes the stored change set to production in one update, records a
 before/after snapshot, appends a journal entry, and writes an audit record
 through the existing action-audit provenance path. If bookkeeping fails after
 the production write, the engine applies the inverse change set so production
-does not keep a half-recorded apply. Apply, approve, and revert fail closed
-if the audit record cannot be written. Preview writes still log a provenance
-failure and continue. Reject and withdraw audit writes are best-effort: a
-provenance failure is logged and the close still succeeds.
+does not keep a half-recorded apply. Apply, approve, revert, reject, and
+withdraw fail closed if the audit record cannot be written. A failed close
+audit leaves the proposal and its branch unchanged. Preview writes still log
+a provenance failure and continue.
 
 The proposing actor may withdraw their own proposal, including one that is
 already `Approved` and not yet applied. That close is recorded as
 `withdrawn`. A different actor may reject only with the `DA` role, including
 an `Approved` proposal that has not been applied. That close is recorded as
-`rejected`. `/reject` remains the route for both actions. An optional JSON
-body may include a `reason` string. An empty body stays valid for older
-clients. Any other same-scope caller receives HTTP 403 and the proposal
-stays unchanged. Closing drops the branch and leaves production unchanged.
-The original approver stays in `decided_by`. The closer is stored in
-`closed_by`. After a withdraw or reject, apply returns HTTP 409.
+`rejected`. Close terminal states are now `rejected` and `withdrawn`. A
+client that only recognizes `rejected` must also recognize `withdrawn`.
+`/reject` remains the route for both actions. An optional JSON body may
+include a `reason` string. The reason is stored as written and is readable
+by callers in the same tenant and project. A reason that looks like a key,
+token, `Authorization` header, or password is refused with HTTP 400. An
+empty body stays valid for older clients. Any other same-scope caller
+receives HTTP 403 and the proposal stays unchanged. Closing drops the
+branch and leaves production unchanged. If the proposal was approved,
+`decided_by` stays the approver. If it was closed before approval,
+`decided_by` stays empty. The closer is stored in `closed_by`. After a
+withdraw or reject, apply returns HTTP 409.
 
 Proposal locks are held inside one process. They do not coordinate writers
 that share the same store from another process.
 
 Revert applies the inverse change set only when the touched objects still
-match the post-apply state. Otherwise it refuses with HTTP 409. If
-bookkeeping or the audit write fails after the inverse write, the engine
-restores the post-apply production state. Proposal and journal records are
-replaced in one graph update so a failed write cannot drop the previous
-record.
+match the post-apply state. Otherwise it refuses with HTTP 409. Revert
+leaves `decided_by` as the original decision maker and stores the reverting
+actor in `reverted_by`. If bookkeeping or the audit write fails after the
+inverse write, the engine restores the post-apply production state.
+Proposal and journal records are replaced in one graph update so a failed
+write cannot drop the previous record.
 
 ## Time-travel
 
@@ -148,4 +155,6 @@ live server. The printed walkthrough is:
   object types. They are not a full per-object access-control list.
 - Proposal locks are in-process only. They do not cover a store shared by
   more than one process.
-- Reject and withdraw audit writes are best-effort.
+- Close terminal states are `rejected` and `withdrawn`. Clients that only
+  know `rejected` must also recognize `withdrawn`.
+- Reject and withdraw fail closed if the audit record cannot be written.
