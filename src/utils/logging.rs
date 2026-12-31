@@ -159,8 +159,12 @@ fn field_redactors(sensitive_fields: &[String]) -> Arc<Vec<FieldRedactors>> {
             .iter()
             .filter_map(|field| {
                 let json = Regex::new(&format!(r#""{}":\s*"[^"]*""#, regex::escape(field))).ok()?;
-                let assign = Regex::new(&format!(r"{}=[^,\s\]]+", regex::escape(field))).ok()?;
-                let colon = Regex::new(&format!(r"{}:\s*[^,\s\}}]+", regex::escape(field))).ok()?;
+                // Stop at quotes so a `field=value` inside a JSON string does
+                // not consume the closing quote and break the log line.
+                let assign =
+                    Regex::new(&format!(r#"{}=[^,\s\]"']+"#, regex::escape(field))).ok()?;
+                let colon =
+                    Regex::new(&format!(r#"{}:\s*[^,\s\}}"']+"#, regex::escape(field))).ok()?;
                 Some(FieldRedactors {
                     field: field.clone(),
                     json,
@@ -180,18 +184,23 @@ pub fn sanitize_sensitive_fields(value: &str, sensitive_fields: &[String]) -> St
     }
     let mut result = value.to_string();
     for redactor in field_redactors(sensitive_fields).iter() {
-        let replacement = format!(r#""{}": "[REDACTED]""#, redactor.field);
+        // JSON object keys keep JSON syntax. Bare `field=value` and
+        // `field: value` assignments must not inject quotes, or a JSON log
+        // line whose string field contains that text becomes invalid JSON.
+        let json_replacement = format!(r#""{}": "[REDACTED]""#, redactor.field);
+        let assign_replacement = format!("{}=[REDACTED]", redactor.field);
+        let colon_replacement = format!("{}: [REDACTED]", redactor.field);
         result = redactor
             .json
-            .replace_all(&result, &replacement)
+            .replace_all(&result, &json_replacement)
             .into_owned();
         result = redactor
             .assign
-            .replace_all(&result, &replacement)
+            .replace_all(&result, &assign_replacement)
             .into_owned();
         result = redactor
             .colon
-            .replace_all(&result, &replacement)
+            .replace_all(&result, &colon_replacement)
             .into_owned();
     }
     result
@@ -348,6 +357,24 @@ mod tests {
         let input2 = r#"api_key=secret123, name=test"#;
         let sanitized2 = sanitize_sensitive_fields(input2, &sensitive);
         assert!(sanitized2.contains("[REDACTED]"));
+        assert!(!sanitized2.contains("secret123"));
+    }
+
+    #[test]
+    fn redacting_assignment_inside_json_string_keeps_the_line_parseable() {
+        let sensitive = vec!["api_key".to_string(), "password".to_string()];
+        let line = r#"{"message":"Cycle started","input":"Summarize this note. api_key=sk-liveverifydummy0123456789abcdef password=hunter2-live-verify"}"#;
+        let sanitized = sanitize_sensitive_fields(line, &sensitive);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&sanitized).expect("redacted JSON log line must stay parseable");
+        let input = parsed["input"].as_str().expect("input field");
+        assert!(
+            !input.contains("sk-liveverifydummy0123456789abcdef"),
+            "{sanitized}"
+        );
+        assert!(!input.contains("hunter2-live-verify"), "{sanitized}");
+        assert!(input.contains("api_key=[REDACTED]"), "{sanitized}");
+        assert!(input.contains("password=[REDACTED]"), "{sanitized}");
     }
 
     #[test]

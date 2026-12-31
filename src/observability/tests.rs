@@ -193,7 +193,28 @@ fn json_log_line_includes_trace_and_span_ids_after_redaction() {
     let fields = vec!["api_key".to_string()];
     let raw = r#"{"message":"llm call","api_key":"sk-abcdefghijklmnopqrstuvwxyz","trace_id":"abc","span_id":"def"}"#;
     let redacted = redact_text(raw, &fields);
-    assert!(redacted.contains("trace_id"));
-    assert!(redacted.contains("span_id"));
+    let parsed: serde_json::Value =
+        serde_json::from_str(&redacted).expect("redacted JSON log stays parseable");
+    assert_eq!(parsed["trace_id"], "abc");
+    assert_eq!(parsed["span_id"], "def");
     assert!(!redacted.contains("sk-abcdefghijklmnopqrstuvwxyz"));
+    assert_eq!(parsed["api_key"], "[REDACTED]");
+}
+
+#[test]
+fn json_log_redacts_assignment_text_without_breaking_json() {
+    let fields = vec!["api_key".to_string(), "password".to_string()];
+    let raw = r#"{"message":"Cycle started","input":"note api_key=sk-abcdefghijklmnopqrstuvwxyz password=hunter2","trace_id":"abc","span_id":"def"}"#;
+    let redacted = redact_text(raw, &fields);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&redacted).expect("assignment redaction must keep JSON parseable");
+    assert_eq!(parsed["trace_id"], "abc");
+    assert_eq!(parsed["span_id"], "def");
+    let input = parsed["input"].as_str().expect("input");
+    assert!(
+        !input.contains("sk-abcdefghijklmnopqrstuvwxyz"),
+        "{redacted}"
+    );
+    assert!(!input.contains("hunter2"), "{redacted}");
+    assert!(input.contains("[REDACTED]"), "{redacted}");
 }
