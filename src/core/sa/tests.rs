@@ -435,4 +435,103 @@ mod tests {
             "PDCA must stop after the first cycle, saw {cycle_starts} starts"
         );
     }
+
+    fn parallel_do_plan() -> ExecutionPlan {
+        ExecutionPlan {
+            plan_id: "plan_parallel_err".into(),
+            agent_sequence: vec![AgentRole::Do],
+            parallel_groups: vec![vec![AgentRole::Do, AgentRole::Do, AgentRole::Do]],
+            task_complexity: TaskComplexity::Exploratory,
+            description: "parallel missing-key agents".into(),
+            steps: vec![PlanStep {
+                step_id: "do_parallel".into(),
+                role: AgentRole::Do,
+                objective: "explore several cache designs for latency".into(),
+                expected_output: "design notes".into(),
+                dependencies: Vec::new(),
+                tools_allowed: Vec::new(),
+                success_criteria: "notes exist".into(),
+            }],
+            context_requirements: HashMap::new(),
+            success_metrics: Vec::new(),
+            max_recursion_depth: 0,
+            sub_tasks: Vec::new(),
+            dag_jsonld: None,
+            verify_first: false,
+            fallback_steps: Vec::new(),
+        }
+    }
+
+    /// Parallel agents that return `Err(llm_not_configured)` must reach the
+    /// parent result so the next PDCA cycle does not start.
+    #[tokio::test]
+    async fn parallel_agent_err_reaches_parent_and_stops_pdca() {
+        let (mut sa, _dir) = make_sa_without_llm_key(3);
+        let task_iri = "iri://task/parallel-missing-key";
+        let results = sa
+            .dispatch_agents_parallel(
+                AgentRole::Do,
+                3,
+                "explore several cache designs for latency",
+                task_iri,
+                "cycle_parallel_err",
+                2,
+                0,
+            )
+            .await
+            .expect("parallel dispatch");
+        assert_eq!(
+            results.len(),
+            3,
+            "every parallel agent result, including Err, must be kept"
+        );
+        assert!(
+            results.iter().all(|result| result.status == "failed"),
+            "a missing key must fail each parallel agent: {results:?}"
+        );
+        assert!(
+            results.iter().all(|result| {
+                result
+                    .errors
+                    .iter()
+                    .any(|error| error == "llm_not_configured")
+            }),
+            "parallel Err(llm_not_configured) must stay on each child result: {results:?}"
+        );
+
+        let five_w2h = crate::core::five_w2h::Task5W2H::new(
+            "explore several cache designs for latency",
+            "User task",
+        );
+        let parent = sa
+            .execute_plan(
+                parallel_do_plan(),
+                task_iri,
+                "explore several cache designs for latency",
+                five_w2h,
+                "iri://task/parallel-missing-key/5w2h",
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .expect("execute_plan");
+        assert_eq!(parent.status, "partial_failure");
+        assert!(
+            parent
+                .errors
+                .iter()
+                .any(|error| error == "llm_not_configured"),
+            "parent result must carry the parallel llm_not_configured class: {:?}",
+            parent.errors
+        );
+        assert!(
+            !crate::gateway::should_retry_pdca_after_failure(
+                &parent.status,
+                &parent.summary,
+                &parent.errors,
+            ),
+            "a parallel permanent failure must stop later PDCA"
+        );
+    }
 }

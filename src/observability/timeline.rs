@@ -58,6 +58,14 @@ pub struct Timeline {
     /// crash leftover that retention may remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_pid: Option<u32>,
+    /// Start time of `owner_pid`, in clock ticks. A live pid with a different
+    /// start time is a reused pid, not the original process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_start_ticks: Option<u64>,
+    /// Boot id of the process that started the timeline. A new boot means the
+    /// recorded pid cannot still be the original process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_boot_id: Option<String>,
     pub steps: Vec<TimelineStep>,
 }
 
@@ -88,9 +96,7 @@ impl TimelineStore {
     }
 
     pub fn start_invocation(&self, mut timeline: Timeline) {
-        if timeline.owner_pid.is_none() {
-            timeline.owner_pid = Some(std::process::id());
-        }
+        stamp_owner_identity(&mut timeline);
         let id = timeline.invocation_id.clone();
         {
             let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
@@ -293,8 +299,36 @@ fn timeline_still_live(timeline: &Timeline) -> bool {
     timeline_is_running(timeline) && timeline_owner_alive(timeline)
 }
 
+fn stamp_owner_identity(timeline: &mut Timeline) {
+    if timeline.owner_pid.is_none() {
+        timeline.owner_pid = Some(std::process::id());
+    }
+    if timeline.owner_start_ticks.is_none() {
+        timeline.owner_start_ticks = timeline.owner_pid.and_then(process_start_ticks);
+    }
+    if timeline.owner_boot_id.is_none() {
+        timeline.owner_boot_id = current_boot_id();
+    }
+}
+
 fn timeline_owner_alive(timeline: &Timeline) -> bool {
-    timeline.owner_pid.is_some_and(process_is_alive)
+    let Some(pid) = timeline.owner_pid else {
+        return false;
+    };
+    if !process_is_alive(pid) {
+        return false;
+    }
+    let Some(recorded_start) = timeline.owner_start_ticks else {
+        return false;
+    };
+    if process_start_ticks(pid) != Some(recorded_start) {
+        return false;
+    }
+    match (&timeline.owner_boot_id, current_boot_id()) {
+        (Some(recorded), Some(current)) => recorded == &current,
+        (None, _) => false,
+        (_, None) => true,
+    }
 }
 
 fn process_is_alive(pid: u32) -> bool {
@@ -306,6 +340,19 @@ fn process_is_alive(pid: u32) -> bool {
         return true;
     }
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+fn process_start_ticks(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.rsplit_once(')')?.1;
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+fn current_boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn timeline_file_still_live(path: &Path) -> bool {
@@ -383,6 +430,8 @@ mod tests {
             task_iri: None,
             replay_ref: id.into(),
             owner_pid: Some(std::process::id()),
+            owner_start_ticks: process_start_ticks(std::process::id()),
+            owner_boot_id: current_boot_id(),
             steps: vec![TimelineStep {
                 step_id: format!("{id}-inv"),
                 parent_step_id: None,
@@ -517,6 +566,37 @@ mod tests {
             "a crash leftover whose process is gone must follow retention"
         );
         assert!(store.load("inv_crash_old").is_none());
+    }
+
+    #[test]
+    fn retention_removes_expired_running_file_when_pid_was_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TimelineStore::from_data_dir(dir.path());
+        let mut leftover = running_timeline("inv_pid_reuse");
+        let current = leftover.owner_start_ticks.expect("current start ticks");
+        leftover.owner_start_ticks = Some(if current == 1 { 2 } else { current - 1 });
+        store.start_invocation(leftover);
+        let path = store.path_for("inv_pid_reuse");
+        let past = SystemTime::now() - TIMELINE_RETENTION - Duration::from_secs(60);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(past).unwrap();
+        drop(file);
+        store.sweep_expired();
+        assert!(
+            !path.exists(),
+            "a running leftover whose pid was reused must follow retention"
+        );
+        assert!(store.load("inv_pid_reuse").is_none());
+        store.start_invocation(running_timeline("inv_running_keep_live"));
+        let live = store.path_for("inv_running_keep_live");
+        let file = std::fs::File::options().write(true).open(&live).unwrap();
+        file.set_modified(past).unwrap();
+        drop(file);
+        store.sweep_expired();
+        assert!(
+            live.exists(),
+            "the original live process must keep its running timeline"
+        );
     }
 
     #[test]

@@ -26,6 +26,34 @@ fn carry_tracked_actions(result: &mut TaskResult, prior: &mut Option<TaskResult>
     result.tracked_actions = actions;
 }
 
+/// Keep a parallel agent's `Err`, including `llm_not_configured`, on the
+/// parent result so PDCA can stop. A dropped join is recorded as a failure
+/// instead of disappearing from the group.
+fn parallel_join_result(
+    task_iri: &str,
+    joined: Result<Result<TaskResult, CoreError>, tokio::task::JoinError>,
+) -> TaskResult {
+    match joined {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => {
+            warn!("Parallel agent failed: {}", error);
+            TaskResult::failed(
+                task_iri,
+                error.to_string(),
+                crate::gateway::recorded_error_class(&error),
+            )
+        }
+        Err(error) => {
+            warn!("Parallel agent panicked: {}", error);
+            TaskResult::failed(
+                task_iri,
+                format!("parallel agent join failed: {error}"),
+                "parallel_agent_join_failed",
+            )
+        }
+    }
+}
+
 fn collect_tracked_actions(
     prior: &Option<TaskResult>,
     results: &[TaskResult],
@@ -243,7 +271,7 @@ impl SupervisorAgent {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn dispatch_agents_parallel(
+    pub(super) async fn dispatch_agents_parallel(
         &self,
         role: AgentRole,
         count: usize,
@@ -316,11 +344,7 @@ impl SupervisorAgent {
 
         let mut results = Vec::new();
         for joined in join_all_aborting_on_drop(handles).await {
-            match joined {
-                Ok(Ok(res)) => results.push(res),
-                Ok(Err(e)) => warn!("Parallel agent failed: {}", e),
-                Err(e) => warn!("Parallel agent panicked: {}", e),
-            }
+            results.push(parallel_join_result(task_iri, joined));
         }
 
         let _ = self

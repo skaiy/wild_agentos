@@ -26,10 +26,11 @@ Use it to open the same run again from the invocation resource or the task.
 Timelines are stored under `<data_dir>/invocation_timelines/<invocation_id>.json`.
 Writes are atomic and owner-only. A timeline keeps at most 2,000 steps.
 Timelines stay in memory only up to 256 runs; older runs are read back from
-disk by invocation id. A still-running timeline whose process is alive is
+disk by invocation id. A still-running timeline whose original process is alive is
 kept even when that bound is reached, and it is not deleted just because it
-has been idle for 7 days. A running file left by a process that is gone is
-treated as finished for retention. Finished timeline files older than 7 days
+has been idle for 7 days. A running file left by a process that is gone, or
+whose pid now belongs to a different process, is treated as finished for
+retention. Finished timeline files older than 7 days
 are removed, and finished in-memory timelines older than 7 days are dropped
 with them. Reads look up one id and do not scan the directory.
 Async work reads correlation context from the current task only. A spawned
@@ -112,7 +113,8 @@ Loopback and private collector addresses remain allowed so a local or
 in-cluster collector can be used. Link-local and cloud metadata hosts are
 refused, including IPv4-mapped and IPv4-compatible IPv6, NAT64 forms,
 trailing-dot metadata names, Azure metadata `168.63.129.16`, and hostnames
-that resolve to those addresses.
+that resolve to those addresses. A hostname that does not resolve is also
+refused. Export checks and connects with the same resolved addresses.
 
 ```yaml
 observability:

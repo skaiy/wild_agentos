@@ -71,6 +71,8 @@ fn explain_finds_the_failing_tool_step() {
         task_iri: Some("iri://task_1".into()),
         replay_ref: "inv_walkthrough iri://task_1".into(),
         owner_pid: None,
+        owner_start_ticks: None,
+        owner_boot_id: None,
         steps: vec![
             sample_step("invocation", "invocation", "error", Some("task_failed")),
             sample_step("llm", "demo-model", "ok", None),
@@ -103,6 +105,8 @@ fn docs_35_walkthrough_finds_failing_step() {
         task_iri: None,
         replay_ref: "inv_docs35".into(),
         owner_pid: None,
+        owner_start_ticks: None,
+        owner_boot_id: None,
         steps: vec![
             sample_step("plan", "plan", "ok", None),
             sample_step("llm", "demo-model", "ok", None),
@@ -483,6 +487,18 @@ fn otlp_endpoint_refuses_link_local_and_metadata_hosts() {
     assert!(otlp::normalize_endpoint("http://localhost:4318").is_ok());
     assert!(otlp::normalize_endpoint("http://[::1]:4318").is_ok());
     assert!(otlp::normalize_endpoint("http://192.168.1.20:4318").is_ok());
+    let unresolved =
+        otlp::resolved_otlp_addrs_from_lookup(Err(std::io::Error::other("dns lookup failed")))
+            .expect_err("failed lookup");
+    assert!(unresolved.contains("could not be resolved"), "{unresolved}");
+    let empty = otlp::resolved_otlp_addrs_from_lookup(Ok(Vec::new())).expect_err("empty lookup");
+    assert!(empty.contains("could not be resolved"), "{empty}");
+    let pinned =
+        otlp::resolved_otlp_addrs("http://localhost:4318/v1/traces").expect("localhost collector");
+    assert!(
+        !pinned.is_empty() && pinned.iter().all(|addr| addr.ip().is_loopback()),
+        "localhost must resolve to the addresses export will pin: {pinned:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

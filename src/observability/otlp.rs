@@ -85,7 +85,7 @@ impl OtlpExporter {
     }
 
     fn export_blocking(&self, batch: Vec<TimelineStep>) {
-        let Some(client) = self.client.clone() else {
+        let Some(stored_client) = self.client.clone() else {
             return;
         };
         let endpoint = self.endpoint.clone();
@@ -101,10 +101,26 @@ impl OtlpExporter {
                 Err(_) => return,
             };
             runtime.block_on(async move {
-                if refuse_unsafe_otlp_host(&endpoint).is_err() {
-                    tracing::warn!("otlp export refused a metadata or link-local collector");
-                    return;
-                }
+                let target = match resolve_otlp_target(&endpoint) {
+                    Ok(target) => target,
+                    Err(error) => {
+                        tracing::warn!(error = %error, "otlp export refused the collector");
+                        return;
+                    }
+                };
+                // Hostname collectors must connect to the addresses just
+                // checked. A second lookup could land on a different host.
+                let client = if target.host.parse::<std::net::IpAddr>().is_ok() {
+                    stored_client
+                } else {
+                    match pinned_production_client(timeout, &target.host, &target.addrs) {
+                        Ok(client) => client,
+                        Err(error) => {
+                            tracing::warn!(error = %error, "otlp export could not pin the collector");
+                            return;
+                        }
+                    }
+                };
                 match client
                     .post(&endpoint)
                     .timeout(timeout)
@@ -130,13 +146,30 @@ impl OtlpExporter {
 }
 
 fn production_client(timeout: Duration) -> Result<reqwest::Client, String> {
+    production_client_builder(timeout)
+        .build()
+        .map_err(|e| format!("otlp client: {e}"))
+}
+
+fn production_client_builder(timeout: Duration) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .timeout(timeout)
         .use_rustls_tls()
         // A collector redirect must not send telemetry to another host.
         .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("otlp client: {e}"))
+}
+
+/// Client that connects only to the addresses already checked for this export.
+fn pinned_production_client(
+    timeout: Duration,
+    host: &str,
+    addrs: &[std::net::SocketAddr],
+) -> Result<reqwest::Client, String> {
+    let mut builder = production_client_builder(timeout);
+    if host.parse::<std::net::IpAddr>().is_err() {
+        builder = builder.resolve_to_addrs(host, addrs);
+    }
+    builder.build().map_err(|e| format!("otlp client: {e}"))
 }
 
 pub(crate) fn normalize_endpoint(raw: &str) -> Result<String, String> {
@@ -147,7 +180,7 @@ pub(crate) fn normalize_endpoint(raw: &str) -> Result<String, String> {
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return Err("observability.otlp.endpoint must be an http(s) URL".to_string());
     }
-    refuse_unsafe_otlp_host(trimmed)?;
+    resolve_otlp_target(trimmed)?;
     if trimmed.ends_with("/v1/traces") {
         Ok(trimmed.to_string())
     } else {
@@ -155,18 +188,21 @@ pub(crate) fn normalize_endpoint(raw: &str) -> Result<String, String> {
     }
 }
 
+/// One resolved collector target. Export connects only to these addresses.
+struct ResolvedOtlpTarget {
+    host: String,
+    addrs: Vec<std::net::SocketAddr>,
+}
+
 /// Loopback and private collectors stay allowed. Link-local and cloud
 /// metadata hosts are refused, including mapped, compatible, and NAT64 forms.
-fn refuse_unsafe_otlp_host(endpoint: &str) -> Result<(), String> {
+/// A hostname that does not resolve is refused.
+fn resolve_otlp_target(endpoint: &str) -> Result<ResolvedOtlpTarget, String> {
     let url = reqwest::Url::parse(endpoint)
         .map_err(|_| "observability.otlp.endpoint must be an http(s) URL".to_string())?;
     let Some(host) = url.host_str() else {
         return Err("observability.otlp.endpoint must include a host".to_string());
     };
-    refuse_unsafe_otlp_host_name(host)
-}
-
-fn refuse_unsafe_otlp_host_name(host: &str) -> Result<(), String> {
     let host = host.trim_matches(|c| c == '[' || c == ']');
     let host = host.trim_end_matches('.');
     let lowered = host.to_ascii_lowercase();
@@ -178,13 +214,33 @@ fn refuse_unsafe_otlp_host_name(host: &str) -> Result<(), String> {
             "observability.otlp.endpoint must not use a link-local or metadata host".to_string(),
         );
     }
+    let port = url.port_or_known_default().unwrap_or(80);
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return refuse_unsafe_otlp_addrs(std::iter::once(ip));
+        refuse_unsafe_otlp_addrs(std::iter::once(ip))?;
+        return Ok(ResolvedOtlpTarget {
+            host: host.to_string(),
+            addrs: vec![std::net::SocketAddr::new(ip, port)],
+        });
     }
-    if let Ok(addrs) = (host, 0).to_socket_addrs() {
-        refuse_unsafe_otlp_addrs(addrs.map(|addr| addr.ip()))?;
+    let addrs = collect_resolved_otlp_addrs((host, port).to_socket_addrs())?;
+    refuse_unsafe_otlp_addrs(addrs.iter().map(|addr| addr.ip()))?;
+    Ok(ResolvedOtlpTarget {
+        host: lowered,
+        addrs,
+    })
+}
+
+fn collect_resolved_otlp_addrs(
+    lookup: std::io::Result<impl IntoIterator<Item = std::net::SocketAddr>>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let addrs: Vec<std::net::SocketAddr> = lookup
+        .map_err(|_| "observability.otlp.endpoint could not be resolved".to_string())?
+        .into_iter()
+        .collect();
+    if addrs.is_empty() {
+        return Err("observability.otlp.endpoint could not be resolved".to_string());
     }
-    Ok(())
+    Ok(addrs)
 }
 
 fn refuse_unsafe_otlp_addrs(
@@ -238,6 +294,18 @@ fn is_link_local_or_metadata_ip(ip: std::net::IpAddr) -> bool {
 #[cfg(test)]
 pub(crate) fn refuse_otlp_resolved_addrs(addrs: &[std::net::IpAddr]) -> Result<(), String> {
     refuse_unsafe_otlp_addrs(addrs.iter().copied())
+}
+
+#[cfg(test)]
+pub(crate) fn resolved_otlp_addrs(endpoint: &str) -> Result<Vec<std::net::SocketAddr>, String> {
+    resolve_otlp_target(endpoint).map(|target| target.addrs)
+}
+
+#[cfg(test)]
+pub(crate) fn resolved_otlp_addrs_from_lookup(
+    lookup: std::io::Result<Vec<std::net::SocketAddr>>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    collect_resolved_otlp_addrs(lookup)
 }
 
 /// Encode finished steps as an OTLP/HTTP JSON ExportTraceServiceRequest.

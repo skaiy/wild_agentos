@@ -41,6 +41,8 @@ impl InvocationGuard {
             task_iri: None,
             replay_ref: invocation_id.to_string(),
             owner_pid: Some(std::process::id()),
+            owner_start_ticks: None,
+            owner_boot_id: None,
             steps: Vec::new(),
         });
         let step = start_step(
