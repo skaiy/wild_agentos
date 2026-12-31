@@ -21,8 +21,7 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 glob = { workspace = true }
 tempfile = { workspace = true }
-# openssl-sys 是 transitive dep via reqwest→native-tls（async-openai/jsonschema 引入）
-# CI 中手动预编译 musl OpenSSL + OPENSSL_DIR，不使用 openssl-src（它无法正确交叉编译 musl）
+# Workspace HTTP uses reqwest with rustls. native-tls / openssl-sys stay out of the graph.
 
 rustyline = "14"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
