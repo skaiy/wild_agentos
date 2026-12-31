@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
 import errno
 import os
 import stat
@@ -11,6 +13,16 @@ import time
 from pathlib import Path
 
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+RENAME_NOREPLACE = 1
+_LIBC = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+_LIBC.renameat2.argtypes = [
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_uint,
+]
+_LIBC.renameat2.restype = ctypes.c_int
 
 
 def strip_trailing_slashes(raw: str) -> str:
@@ -75,6 +87,27 @@ def constrain_target_output_dir(repo_root: Path, raw: str) -> Path:
     return repo_root.joinpath(*parts)
 
 
+def entry_exists(parent_fd: int, name: str) -> bool:
+    try:
+        os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def rename_noreplace(parent_fd: int, source: str, destination: str) -> None:
+    rc = _LIBC.renameat2(
+        parent_fd,
+        os.fsencode(source),
+        parent_fd,
+        os.fsencode(destination),
+        RENAME_NOREPLACE,
+    )
+    if rc != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
 def remove_at(parent_fd: int, name: str) -> None:
     info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
@@ -107,9 +140,20 @@ def delete_output_dir(repo_root: Path, raw: str) -> None:
             return
         if stat.S_ISLNK(info.st_mode):
             raise ValueError("output path must not contain a symlink")
-        temporary = f".perf-delete-{os.getpid()}-{time.time_ns()}"
-        os.rename(name, temporary, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-        remove_at(parent_fd, temporary)
+        for attempt in range(32):
+            temporary = f".perf-delete-{os.getpid()}-{time.time_ns()}-{attempt}"
+            if entry_exists(parent_fd, temporary):
+                continue
+            try:
+                rename_noreplace(parent_fd, name, temporary)
+            except OSError as error:
+                if error.errno == errno.EEXIST:
+                    continue
+                raise
+            remove_at(parent_fd, temporary)
+            break
+        else:
+            raise ValueError("could not allocate a unique delete name")
     finally:
         close_fds(fds)
 

@@ -123,6 +123,40 @@ python3 "$repo_root/scripts/require_target_output_dir.py" --delete \
   "$repo_root" "target/perf-gate-via-rootlink"
 rm -rf -- "$root_link_parent"
 
+python3 - "$repo_root" "$sentinel/keep" <<'PY'
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+sentinel = Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location(
+    "require_target_output_dir",
+    repo / "scripts" / "require_target_output_dir.py",
+)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+fixed_ns = 1_700_000_000_000_000_000
+module.time.time_ns = lambda: fixed_ns
+collision = repo / "target" / f".perf-delete-{os.getpid()}-{fixed_ns}-0"
+source = repo / "target" / "perf-gate-noreplace"
+collision.mkdir()
+(collision / "keep").write_text("keep\n")
+source.mkdir()
+(source / "gone").write_text("gone\n")
+module.delete_output_dir(repo, "target/perf-gate-noreplace")
+if source.exists():
+    raise SystemExit("delete left the output directory in place")
+if not collision.is_dir() or (collision / "keep").read_text() != "keep\n":
+    raise SystemExit("delete replaced or removed the existing temporary directory")
+if not sentinel.is_file():
+    raise SystemExit("delete collision test removed the external sentinel")
+(collision / "keep").unlink()
+collision.rmdir()
+PY
+
 python3 - "$repo_root" <<'PY'
 import json, subprocess, sys, tempfile
 from pathlib import Path
