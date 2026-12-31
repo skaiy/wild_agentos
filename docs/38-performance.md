@@ -33,17 +33,21 @@ The path must be relative, must not contain `..`, must not contain a symlink
 on `target/` or any later component, and must stay below the repository
 `target/` directory. Trailing slashes are stripped before that check.
 Absolute paths and values such as `target/../../x` are rejected before any
-deletion. Deletion opens the repository root and each path component with
-`openat` and `O_NOFOLLOW | O_DIRECTORY`, then renames and removes the target
-subdirectory through that directory file descriptor. The same rule applies to
+deletion. The repository root is resolved to its real path first. Deletion then opens
+that real root and each path component with `openat` and
+`O_NOFOLLOW | O_DIRECTORY`, and renames and removes the target subdirectory
+through that directory file descriptor. A symlink that points at the
+repository root itself is allowed. Symlinks outside the repository and inside
+`target/` are still rejected. The same rule applies to
 `runtime-perf-bench --output`.
 Set `AGENTOS_PERF_SERVER_BIN` to point at an already built
 `wild-agent-os-core` binary.
 
 `./scripts/test_perf_gates.sh` checks that `target/../../x`, symlink paths,
-and trailing-slash escapes combined with symlinks are rejected, and that a
-report missing a latency field or containing NaN or a negative value fails
-the CI gate.
+and trailing-slash escapes combined with symlinks are rejected, that invoking
+through a symlink to the repository root still succeeds, and that a report
+missing a latency field or containing NaN or a negative value fails the CI
+gate.
 
 The existing graph Criterion bench is:
 

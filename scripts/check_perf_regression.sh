@@ -4,7 +4,7 @@
 # historical baseline. See docs/38-performance.md.
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$repo_root"
 
 # The Rust workflow builds a debug server (`cargo build --locked --workspace`).

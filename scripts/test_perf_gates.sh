@@ -2,7 +2,7 @@
 # Proves the runtime benchmark gates reject path escape and invalid latency fields.
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$repo_root"
 mkdir -p target
 
@@ -94,6 +94,34 @@ rm -f -- target
 mv -- "$target_backup_parent/target-backup" target
 rm -rf -- "$target_backup_parent"
 target_backup_parent=""
+
+root_link_parent="$(mktemp -d)"
+ln -s "$repo_root" "$root_link_parent/repo"
+if ! python3 "$root_link_parent/repo/scripts/require_target_output_dir.py" \
+  "$root_link_parent/repo" "target/perf-gate-via-rootlink" \
+  >"$selfcheck_out" 2>"$selfcheck_err"; then
+  rm -rf -- "$root_link_parent"
+  fail "invocation through a repository-root symlink was rejected"
+fi
+server_bin=""
+if [[ -x "$repo_root/target/debug/wild-agent-os-core" ]]; then
+  server_bin="$repo_root/target/debug/wild-agent-os-core"
+elif [[ -x "$repo_root/target/release/wild-agent-os-core" ]]; then
+  server_bin="$repo_root/target/release/wild-agent-os-core"
+fi
+if [[ -n "$server_bin" ]]; then
+  if ! RUNTIME_BENCH_OUTPUT_DIR="target/perf-gate-via-rootlink" \
+    AGENTOS_PERF_SERVER_BIN="$server_bin" \
+    "$root_link_parent/repo/scripts/bench_runtime.sh" --micro \
+    >"$selfcheck_out" 2>"$selfcheck_err"; then
+    rm -rf -- "$root_link_parent"
+    fail "bench_runtime.sh failed when invoked through a repository-root symlink"
+  fi
+fi
+[[ -f "$sentinel/keep" ]] || fail "repository-root symlink invocation deleted the external sentinel"
+python3 "$repo_root/scripts/require_target_output_dir.py" --delete \
+  "$repo_root" "target/perf-gate-via-rootlink"
+rm -rf -- "$root_link_parent"
 
 python3 - "$repo_root" <<'PY'
 import json, subprocess, sys, tempfile

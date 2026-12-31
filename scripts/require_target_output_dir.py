@@ -63,7 +63,12 @@ def walk_existing_dirs(repo_root: Path, parts: tuple[str, ...]) -> list[int]:
         raise
 
 
+def real_repo_root(repo_root: Path) -> Path:
+    return repo_root.resolve()
+
+
 def constrain_target_output_dir(repo_root: Path, raw: str) -> Path:
+    repo_root = real_repo_root(repo_root)
     parts = checked_parts(raw)
     fds = walk_existing_dirs(repo_root, parts)
     close_fds(fds)
@@ -85,6 +90,7 @@ def remove_at(parent_fd: int, name: str) -> None:
 
 
 def delete_output_dir(repo_root: Path, raw: str) -> None:
+    repo_root = real_repo_root(repo_root)
     parts = checked_parts(raw)
     fds = [open_dir_nofollow(None, repo_root)]
     try:
