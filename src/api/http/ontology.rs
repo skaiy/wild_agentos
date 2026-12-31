@@ -5913,6 +5913,143 @@ mod ontology_crud_tests {
     }
 
     #[tokio::test]
+    async fn interface_action_without_target_requires_implementer_and_does_not_write() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_ifacenotgt_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let claims =
+            IsolationClaims::from_verified("tenant-a", "repair", "ontology-tester").unwrap();
+        let kg = KnowledgeGraphStore::with_shared_store(state.kg_store.clone()).unwrap();
+        kg.update_for_claims(
+            &claims,
+            &ClaimsGraphUpdate::insert_data(format!(
+                "<{}> a <{}> .",
+                ev_instance_iri("FaultCode", "P0A80"),
+                ev_term_iri("FaultCode"),
+            )),
+        )
+        .unwrap();
+        let token = test_jwt("tenant-a");
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/actions/:id/invoke",
+                post(invoke_action_handler),
+            )
+            .with_state(state.clone());
+        let post_json = |uri: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let created = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/action-types",
+                json!({
+                    "id": "TagDiagnosable",
+                    "iri": "https://agentos.ontology/ev/action/TagDiagnosable",
+                    "label": "Tag diagnosable",
+                    "description": "interface-targeted fixture",
+                    "applies_to": "Diagnosable",
+                    "parameters": [],
+                    "preconditions": [],
+                    "side_effects": [],
+                    "icon": "Zap"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let snapshot = |kg: &KnowledgeGraphStore| {
+            let mut rows = kg
+                .query_sparql_for_claims(&claims, "SELECT ?s ?p ?o WHERE { ?s ?p ?o }")
+                .unwrap()
+                .into_iter()
+                .map(|row| row.to_string())
+                .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        let before = snapshot(&kg);
+        assert!(
+            !before.is_empty(),
+            "fixture instance must be present before invoke"
+        );
+
+        let wrong = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({ "dry_run": false, "object_type": "Vehicle" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            wrong.status(),
+            StatusCode::BAD_REQUEST,
+            "interface action without target must still require an implementing object_type"
+        );
+        let wrong_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(wrong.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            wrong_body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("does not implement"),
+            "non-implementer object_type should be rejected, got: {wrong_body}"
+        );
+        assert_eq!(
+            snapshot(&kg),
+            before,
+            "rejected interface invoke without target must not write the claims graph"
+        );
+
+        let allowed = app
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({ "dry_run": false, "object_type": "FaultCode" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            allowed.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "implementing object_type without target should stop at the executable check"
+        );
+        let allowed_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(allowed.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(allowed_body["reason"], "custom_action_not_executable");
+        assert_eq!(
+            snapshot(&kg),
+            before,
+            "custom interface invoke without target must not write the claims graph"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
     async fn golden_action_dry_run_and_guardrail_contract() {
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let fixture: Value =

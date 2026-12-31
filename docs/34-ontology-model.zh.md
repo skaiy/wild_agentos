@@ -78,9 +78,11 @@
 
 动作可以把 `applies_to` 设为接口。此时 invoke 需要 `object_type` 指出一个实现方。
 `resolve_action_object_type` 是共享检查：该类型必须实现该接口，包括通过
-`extends` 间接实现。若同时提供 `target`，`object_type` 必须与已存实例类型一致，
-否则 invoke 返回 HTTP 400。接口动作上的对象属性条件必须引用该接口声明的属性。
-目标实例读不到时，这些条件整体失败关闭，即使嵌在 `not` 下也不会被当成满足。
+`extends` 间接实现。即使省略 `target`，也会做这项实现方检查。若同时提供
+`target`，`object_type` 必须与已存实例类型一致，否则 invoke 返回 HTTP 400。
+通过这些检查的自定义接口动作仍返回 HTTP 422，并且不会写入。接口动作上的对象
+属性条件必须引用该接口声明的属性。目标实例读不到时，这些条件整体失败关闭，
+即使嵌在 `not` 下也不会被当成满足。
 
 ### 本体权限
 
@@ -88,8 +90,12 @@
 空列表保持原先仅 claims 的契约。设置了 `edit_roles` 时，类型 upsert、类型删除、
 覆盖已有对象类型的草稿提升，以及动作 invoke 需要其中之一或 `PLATFORM_ADMIN`。
 这些检查若读定义失败则返回 HTTP 500。草稿提升在草稿省略 `permissions` 时保留
-已有权限。`view_roles` 会被存储并校验；
-`GET /api/v1/ontology/types` 目前仍返回完整目录，因为该路由尚未鉴权。
+已有权限。`view_roles` 会被存储并校验，目前不生效。
+`GET /api/v1/ontology/types` 不鉴权：全局类型定义可被未认证读取，包含角色名和
+条件比较值，不含租户实例数据。
+
+本体类型定义存放在全局固定的 domain 键（`ONT_DOMAIN`）下。该目录在租户之间
+共享，不按租户分开。运行时实例数据仍在租户 claims 图上。
 
 自由文本 `preconditions` 仍是说明文字。对象是否存在仍由现有动作处理器检查。
 
@@ -116,8 +122,8 @@ EV 维修示例包新增 `ontology/schema.json` 与 `package.ontology_schema`。
 
 - 函数仍是声明，没有隔离的函数运行时。
 - 本体权限是类型级角色列表，还不是 Foundry 风格的项目角色、标记或实例 ACL。
-  `GET /api/v1/ontology/types` 不按 `view_roles` 过滤。运行时数据访问继续使用
-  已验证的隔离 claims。
+  `GET /api/v1/ontology/types` 不按 `view_roles` 过滤，并且仍不鉴权。运行时数据
+  访问继续使用已验证的隔离 claims。
 - 以接口为目标的动作每次 invoke 解析一个具体实现方，尚不会对全部实现方扇出。
 - 当前用户组按已验证身份上的角色建模，没有独立的用户组目录。
 - 本体分支与提案不在本文实现范围内。

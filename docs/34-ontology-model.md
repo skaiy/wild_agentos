@@ -88,8 +88,10 @@ action is not yet executable. Preview workflows can call
 An action may set `applies_to` to an interface. Invoke then requires
 `object_type` naming an implementer. `resolve_action_object_type` is the shared
 check: the named type must implement the interface, including through
-`extends`. When `target` is also present, `object_type` must match the stored
-instance type or invoke returns HTTP 400. Object-property criteria on an
+`extends`. That implementer check runs even when `target` is omitted. When
+`target` is also present, `object_type` must match the stored instance type or
+invoke returns HTTP 400. A custom interface action that passes those checks
+still returns HTTP 422 and does not write. Object-property criteria on an
 interface action must name a property declared by that interface. If the target
 instance cannot be loaded, those criteria fail closed even when nested under
 `not`.
@@ -102,9 +104,14 @@ When `edit_roles` is set, type upsert, type delete, draft promotion that
 overwrites an existing object type, and action invoke require one of those
 roles or `PLATFORM_ADMIN`. A definition read failure during those checks
 returns HTTP 500. Draft promotion keeps existing `permissions` when the draft
-omits them. `view_roles` is stored and validated; `GET
-/api/v1/ontology/types` still returns the full catalog because that route is
-unauthenticated today.
+omits them. `view_roles` is stored and validated and does not take effect.
+`GET /api/v1/ontology/types` is unauthenticated: global type definitions can be
+read without credentials, including role names and criterion comparison values.
+That catalog does not include tenant instance data.
+
+Ontology type definitions are stored under a globally fixed domain key
+(`ONT_DOMAIN`). The catalog is shared across tenants and is not partitioned
+per tenant. Runtime instance data stays on tenant claims graphs.
 
 Free-text `preconditions` remain descriptive. Runtime object-existence checks
 stay in the existing action handlers.
@@ -139,8 +146,8 @@ file so the new model is visible in CI.
 - Functions are still declarations; there is no isolated function runtime.
 - Ontology permissions are type-level role lists, not Foundry-style project
   roles, markings, or instance ACLs. `GET /api/v1/ontology/types` does not
-  filter by `view_roles`. Runtime data access continues to use verified
-  isolation claims.
+  filter by `view_roles` and remains unauthenticated. Runtime data access
+  continues to use verified isolation claims.
 - Interface-targeted actions resolve one concrete implementer per invoke; they
   do not yet fan out across every implementer.
 - Current-user groups are modeled as roles on the verified identity, not as a
