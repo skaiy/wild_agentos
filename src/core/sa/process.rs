@@ -96,11 +96,17 @@ impl SupervisorAgent {
 
         let mut five_w2h = self.extract_5w2h_from_input(user_input).await;
         if crate::observability::permanent_llm_config_error_seen() {
-            return Ok(TaskResult::failed(
-                task_iri,
-                "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped",
-                "llm_not_configured",
-            ));
+            return self
+                .finish_unsuccessful_task(
+                    task_iri,
+                    TaskResult::failed(
+                        task_iri,
+                        "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped",
+                        "llm_not_configured",
+                    ),
+                    false,
+                )
+                .await;
         }
         let task_id = task_iri
             .strip_prefix("iri://task/")
@@ -196,11 +202,17 @@ impl SupervisorAgent {
                 .await
         };
         if crate::observability::permanent_llm_config_error_seen() {
-            return Ok(TaskResult::failed(
-                task_iri,
-                "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped",
-                "llm_not_configured",
-            ));
+            return self
+                .finish_unsuccessful_task(
+                    task_iri,
+                    TaskResult::failed(
+                        task_iri,
+                        "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped",
+                        "llm_not_configured",
+                    ),
+                    false,
+                )
+                .await;
         }
 
         // ── Verify-first optimization ──
@@ -385,6 +397,7 @@ impl SupervisorAgent {
         };
         let mut cycle_feedback: Option<String> = None;
         let mut final_result: Option<TaskResult> = None;
+        let mut verify_still_needs_execution = false;
 
         for cycle_num in 0..max_cycles {
             // Each PDCA cycle is its own checkpoint. A cancel observed
@@ -456,7 +469,7 @@ impl SupervisorAgent {
                     ctx.resumed_pdca_steps.clone(),
                 )
                 .await?;
-            if result.status == "cancelled" {
+            if result.status == "cancelled" || result.status == "canceled" {
                 return Ok(result);
             }
 
@@ -470,6 +483,11 @@ impl SupervisorAgent {
             if plan.verify_first && cycle_num == 0 {
                 super::record_verify_gate(needs_execution_after_verify);
             }
+            if needs_execution_after_verify {
+                verify_still_needs_execution = true;
+            } else if crate::core::terminal_status::is_success_status(&result.status) {
+                verify_still_needs_execution = false;
+            }
 
             if !crate::gateway::should_retry_pdca_after_failure(
                 &result.status,
@@ -481,7 +499,8 @@ impl SupervisorAgent {
                     cycle_num = cycle_num + 1,
                     "PDCA stopped after a permanent LLM configuration error"
                 );
-                return Ok(result);
+                final_result = Some(result);
+                break;
             }
 
             if result.status == "success" && !needs_execution_after_verify {
@@ -509,21 +528,40 @@ impl SupervisorAgent {
                 return Ok(result);
             }
 
+            let evidence = format!(
+                "{} {} {}",
+                result.status,
+                result.summary,
+                result.errors.join(" ")
+            );
+            let non_retryable = crate::core::terminal_status::is_non_retryable_error(&evidence);
             let last_cycle = cycle_num + 1 >= max_cycles;
-            if last_cycle {
-                info!(task_iri = %task_iri, cycle_num = cycle_num + 1, "All PDCA cycles exhausted");
-                self.emit_sa_thought(
-                    task_iri,
-                    &format!(
-                        "⚠️ All {} PDCA cycles completed without full pass — returning last result",
-                        max_cycles
-                    ),
-                    "pdca_cycles_exhausted",
-                )
-                .await;
+            if last_cycle || non_retryable {
+                if non_retryable {
+                    info!(
+                        task_iri = %task_iri,
+                        cycle_num = cycle_num + 1,
+                        error_class = crate::core::terminal_status::classify_error_text(&evidence),
+                        "PDCA stopped on a non-retryable failure"
+                    );
+                } else {
+                    info!(task_iri = %task_iri, cycle_num = cycle_num + 1, "All PDCA cycles exhausted");
+                    self.emit_sa_thought(
+                        task_iri,
+                        &format!(
+                            "⚠️ All {} PDCA cycles completed without full pass — returning last result",
+                            max_cycles
+                        ),
+                        "pdca_cycles_exhausted",
+                    )
+                    .await;
+                }
                 final_result = Some(result);
                 break;
             }
+
+            let backoff_ms = 200u64.saturating_mul(1u64 << cycle_num.min(4));
+            tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
 
             cycle_feedback = Some(format!(
                 "PDCA Cycle #{} result:\nStatus: {}\n\nAA Evaluation:\n{}\n\n---\nPlease analyze the issues above and create an improved approach.",
@@ -532,20 +570,7 @@ impl SupervisorAgent {
             final_result = Some(result);
         }
 
-        if let Some(scheduler) = &self.scheduler {
-            if let Err(error) = scheduler
-                .on_task_complete(task_iri, &self.runner.l0_store)
-                .await
-            {
-                warn!(
-                    task_iri = %task_iri,
-                    error = %error,
-                    "Scheduler completion handling failed"
-                );
-                return Err(error);
-            }
-        }
-        Ok(final_result.unwrap_or_else(|| TaskResult {
+        let result = final_result.unwrap_or_else(|| TaskResult {
             task_iri: task_iri.to_string(),
             status: "failed".to_string(),
             verdict: None,
@@ -559,7 +584,70 @@ impl SupervisorAgent {
             five_w2h_updates: None,
             tracked_actions: Vec::new(),
             archive_iri: None,
-        }))
+        });
+        self.finish_unsuccessful_task(task_iri, result, verify_still_needs_execution)
+            .await
+    }
+
+    /// Close a finished run that did not succeed, including a permanent LLM
+    /// configuration stop. The task record is archived `failed` before the
+    /// working subtree is released.
+    async fn finish_unsuccessful_task(
+        &self,
+        task_iri: &str,
+        mut result: TaskResult,
+        verify_still_needs_execution: bool,
+    ) -> Result<TaskResult, CoreError> {
+        if verify_still_needs_execution
+            && crate::core::terminal_status::is_success_status(&result.status)
+        {
+            result.status = "failed".to_string();
+            result.summary = if result.summary.trim().is_empty() {
+                "Verify-first required execution and no later cycle completed".to_string()
+            } else {
+                format!(
+                    "Verify-first required execution and no later cycle completed: {}",
+                    result.summary
+                )
+            };
+        }
+        if !crate::core::terminal_status::is_success_status(&result.status) {
+            let evidence = format!("{} {}", result.status, result.summary);
+            let error_class = crate::core::terminal_status::error_class_for_result(
+                &result.status,
+                &result.summary,
+            )
+            .unwrap_or("task_failed");
+            if result.status != "cancelled" && result.status != "canceled" {
+                result.status = "failed".to_string();
+            }
+            if !result.errors.iter().any(|item| item == error_class) {
+                result.errors.push(error_class.to_string());
+            }
+            if result.summary.trim().is_empty() {
+                result.summary = format!("Task failed ({error_class})");
+            }
+            if let Some(scheduler) = &self.scheduler {
+                if let Err(error) = scheduler
+                    .on_task_failed(
+                        task_iri,
+                        &self.runner.l0_store,
+                        &result.summary,
+                        error_class,
+                    )
+                    .await
+                {
+                    warn!(
+                        task_iri = %task_iri,
+                        error = %error,
+                        "Scheduler failure handling failed"
+                    );
+                    return Err(error);
+                }
+            }
+            let _ = evidence;
+        }
+        Ok(result)
     }
 
     /// 从 blackboard 中的任务节点提取 HTTP 层写入的 user_id 与 tenant_id。

@@ -649,11 +649,14 @@ impl UnifiedGateway {
         Self::ensure_outbound_api_key(api_key)?;
 
         let mut last_error = None;
+        let mut next_delay: Option<Duration> = None;
 
         for attempt in 0..=self.max_retries {
             if attempt > 0 {
-                let backoff = Duration::from_millis(self.retry_base_ms * u64::pow(2, attempt - 1));
-                tokio::time::sleep(backoff).await;
+                let backoff = next_delay.take().unwrap_or_else(|| {
+                    Duration::from_millis(self.retry_base_ms * u64::pow(2, attempt - 1))
+                });
+                tokio::time::sleep(backoff.min(Duration::from_secs(30))).await;
                 debug!(attempt, "Retrying LLM API call");
             }
 
@@ -672,16 +675,16 @@ impl UnifiedGateway {
                         let response_text = match resp.text().await {
                             Ok(t) => t,
                             Err(e) => {
-                                // A 2xx may still have been billed: count it.
+                                // The upstream call already completed. Meter once
+                                // and do not retry: a retry would bill again.
                                 self.record_call_usage(
                                     body["model"].as_str().unwrap_or_default(),
                                     None,
                                 );
                                 warn!(error = %e, "Failed to read LLM response body");
-                                last_error = Some(CoreError::Internal {
+                                return Err(CoreError::Internal {
                                     message: format!("Failed to read response body: {}", e),
                                 });
-                                continue;
                             }
                         };
                         let json: Value = match serde_json::from_str(&response_text) {
@@ -692,18 +695,17 @@ impl UnifiedGateway {
                                     None,
                                 );
                                 warn!(error = %e, response_len = response_text.len(), "Failed to parse LLM response");
-                                last_error = Some(CoreError::Internal {
+                                return Err(CoreError::Internal {
                                     message: format!(
                                         "Failed to parse LLM response: {} (response length: {})",
                                         e,
                                         response_text.len()
                                     ),
                                 });
-                                continue;
                             }
                         };
-                        // Metered before conversion, so a 2xx body that fails
-                        // to convert (and is retried) is still counted.
+                        // Meter the completed 2xx once. Conversion failure is
+                        // not retried, so usage is not counted twice.
                         self.record_call_usage(
                             body["model"].as_str().unwrap_or_default(),
                             Some(&json),
@@ -719,10 +721,16 @@ impl UnifiedGateway {
                             }
                             Err(e) => {
                                 warn!(error = %e, "Failed to convert LLM response");
-                                last_error = Some(e);
+                                return Err(e);
                             }
                         }
                     } else {
+                        let retry_after = resp
+                            .headers()
+                            .get(reqwest::header::RETRY_AFTER)
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| value.parse::<u64>().ok())
+                            .map(Duration::from_secs);
                         // Consume the body so the connection can be reused, but do
                         // not log it or the request: both can carry the prompt (#396).
                         let _consumed = resp.text().await;
@@ -739,9 +747,11 @@ impl UnifiedGateway {
                                 "LLM API error ({status}); model={model}; request_id={request_id}"
                             ),
                         });
-                        if status.is_client_error() {
+                        let retryable = status.as_u16() == 429 || status.is_server_error();
+                        if !retryable {
                             break;
                         }
+                        next_delay = retry_after;
                     }
                 }
                 Err(e) => {
@@ -1341,6 +1351,7 @@ fn rejects_stream_options(status: reqwest::StatusCode, body: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::response::IntoResponse;
 
     #[test]
     fn stream_options_rejection_needs_a_400_or_422_naming_the_option() {
@@ -1860,11 +1871,10 @@ mod tests {
         UnifiedGateway::new(&settings).unwrap()
     }
 
-    /// N2: 2xx answers that fail to parse (and are retried) may have been
-    /// billed, so the run's meter counts them: a body that is not JSON counts
-    /// as a call without usage, one that fails conversion keeps its usage.
+    /// A 2xx body that fails to parse is metered once and is not retried, so
+    /// a later success cannot double-count the failed call.
     #[tokio::test]
-    async fn retried_2xx_parse_failures_are_metered() {
+    async fn parse_failed_2xx_is_metered_once_and_not_retried() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_handler = hits.clone();
@@ -1902,16 +1912,62 @@ mod tests {
         });
         let meter = Arc::new(RunUsageMeter::new());
         let gateway = gateway_with(&base, "test-key", 2).with_usage_meter(meter.clone());
+        let err = gateway
+            .chat_with_model("test-model", vec![user_msg("hi")])
+            .await
+            .expect_err("a non-JSON 2xx is not retried");
+        assert!(err.to_string().contains("Failed to parse LLM response"));
+        let run = meter.snapshot();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(run.calls, 1);
+        assert_eq!(run.calls_without_usage, 1, "the non-JSON 2xx");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn too_many_requests_is_retried_then_succeeds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_handler = hits.clone();
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move || {
+                let hits = hits_handler.clone();
+                async move {
+                    if hits.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [("retry-after", "0")],
+                            "slow down",
+                        )
+                            .into_response()
+                    } else {
+                        axum::Json(serde_json::json!({
+                            "id": "ok",
+                            "model": "served-model",
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "pong"},
+                                "finish_reason": "stop"
+                            }],
+                            "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let gateway = gateway_with(&base, "test-key", 2);
         gateway
             .chat_with_model("test-model", vec![user_msg("hi")])
             .await
-            .expect("third attempt succeeds");
-        let run = meter.snapshot();
-        assert_eq!(hits.load(Ordering::SeqCst), 3);
-        assert_eq!(run.calls, 3);
-        assert_eq!(run.calls_without_usage, 1, "the non-JSON 2xx");
-        assert_eq!(run.input_tokens, 12);
-        assert!(!run.tokens_complete());
+            .expect("429 is retried");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
         server.abort();
     }
 

@@ -559,30 +559,45 @@ Output the summary report directly, not in JSON format."#,
         ctx: &TaskContext,
         agent: &AgentInstance,
     ) -> Result<crate::gateway::unified_gateway::ChatCompletionResponse, CoreError> {
-        match self
-            .try_chat_stream_collecting(model, messages.clone(), tools.clone(), ctx, agent)
-            .await
-        {
-            Ok(resp) => Ok(resp),
-            Err(e) => {
-                if !crate::gateway::should_fallback_stream_to_non_streaming(&e) {
+        let call = async {
+            match self
+                .try_chat_stream_collecting(model, messages.clone(), tools.clone(), ctx, agent)
+                .await
+            {
+                Ok(resp) => Ok(resp),
+                Err(e) => {
+                    if !crate::gateway::should_fallback_stream_to_non_streaming(&e) {
+                        warn!(
+                            "[stream] streaming LLM failed ({}), permanent configuration error; not falling back",
+                            e
+                        );
+                        return Err(e);
+                    }
                     warn!(
-                        "[stream] streaming LLM failed ({}), permanent configuration error; not falling back",
+                        "[stream] streaming LLM failed ({}), falling back to non-streaming",
                         e
                     );
-                    return Err(e);
+                    self.gateway
+                        .chat_with_params(model, messages, None, None, tools, None)
+                        .await
+                        .map_err(|e| CoreError::Internal {
+                            message: e.to_string(),
+                        })
                 }
-                warn!(
-                    "[stream] streaming LLM failed ({}), falling back to non-streaming",
-                    e
-                );
-                self.gateway
-                    .chat_with_params(model, messages, None, None, tools, None)
-                    .await
-                    .map_err(|e| CoreError::Internal {
-                        message: e.to_string(),
-                    })
             }
+        };
+        tokio::select! {
+            biased;
+            _ = self.wait_until_run_stops(&ctx.task_iri) => {
+                Err(CoreError::Internal {
+                    message: if self.run_was_timed_out(&ctx.task_iri) {
+                        "timeout: LLM call cancelled after dispatch timeout".to_string()
+                    } else {
+                        "cancelled: LLM call cancelled".to_string()
+                    },
+                })
+            }
+            result = call => result,
         }
     }
 
@@ -726,6 +741,23 @@ Output the summary report directly, not in JSON format."#,
     ) -> Result<TaskResult, CoreError> {
         if self.run_was_cancelled(&ctx.task_iri) {
             return Ok(TaskResult::cancelled(&ctx.task_iri));
+        }
+        if self.run_was_timed_out(&ctx.task_iri) {
+            return Ok(TaskResult {
+                task_iri: ctx.task_iri.clone(),
+                status: "timeout".to_string(),
+                verdict: Some(crate::core::agent_runner::TaskVerdict::Timeout),
+                summary: "Agent dispatch timed out".to_string(),
+                output: None,
+                jsonld_output: None,
+                artifacts: vec![],
+                errors: vec!["timeout".to_string()],
+                turn_count: 0,
+                tool_call_count: 0,
+                five_w2h_updates: None,
+                tracked_actions: vec![],
+                archive_iri: None,
+            });
         }
         let model = self
             .gateway
@@ -1079,6 +1111,23 @@ Output the summary report directly, not in JSON format."#,
             // instead of being aborted.
             if self.run_was_cancelled(&ctx.task_iri) {
                 return Ok(TaskResult::cancelled(&ctx.task_iri));
+            }
+            if self.run_was_timed_out(&ctx.task_iri) {
+                return Ok(TaskResult {
+                    task_iri: ctx.task_iri.clone(),
+                    status: "timeout".to_string(),
+                    verdict: Some(crate::core::agent_runner::TaskVerdict::Timeout),
+                    summary: "Agent dispatch timed out".to_string(),
+                    output: None,
+                    jsonld_output: None,
+                    artifacts: vec![],
+                    errors: vec!["timeout".to_string()],
+                    turn_count: turn,
+                    tool_call_count: tc,
+                    five_w2h_updates: None,
+                    tracked_actions: vec![],
+                    archive_iri: None,
+                });
             }
             // --- Soft limit phase 1: Early warning (~8 turns remaining) ---
             if !soft_limit_early_warning_sent && turn >= effective_max_turns.saturating_sub(8) {
@@ -2177,24 +2226,28 @@ Output the summary report directly, not in JSON format."#,
                             // also applies executor security, permission, hook and
                             // syscall policies.
                             let executor = self.tool_executor.read().clone();
-                            let (mut result, policy_denied_by) = match executor
-                                .execute_guarded(
-                                    name,
-                                    args,
-                                    crate::skill_graph::security::SecurityContext::new(
-                                        &agent.agent_id,
-                                        &agent.role.to_string(),
-                                    )
-                                    .with_task(&ctx.task_iri),
-                                    &advertised_tools,
-                                    ctx.isolation_claims.clone(),
-                                    activated_tools.policy(),
-                                    Some(&micro_owner),
+                            let tool_fut = executor.execute_guarded(
+                                name,
+                                args,
+                                crate::skill_graph::security::SecurityContext::new(
+                                    &agent.agent_id,
+                                    &agent.role.to_string(),
                                 )
-                                .await
-                            {
-                                Ok(outcome) => (outcome.value, outcome.policy_denied_by),
-                                Err(e) => (json!({"error": e}), None),
+                                .with_task(&ctx.task_iri),
+                                &advertised_tools,
+                                ctx.isolation_claims.clone(),
+                                activated_tools.policy(),
+                                Some(&micro_owner),
+                            );
+                            let (mut result, policy_denied_by) = tokio::select! {
+                                biased;
+                                _ = self.wait_until_run_stops(&ctx.task_iri) => {
+                                    (json!({"error": "cancelled or timed out"}), None)
+                                }
+                                outcome = tool_fut => match outcome {
+                                    Ok(outcome) => (outcome.value, outcome.policy_denied_by),
+                                    Err(e) => (json!({"error": e}), None),
+                                }
                             };
                             if name == "tool_search" {
                                 let activation = executor.activate_on_demand_from_search(

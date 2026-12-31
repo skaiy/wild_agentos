@@ -5,7 +5,8 @@
 `POST /api/v1/tasks/{task_id}/cancel` stops one task. `task_id` is the task
 IRI already returned as `id`, `iri`, and `task_iri` (for example
 `iri://task_{uuid}`). Percent-encode the path segment the same way as
-`GET /api/v1/tasks/{task_iri}`.
+`GET /api/v1/tasks/{task_iri}`. The documented unencoded form
+`/api/v1/tasks/iri://task_{uuid}` is also accepted.
 
 This route is not `POST /v1/invocations/{id}/cancel`. Invocations keep their
 own lifecycle.

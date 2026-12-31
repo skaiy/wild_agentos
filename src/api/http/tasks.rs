@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use axum::{
+    body::Bytes,
     extract::{RawQuery, State},
     http::StatusCode,
     response::{
@@ -85,11 +86,43 @@ pub struct StreamEventResponse {
     pub data: Value,
 }
 
+fn json_error(status: StatusCode, error: &str, hint: &str) -> axum::response::Response {
+    (
+        status,
+        Json(json!({
+            "error": error,
+            "hint": hint,
+        })),
+    )
+        .into_response()
+}
+
 pub(crate) async fn create_task_handler(
     State(state): State<Arc<AppState>>,
     identity: UserIdentity,
-    Json(req): Json<TaskRequest>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
 ) -> impl IntoResponse {
+    if identity.isolation_claims().is_none() {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            "verified isolation claims are required",
+            "Send a verified bearer token with tenant and project claims.",
+        );
+    }
+    if let Err(response) = crate::api::http::task_body::require_json_content_type(
+        &headers,
+        "JSON body must include user_input as a string.",
+    ) {
+        return response;
+    }
+    let req = match crate::api::http::task_body::parse_task_request(
+        &body,
+        "JSON body must include user_input as a string.",
+    ) {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     let claims = match authorize_task_write(
         &identity,
         req.tenant_id.as_deref(),
@@ -196,6 +229,48 @@ pub(crate) async fn list_tasks_handler(
     Json(json!({ "count": tasks.len(), "tasks": tasks })).into_response()
 }
 
+fn percent_encode_segment(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char);
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+/// Rewrite `/api/v1/tasks/iri://…` to the documented percent-encoded segment
+/// so the existing `:task_iri` route can serve it. Other paths are unchanged.
+pub(crate) fn encode_unencoded_task_iri(
+    mut request: axum::extract::Request,
+) -> axum::extract::Request {
+    let path = request.uri().path().to_string();
+    if let Some(rest) = path.strip_prefix("/api/v1/tasks/") {
+        if rest.starts_with("iri://") {
+            let (iri, suffix) = match rest
+                .find("/status")
+                .or_else(|| rest.find("/details"))
+                .or_else(|| rest.find("/cancel"))
+            {
+                Some(at) => (&rest[..at], &rest[at..]),
+                None => (rest, ""),
+            };
+            let mut encoded = format!("/api/v1/tasks/{}{suffix}", percent_encode_segment(iri));
+            if let Some(query) = request.uri().query() {
+                encoded.push('?');
+                encoded.push_str(query);
+            }
+            if let Ok(uri) = encoded.parse() {
+                *request.uri_mut() = uri;
+            }
+        }
+    }
+    request
+}
+
 pub(crate) async fn get_task_handler(
     State(state): State<Arc<AppState>>,
     identity: UserIdentity,
@@ -215,11 +290,11 @@ pub(crate) async fn get_task_handler(
             "node": node,
         }))
         .into_response(),
-        Ok(_) => (
+        Ok(_) => json_error(
             StatusCode::NOT_FOUND,
-            Json(json!({"error": "task not found"})),
-        )
-            .into_response(),
+            "task not found",
+            "Percent-encode the task IRI as one path segment, for example iri%3A%2F%2Ftask_<uuid>.",
+        ),
         Err(error) => {
             tracing::warn!(%task_iri, "failed to read task scope: {}", error);
             (
@@ -234,8 +309,29 @@ pub(crate) async fn get_task_handler(
 pub(crate) async fn stream_task_handler(
     State(state): State<Arc<AppState>>,
     identity: UserIdentity,
-    Json(req): Json<StreamTaskRequest>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
 ) -> axum::response::Response {
+    if identity.isolation_claims().is_none() {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            "verified isolation claims are required",
+            "Send a verified bearer token with tenant and project claims.",
+        );
+    }
+    if let Err(response) = crate::api::http::task_body::require_json_content_type(
+        &headers,
+        "JSON body must include prompt as a string.",
+    ) {
+        return response;
+    }
+    let req = match crate::api::http::task_body::parse_stream_task_request(
+        &body,
+        "JSON body must include prompt as a string.",
+    ) {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     // Authenticate and scope-check before subscribing or spawning anything,
     // so a rejected caller never gets an SSE stream or an execution.
     let claims = match authorize_task_write(
@@ -325,6 +421,7 @@ pub(crate) async fn stream_task_handler(
             let finish_bus = event_bus.clone();
             let finish_task = task_iri.clone();
             let shutdown = state.shutdown.clone();
+            let blackboard = state.core.blackboard.clone();
             // Copy the request context onto the outer task so attribution is
             // kept. A missing context stays untenanted and does not inherit
             // another request's tenant.
@@ -348,6 +445,14 @@ pub(crate) async fn stream_task_handler(
                                 error = %error,
                                 "HTTP task executor terminated unexpectedly"
                             );
+                            let summary =
+                                format!("task executor terminated unexpectedly: {error}");
+                            let _ = blackboard.write_task_terminal_status(
+                                &task_iri,
+                                "failed",
+                                Some("executor_panic"),
+                                Some(&summary),
+                            );
                             task_events
                                 .emit(
                                     &task_iri,
@@ -355,7 +460,7 @@ pub(crate) async fn stream_task_handler(
                                     "http",
                                     &json!({
                                         "status": "failed",
-                                        "summary": format!("task executor terminated unexpectedly: {error}"),
+                                        "summary": summary,
                                     })
                                     .to_string(),
                                 )
@@ -370,7 +475,14 @@ pub(crate) async fn stream_task_handler(
             // 未注入执行器（仅测试态）：即时推送失败事件，避免前端卡在「启动中」。
             let bus = event_bus.clone();
             let ti = task_iri.clone();
+            let blackboard = state.core.blackboard.clone();
             tokio::spawn(async move {
+                let _ = blackboard.write_task_terminal_status(
+                    &ti,
+                    "failed",
+                    Some("executor_missing"),
+                    Some("task executor not configured"),
+                );
                 bus.emit(
                     &ti,
                     "TASK_FAILED",
@@ -614,6 +726,38 @@ pub(crate) async fn list_task_trends_handler(
             start + jiff::SignedDuration::from_hours((i) * 24),
             (std::collections::HashSet::new(), 0, 0),
         );
+    }
+
+    // Count claims-scoped blackboard tasks by created_at. Production runs
+    // write checkpoints into the tenant L0, so scanning the shared startup
+    // L0 alone reports zero while `/api/v1/tasks` still lists the tasks.
+    if let Ok(nodes) = state
+        .core
+        .blackboard
+        .tasks_in_scope(claims.tenant_id(), claims.project_id())
+    {
+        for node in nodes {
+            if !task_is_in_scope(&node.json_ld, claims) {
+                continue;
+            }
+            let task: Value = match serde_json::from_str(&node.json_ld) {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            let created = task
+                .get("created_at")
+                .and_then(Value::as_str)
+                .and_then(|raw| raw.parse::<jiff::Timestamp>().ok())
+                .unwrap_or(node.created_at);
+            let date = created.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+            if let Some(bucket) = buckets.get_mut(&date) {
+                bucket.0.insert(node.iri.clone());
+                let status = task.get("status").and_then(Value::as_str).unwrap_or("");
+                if crate::core::terminal_status::is_success_status(status) {
+                    bucket.2 += 1;
+                }
+            }
+        }
     }
 
     if let Ok(entries) = state
@@ -899,20 +1043,29 @@ fn convert_event_to_sse(event: &crate::core::event_bus::Event) -> Option<Event> 
                 "message": event.payload
             }),
         ),
-        EventType::TaskCompleted => (
-            "completion",
-            json!({
-                "status": "success",
-                "summary": event.payload
-            }),
-        ),
-        EventType::TaskFailed => (
-            "completion",
-            json!({
-                "status": "failed",
-                "summary": event.payload
-            }),
-        ),
+        EventType::TaskCompleted | EventType::TaskFailed => {
+            let pipeline = crate::core::terminal_status::status_from_terminal_payload(
+                &event.event_type,
+                &event.payload,
+            );
+            let sse_status = if pipeline.is_empty() {
+                if event.event_type == "TASK_FAILED" {
+                    "failed"
+                } else {
+                    // A completion event with no status is not success.
+                    "failed"
+                }
+            } else {
+                crate::core::terminal_status::sse_status_for_result(&pipeline)
+            };
+            (
+                "completion",
+                json!({
+                    "status": sse_status,
+                    "summary": event.payload
+                }),
+            )
+        }
         _ => return None,
     };
 
@@ -1101,6 +1254,9 @@ mod tests {
                 "/api/v1/tasks/stream",
                 axum::routing::post(stream_task_handler),
             )
+            .layer(axum::extract::DefaultBodyLimit::max(
+                crate::api::http::task_body::TASK_BODY_MAX_BYTES + 1,
+            ))
             .with_state(state)
     }
 
@@ -2550,6 +2706,11 @@ mod tests {
         state
             .core
             .blackboard
+            .write_task_terminal_status(&task, "completed", None, None)
+            .expect("mark completed");
+        state
+            .core
+            .blackboard
             .archive_completed_task(&task)
             .expect("archive");
         let mut rx = state.core.events.subscribe();
@@ -2841,6 +3002,11 @@ mod tests {
         state
             .core
             .blackboard
+            .write_task_terminal_status(&finished, "completed", None, None)
+            .expect("mark completed");
+        state
+            .core
+            .blackboard
             .archive_completed_task(&finished)
             .expect("archive");
         let before = audit.lines().len();
@@ -2890,6 +3056,229 @@ mod tests {
         assert_eq!(rejected.len(), 4097);
         let response = post_raw(&router, &cancel_uri(&task), &token, rejected).await;
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    #[tokio::test]
+    async fn completion_sse_does_not_treat_empty_or_failed_payload_as_success() {
+        let empty = convert_event_to_sse(&bus_event("TASK_COMPLETED", "SA")).unwrap();
+        let empty_body = rendered_sse(empty).await;
+        assert!(empty_body.contains("\"status\":\"failed\""), "{empty_body}");
+
+        let mut failed = bus_event("TASK_COMPLETED", "SA");
+        failed.payload = r#"{"status":"failed","summary":"llm_not_configured"}"#.into();
+        let failed_body = rendered_sse(convert_event_to_sse(&failed).unwrap()).await;
+        assert!(
+            failed_body.contains("\"status\":\"failed\""),
+            "{failed_body}"
+        );
+
+        let mut ok = bus_event("TASK_COMPLETED", "SA");
+        ok.payload = r#"{"status":"success","summary":"done"}"#.into();
+        let ok_body = rendered_sse(convert_event_to_sse(&ok).unwrap()).await;
+        assert!(ok_body.contains("\"status\":\"success\""), "{ok_body}");
+    }
+
+    #[tokio::test]
+    async fn trends_count_scoped_blackboard_tasks_without_checkpoints() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let state = test_state();
+        let task = "iri://task_trend_live";
+        state
+            .core
+            .blackboard
+            .write_node(
+                task,
+                &json!({
+                    "@id": task,
+                    "@type": "Task",
+                    "tenant_id": "tenant-a",
+                    "project_id": "project-a",
+                    "status": "pending",
+                    "created_at": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string()
+                })
+                .to_string(),
+                &state.core.config,
+            )
+            .unwrap();
+        let router = Router::new()
+            .route("/api/v1/tasks/trends", get(list_task_trends_handler))
+            .with_state(state);
+        let token = jwt("tenant-a", "project-a");
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/tasks/trends")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let total: u64 = body["trends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|day| day["tasks"].as_u64().unwrap_or(0))
+            .sum();
+        assert!(total >= 1, "{body}");
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    #[tokio::test]
+    async fn unencoded_task_iri_is_rewritten_and_served() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let state = test_state();
+        let task = "iri://task_unencoded";
+        state
+            .core
+            .blackboard
+            .write_node(
+                task,
+                &json!({
+                    "@id": task,
+                    "@type": "Task",
+                    "tenant_id": "tenant-a",
+                    "project_id": "project-a",
+                    "status": "failed",
+                    "created_at": "2026-01-02T03:04:05Z"
+                })
+                .to_string(),
+                &state.core.config,
+            )
+            .unwrap();
+        let router = crate::api::http::rewrite_unencoded_task_iri(
+            Router::new()
+                .route("/api/v1/tasks/:task_iri", get(get_task_handler))
+                .with_state(state),
+        );
+        let token = jwt("tenant-a", "project-a");
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/tasks/iri://task_unencoded")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["found"], true);
+        assert_eq!(body["task_iri"], task);
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    async fn post_raw_bytes(
+        router: &Router,
+        uri: &str,
+        token: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, Value) {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&bytes).into_owned()}));
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn task_create_rejects_oversized_too_deep_and_duplicate_key_bodies() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let state = test_state();
+        let before = state.core.blackboard.list_task_summaries().len();
+        let router = task_router(state.clone());
+        let token = jwt("tenant-a", "project-a");
+        let hint = "JSON body must include user_input as a string.";
+
+        let oversized = vec![b'x'; crate::api::http::task_body::TASK_BODY_MAX_BYTES + 1];
+        let (status, body) = post_raw_bytes(&router, "/api/v1/tasks", &token, oversized).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(body["error"], "request body too large");
+        assert_eq!(body["hint"], hint);
+
+        let mut deep = String::from(r#"{"user_input":"x","extra":"#);
+        deep.push_str(&"{\"n\":".repeat(16));
+        deep.push('1');
+        deep.push_str(&"}".repeat(16));
+        deep.push('}');
+        let (status, body) =
+            post_raw_bytes(&router, "/api/v1/tasks", &token, deep.into_bytes()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"], "invalid JSON body");
+        assert_eq!(body["hint"], hint);
+
+        let (status, body) = post_raw_bytes(
+            &router,
+            "/api/v1/tasks",
+            &token,
+            br#"{"user_input":"a","user_input":"b"}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"], "invalid JSON body");
+        assert_eq!(body["hint"], hint);
+
+        let (status, body) = post_raw_bytes(
+            &router,
+            "/api/v1/tasks/stream",
+            &token,
+            br#"{"prompt":"a","prompt":"b"}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"], "invalid JSON body");
+        assert_eq!(body["hint"], "JSON body must include prompt as a string.");
+
+        let missing_type = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/tasks")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(r#"{"user_input":"hello"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_type.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        assert_eq!(state.core.blackboard.list_task_summaries().len(), before);
         restore_env("AGENTOS_AUTH_MODE", saved_mode);
         restore_env("AGENTOS_JWT_SECRET", saved_secret);
     }

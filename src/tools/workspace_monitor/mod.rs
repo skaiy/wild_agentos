@@ -161,8 +161,7 @@ impl WorkspaceMonitor {
                     Some(engine)
                 }
                 Err(e) => {
-                    tracing::warn!("WatchEngine failed to start: {}", e);
-                    None
+                    return Err(format!("WatchEngine failed to start: {e}"));
                 }
             }
         } else {
