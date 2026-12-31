@@ -1,5 +1,6 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -151,6 +152,14 @@ impl EmbeddingService for UnavailableEmbeddingService {
 
     fn dimension(&self) -> usize {
         self.dimension
+    }
+
+    fn provider(&self) -> &'static str {
+        "unavailable"
+    }
+
+    async fn health_check(&self) -> Result<(), String> {
+        Err("embedding provider configuration unavailable".into())
     }
 }
 
@@ -350,19 +359,156 @@ pub fn create_embedding_service_from_config(
 
 static EMBEDDING_DEGRADED: AtomicBool = AtomicBool::new(false);
 static EMBEDDING_CHECKED: AtomicBool = AtomicBool::new(false);
-static EMBEDDING_PROVIDER: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+static EMBEDDING_PROVIDER: std::sync::Mutex<&'static str> = std::sync::Mutex::new("unknown");
+static EMBEDDING_SERVICE: std::sync::Mutex<Option<Arc<dyn EmbeddingService>>> =
+    std::sync::Mutex::new(None);
+static EMBEDDING_PROBED_AT_MS: AtomicU64 = AtomicU64::new(0);
+static EMBEDDING_GENERATION: AtomicU64 = AtomicU64::new(0);
+static EMBEDDING_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static EMBEDDING_PROBE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How long a readiness probe result is reused before `/ready` probes again.
+const EMBEDDING_PROBE_CACHE: Duration = Duration::from_secs(5);
+/// Upper bound for one remote embedding health probe.
+const EMBEDDING_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn remember_embedding_service(service: Arc<dyn EmbeddingService>) -> u64 {
+    let _write = EMBEDDING_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *EMBEDDING_SERVICE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(service);
+    EMBEDDING_GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn current_embedding_service() -> Option<(Arc<dyn EmbeddingService>, u64)> {
+    let _write = EMBEDDING_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let service = EMBEDDING_SERVICE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()?;
+    Some((service, EMBEDDING_GENERATION.load(Ordering::SeqCst)))
+}
+
+fn cache_is_fresh() -> bool {
+    let probed_at = EMBEDDING_PROBED_AT_MS.load(Ordering::Relaxed);
+    probed_at != 0 && now_ms().saturating_sub(probed_at) < EMBEDDING_PROBE_CACHE.as_millis() as u64
+}
+
+/// Write a probe result only when `generation` is still the active service.
+fn record_embedding_health_if_current(generation: u64, provider: &'static str, ok: bool) {
+    let _write = EMBEDDING_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if EMBEDDING_GENERATION.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    record_embedding_health(provider, ok);
+}
 
 /// Record a health-probe result for Admin / TUI status panels (no secrets).
 pub fn record_embedding_health(provider: &'static str, ok: bool) {
-    let _ = EMBEDDING_PROVIDER.set(provider);
+    *EMBEDDING_PROVIDER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = provider;
     EMBEDDING_CHECKED.store(true, Ordering::Relaxed);
     EMBEDDING_DEGRADED.store(!ok, Ordering::Relaxed);
+    EMBEDDING_PROBED_AT_MS.store(now_ms(), Ordering::Relaxed);
+}
+
+/// Probe a service created by the server and record the result.
+///
+/// `UnavailableEmbeddingService` is always degraded. Fallback is a local
+/// service and records healthy. Remote providers are probed with a timeout.
+/// The probe runs on its own thread so this can be called from the
+/// synchronous server constructor, including from inside a Tokio runtime.
+pub fn record_created_embedding_health(service: Arc<dyn EmbeddingService>) {
+    let generation = remember_embedding_service(service.clone());
+    let provider = service.provider();
+    if provider == "unavailable" {
+        record_embedding_health_if_current(generation, provider, false);
+        return;
+    }
+    if provider == "fallback" {
+        record_embedding_health_if_current(generation, provider, true);
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let ok = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()
+            .map(|runtime| {
+                runtime.block_on(async {
+                    matches!(
+                        tokio::time::timeout(EMBEDDING_PROBE_TIMEOUT, service.health_check()).await,
+                        Ok(Ok(()))
+                    )
+                })
+            })
+            .unwrap_or(false);
+        let _ = tx.send(ok);
+    });
+    let ok = rx
+        .recv_timeout(std::time::Duration::from_secs(4))
+        .unwrap_or(false);
+    record_embedding_health_if_current(generation, provider, ok);
+}
+
+/// Re-probe the active embedding service when the cached result is older than
+/// [`EMBEDDING_PROBE_CACHE`]. Concurrent callers share one in-flight probe.
+/// A result is discarded when hot reload has already replaced the service.
+pub async fn refresh_embedding_health_if_stale() {
+    if cache_is_fresh() {
+        return;
+    }
+    let _probe = EMBEDDING_PROBE.lock().await;
+    if cache_is_fresh() {
+        return;
+    }
+    let Some((service, generation)) = current_embedding_service() else {
+        return;
+    };
+    let provider = service.provider();
+    if provider == "unavailable" {
+        record_embedding_health_if_current(generation, provider, false);
+        return;
+    }
+    if provider == "fallback" {
+        record_embedding_health_if_current(generation, provider, true);
+        return;
+    }
+    let ok = matches!(
+        tokio::time::timeout(EMBEDDING_PROBE_TIMEOUT, service.health_check()).await,
+        Ok(Ok(()))
+    );
+    record_embedding_health_if_current(generation, provider, ok);
+}
+
+/// Test helper: make the next readiness refresh probe again.
+#[cfg(test)]
+pub fn expire_embedding_probe_cache_for_test() {
+    EMBEDDING_PROBED_AT_MS.store(0, Ordering::Relaxed);
 }
 
 /// Cheap Admin snapshot of embedding health.
 pub fn embedding_health_snapshot() -> serde_json::Value {
+    let provider = *EMBEDDING_PROVIDER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     serde_json::json!({
-        "provider": EMBEDDING_PROVIDER.get().copied().unwrap_or("unknown"),
+        "provider": provider,
         "checked": EMBEDDING_CHECKED.load(Ordering::Relaxed),
         "degraded": EMBEDDING_DEGRADED.load(Ordering::Relaxed),
     })
@@ -416,5 +562,86 @@ mod tests {
         let svc = FallbackEmbeddingService::new();
         assert_eq!(svc.provider(), "fallback");
         assert!(svc.health_check().await.is_ok());
+    }
+
+    struct CountingEmbed {
+        probes: Arc<std::sync::atomic::AtomicUsize>,
+        delay: Duration,
+        ok: bool,
+    }
+
+    #[async_trait]
+    impl EmbeddingService for CountingEmbed {
+        async fn embed(&self, _text: &str) -> Result<Vec<f32>, String> {
+            Ok(vec![0.0; 4])
+        }
+
+        fn dimension(&self) -> usize {
+            4
+        }
+
+        fn provider(&self) -> &'static str {
+            "ollama"
+        }
+
+        async fn health_check(&self) -> Result<(), String> {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            if self.ok {
+                Ok(())
+            } else {
+                Err("unreachable".into())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_stale_refreshes_share_one_probe() {
+        let _guard = crate::api::http::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let service = Arc::new(CountingEmbed {
+            probes: probes.clone(),
+            delay: Duration::from_millis(80),
+            ok: true,
+        });
+        record_created_embedding_health(service);
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        expire_embedding_probe_cache_for_test();
+
+        let refreshes = (0..8).map(|_| refresh_embedding_health_if_stale());
+        futures::future::join_all(refreshes).await;
+
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        let snapshot = embedding_health_snapshot();
+        assert_eq!(snapshot["checked"], true);
+        assert_eq!(snapshot["degraded"], false);
+        assert_eq!(snapshot["provider"], "ollama");
+    }
+
+    #[tokio::test]
+    async fn stale_probe_does_not_overwrite_a_replaced_service() {
+        let _guard = crate::api::http::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let old = Arc::new(CountingEmbed {
+            probes,
+            delay: Duration::from_millis(200),
+            ok: false,
+        });
+        record_created_embedding_health(old);
+        expire_embedding_probe_cache_for_test();
+
+        let refresh = tokio::spawn(refresh_embedding_health_if_stale());
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        record_created_embedding_health(Arc::new(FallbackEmbeddingService::new()));
+        refresh.await.unwrap();
+
+        let snapshot = embedding_health_snapshot();
+        assert_eq!(snapshot["provider"], "fallback");
+        assert_eq!(snapshot["checked"], true);
+        assert_eq!(snapshot["degraded"], false);
     }
 }

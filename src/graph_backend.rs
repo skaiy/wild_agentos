@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::isolation::IsolationClaims;
 use crate::knowledge_graph::store::KnowledgeGraphStore;
 use crate::skill_graph::graph_store::SkillGraphStore;
 use crate::skill_graph::types::KnowledgeFragment;
@@ -206,6 +207,9 @@ pub struct SparqlBackend {
     named_graph: Option<String>,
     /// Edge predicate filter — only edges whose predicate matches are returned.
     edge_predicates: Option<Vec<String>>,
+    /// When set, reads go through the claims-scoped SPARQL API and stay inside
+    /// `graph://{tenant}/{project}`. Unscoped reads remain test-only.
+    claims: Option<IsolationClaims>,
 }
 
 impl SparqlBackend {
@@ -214,6 +218,7 @@ impl SparqlBackend {
             store,
             named_graph: None,
             edge_predicates: None,
+            claims: None,
         }
     }
 
@@ -226,21 +231,53 @@ impl SparqlBackend {
         self.edge_predicates = Some(predicates);
         self
     }
+
+    /// Bind this backend to verified claims. SPARQL then omits `GRAPH` clauses;
+    /// the store applies the minted tenant/project graph.
+    pub fn with_claims(mut self, claims: IsolationClaims) -> Self {
+        self.claims = Some(claims);
+        self
+    }
+
+    fn graph_clause(&self) -> String {
+        if self.claims.is_some() {
+            String::new()
+        } else {
+            self.named_graph
+                .as_ref()
+                .map(|g| format!("GRAPH <{}>", g))
+                .unwrap_or_else(|| "GRAPH ?g".to_string())
+        }
+    }
+
+    fn wrap_pattern(&self, pattern: &str) -> String {
+        let graph_clause = self.graph_clause();
+        if graph_clause.is_empty() {
+            pattern.to_string()
+        } else {
+            format!("{graph_clause} {{ {pattern} }}")
+        }
+    }
+
+    fn query_rows(&self, sparql: &str) -> Result<Vec<serde_json::Value>, String> {
+        if let Some(claims) = &self.claims {
+            self.store
+                .query_sparql_for_claims(claims, sparql)
+                .map_err(|e| e.to_string())
+        } else {
+            #[allow(deprecated)]
+            self.store.query_sparql(sparql, None)
+        }
+    }
 }
 
 impl GraphBackend for SparqlBackend {
     fn all_nodes(&self) -> Vec<String> {
-        let graph_clause = self
-            .named_graph
-            .as_ref()
-            .map(|g| format!("GRAPH <{}>", g))
-            .unwrap_or_else(|| "GRAPH ?g".to_string());
-
         let sparql = format!(
-            "SELECT DISTINCT ?node WHERE {{ {} {{ {{ ?node ?p ?o }} UNION {{ ?s ?p ?node }} }} }}",
-            graph_clause
+            "SELECT DISTINCT ?node WHERE {{ {} }}",
+            self.wrap_pattern("{ ?node ?p ?o } UNION { ?s ?p ?node }")
         );
-        match self.store.query_sparql(&sparql, None) {
+        match self.query_rows(&sparql) {
             Ok(rows) => {
                 let mut nodes: Vec<String> = rows
                     .iter()
@@ -260,12 +297,6 @@ impl GraphBackend for SparqlBackend {
     }
 
     fn all_edges(&self) -> Vec<EdgeDescriptor> {
-        let graph_clause = self
-            .named_graph
-            .as_ref()
-            .map(|g| format!("GRAPH <{}>", g))
-            .unwrap_or_else(|| "GRAPH ?g".to_string());
-
         let filter_clause = self
             .edge_predicates
             .as_ref()
@@ -280,11 +311,12 @@ impl GraphBackend for SparqlBackend {
             .unwrap_or_default();
 
         let sparql = format!(
-            "SELECT ?s ?p ?o WHERE {{ {} {{ ?s ?p ?o }} {} }}",
-            graph_clause, filter_clause
+            "SELECT ?s ?p ?o WHERE {{ {} {} }}",
+            self.wrap_pattern("?s ?p ?o"),
+            filter_clause
         );
 
-        match self.store.query_sparql(&sparql, None) {
+        match self.query_rows(&sparql) {
             Ok(rows) => rows
                 .iter()
                 .filter_map(|row| {
@@ -311,19 +343,12 @@ impl GraphBackend for SparqlBackend {
     }
 
     fn has_node(&self, iri: &str) -> bool {
-        let graph_clause = self
-            .named_graph
-            .as_ref()
-            .map(|g| format!("GRAPH <{}>", g))
-            .unwrap_or_else(|| "GRAPH ?g".to_string());
-
+        let safe = iri.replace('>', "\\u003E");
         let sparql = format!(
-            "ASK {{ {} {{ {{ <{}> ?p ?o }} UNION {{ ?s ?p <{}> }} }} }}",
-            graph_clause,
-            iri.replace('>', "\\u003E"),
-            iri.replace('>', "\\u003E")
+            "ASK {{ {} }}",
+            self.wrap_pattern(&format!("{{ <{safe}> ?p ?o }} UNION {{ ?s ?p <{safe}> }}"))
         );
-        match self.store.query_sparql(&sparql, None) {
+        match self.query_rows(&sparql) {
             Ok(rows) => rows
                 .first()
                 .and_then(|r| r.get("result"))
@@ -334,7 +359,18 @@ impl GraphBackend for SparqlBackend {
     }
 
     fn node_count(&self) -> usize {
-        self.all_nodes().len()
+        let sparql = format!(
+            "SELECT (COUNT(DISTINCT ?node) AS ?count) WHERE {{ {} FILTER(!STRSTARTS(STR(?node), \"http://www.w3.org/\") && !STRSTARTS(STR(?node), \"https://agentos.ontology\")) }}",
+            self.wrap_pattern("{ ?node ?p ?o } UNION { ?s ?p ?node }")
+        );
+        match self.query_rows(&sparql) {
+            Ok(rows) => rows
+                .first()
+                .and_then(|row| row.get("?count").and_then(|v| v.as_str()))
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or_else(|| self.all_nodes().len()),
+            Err(_) => 0,
+        }
     }
 }
 
@@ -835,7 +871,15 @@ impl FeatureGraph for SparqlFeatureGraph {
     }
 
     fn node_count(&self) -> usize {
-        self.all_nodes().len()
+        let gc = self.graph_clause();
+        self.exec(&format!(
+            "SELECT (COUNT(DISTINCT ?s) AS ?count) WHERE {{ {} {{ ?s ?p ?o . FILTER(isIRI(?s) && !STRSTARTS(STR(?s), \"http://www.w3.org/\") && !STRSTARTS(STR(?s), \"https://agentos.ontology\")) }} }}",
+            gc
+        ))
+        .first()
+        .and_then(|row| row.get("?count").and_then(|v| v.as_str()))
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or_else(|| self.all_nodes().len())
     }
 
     fn node_data(&self, iri: &str) -> Option<serde_json::Value> {
@@ -1021,6 +1065,36 @@ mod tests {
     fn test_sparql_node_count() {
         let backend = setup_sparql_backend();
         assert_eq!(backend.node_count(), 4);
+        assert_eq!(backend.node_count(), backend.all_nodes().len());
+    }
+
+    #[test]
+    fn test_sparql_backend_with_claims_reads_minted_graph() {
+        let kg = KnowledgeGraphStore::new().unwrap();
+        let claims = crate::isolation::IsolationClaims::from_verified(
+            "bench-tenant",
+            "bench-project",
+            "bench",
+        )
+        .unwrap();
+        let quads = vec![
+            make_quad(
+                "iri://skills/a",
+                "iri://predicate/related",
+                RdfValue::Iri("iri://skills/b".to_string()),
+            ),
+            make_quad(
+                "iri://skills/b",
+                "iri://predicate/related",
+                RdfValue::Iri("iri://skills/c".to_string()),
+            ),
+        ];
+        kg.write_quads_for_claims(&claims, &quads).unwrap();
+        let backend = SparqlBackend::new(Arc::new(kg)).with_claims(claims);
+        assert_eq!(backend.node_count(), 3);
+        assert!(backend.has_node("iri://skills/a"));
+        assert!(!backend.has_node("iri://skills/missing"));
+        assert_eq!(backend.all_edges().len(), 2);
     }
 
     #[test]

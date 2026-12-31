@@ -505,6 +505,11 @@ pub struct EventBus {
     /// Broadcast does not replay. A chat stream that attaches after the
     /// event was sent still needs the same JSON.
     cancel_payloads: DashMap<String, String>,
+
+    /// Tasks whose PDCA dispatch hit the per-node timeout. Inner loops stop
+    /// at the next cooperative check instead of continuing after the waiter
+    /// dropped the future.
+    dispatch_timeouts: DashSet<String>,
 }
 
 impl EventBus {
@@ -520,6 +525,7 @@ impl EventBus {
             stopped: DashSet::new(),
             run_tokens: DashMap::new(),
             cancel_payloads: DashMap::new(),
+            dispatch_timeouts: DashSet::new(),
         }
     }
 
@@ -561,6 +567,23 @@ impl EventBus {
     /// Whether checkpoints and `emit` must treat the task as stopped.
     pub(crate) fn is_stopped(&self, task_iri: &str) -> bool {
         self.stopped.contains(task_iri)
+    }
+
+    /// Record that this task's current dispatch exceeded its timeout.
+    ///
+    /// Does not mark the task cancelled: the pipeline status stays `timeout`.
+    pub(crate) fn mark_dispatch_timeout(&self, task_iri: &str) {
+        self.dispatch_timeouts.insert(task_iri.to_string());
+    }
+
+    /// True when the current dispatch already timed out.
+    pub(crate) fn dispatch_timed_out(&self, task_iri: &str) -> bool {
+        self.dispatch_timeouts.contains(task_iri)
+    }
+
+    /// Clear the timeout mark when a later cycle starts.
+    pub(crate) fn clear_dispatch_timeout(&self, task_iri: &str) {
+        self.dispatch_timeouts.remove(task_iri);
     }
 
     /// Payload of the cancel event already published for `task_iri`.

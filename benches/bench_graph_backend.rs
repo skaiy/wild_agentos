@@ -3,6 +3,7 @@ use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use std::sync::Arc;
 
 use wild_agent_os_core::graph_backend::{GraphBackend, PetgraphBackend, SparqlBackend};
+use wild_agent_os_core::isolation::IsolationClaims;
 use wild_agent_os_core::knowledge_graph::store::KnowledgeGraphStore;
 use wild_agent_os_core::knowledge_graph::types::{RdfQuad, RdfValue};
 use wild_agent_os_core::skill_graph::graph_store::SkillGraphStore;
@@ -10,12 +11,12 @@ use wild_agent_os_core::skill_graph::types::SkillGraphNode;
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
-fn make_quad(s: &str, p: &str, o: RdfValue, graph: &str) -> RdfQuad {
+fn make_quad(s: &str, p: &str, o: RdfValue) -> RdfQuad {
     RdfQuad {
         subject: s.to_string(),
         predicate: p.to_string(),
         object: o,
-        graph: Some(graph.to_string()),
+        graph: None,
     }
 }
 
@@ -34,20 +35,19 @@ fn build_petgraph_backend(node_count: usize) -> PetgraphBackend {
     PetgraphBackend::new(store)
 }
 
-// Fixture setup writes the unscoped bench graph directly: the claims-scoped API would
-// mint a tenant graph name that the backend under test does not query.
-#[allow(deprecated)]
 fn build_sparql_backend(node_count: usize) -> SparqlBackend {
     let kg = KnowledgeGraphStore::new().unwrap();
-    let graph = "http://bench/graph";
+    let claims = IsolationClaims::from_verified("bench-tenant", "bench-project", "bench-actor")
+        .expect("bench claims");
+    let mut quads = Vec::with_capacity(node_count);
     for i in 0..node_count {
         let s = format!("iri://skills/node_{}", i);
         let p = "iri://predicate/related";
         let o = RdfValue::Iri(format!("iri://skills/node_{}", (i + 1) % node_count));
-        kg.write_quads(&[make_quad(&s, p, o, graph)], graph)
-            .unwrap();
+        quads.push(make_quad(&s, p, o));
     }
-    SparqlBackend::new(Arc::new(kg)).with_named_graph(graph)
+    kg.write_quads_for_claims(&claims, &quads).unwrap();
+    SparqlBackend::new(Arc::new(kg)).with_claims(claims)
 }
 
 // ── Benchmarks ───────────────────────────────────────────────────────

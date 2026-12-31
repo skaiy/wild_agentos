@@ -165,7 +165,7 @@ impl IncompleteUsage {
 /// SA result statuses that mean the task actually completed. Anything else
 /// (`timeout`, `partial_failure`, …) must not become `succeeded`.
 pub(crate) fn status_is_success(status: &str) -> bool {
-    matches!(status, "completed" | "success" | "succeeded")
+    crate::core::terminal_status::is_success_status(status)
 }
 
 /// Applies a successful terminal transition only when usage is complete
@@ -570,7 +570,52 @@ async fn admit_and_run(
     }
 
     let _admitted_slot = AdmittedSlot::new(scheduler, id);
+    let store = deps.store.clone();
+    let core = deps.core.clone();
+    let invocation_id = invocation.id.clone();
+    let claims = claims_from_invocation(&invocation).ok();
     run_invocation(deps, invocation, cancellation).await;
+    if let Some(claims) = claims {
+        if let Ok(current) = store.get_for_claims(&claims, &invocation_id).await {
+            project_terminal_invocation(&core, &current);
+        }
+    }
+}
+
+/// Task / SSE / API follow the invocation terminal state.
+pub(crate) fn project_terminal_invocation(core: &SemanticCore, invocation: &Invocation) {
+    let Some(task_iri) = invocation.task_iri.as_deref() else {
+        return;
+    };
+    let (status, error_class) = match invocation.state {
+        InvocationState::Succeeded => (crate::core::terminal_status::COMPLETED, None),
+        InvocationState::Cancelled => (crate::core::terminal_status::CANCELLED, Some("cancelled")),
+        InvocationState::Failed => (
+            crate::core::terminal_status::FAILED,
+            invocation
+                .error
+                .as_ref()
+                .map(|error| error.code.as_str())
+                .or(Some("task_failed")),
+        ),
+        _ => return,
+    };
+    if let Err(error) = core.blackboard.project_invocation_terminal(
+        task_iri,
+        status,
+        error_class,
+        invocation
+            .result
+            .as_ref()
+            .map(|result| result.summary.as_str()),
+    ) {
+        tracing::warn!(
+            invocation_id = %invocation.id,
+            task_iri,
+            error = %error,
+            "failed to project invocation terminal state onto the task"
+        );
+    }
 }
 
 async fn watch_deadline(
