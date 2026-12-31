@@ -32,8 +32,6 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **anyhow** 1.0.104 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/anyhow
 - **arc-swap** 1.9.2 — `MIT OR Apache-2.0` — Michal 'vorner' Vaner <vorner@vorner.cz> — https://github.com/vorner/arc-swap
 - **arraydeque** 0.5.1 — `MIT OR Apache-2.0` — andylokandy — https://github.com/andylokandy/arraydeque
-- **async-convert** 1.0.0 — `MIT OR Apache-2.0` — Yoshua Wuyts <yoshuawuyts@gmail.com> — https://github.com/yoshuawuyts/async-convert
-- **async-openai** 0.20.0 — `MIT` — Himanshu Neema — https://github.com/64bit/async-openai
 - **async-stream** 0.3.6 — `MIT` — Carl Lerche <me@carllerche.com> — https://github.com/tokio-rs/async-stream
 - **async-stream-impl** 0.3.6 — `MIT` — Carl Lerche <me@carllerche.com> — https://github.com/tokio-rs/async-stream
 - **async-trait** 0.1.92 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/async-trait
@@ -48,7 +46,6 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **axum** 0.7.9 — `MIT` — https://github.com/tokio-rs/axum
 - **axum-core** 0.3.4 — `MIT` — https://github.com/tokio-rs/axum
 - **axum-core** 0.4.5 — `MIT` — https://github.com/tokio-rs/axum
-- **backoff** 0.4.0 — `MIT OR Apache-2.0` — Tibor Benke <ihrwein@gmail.com> — https://github.com/ihrwein/backoff
 - **base16ct** 1.0.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **base64** 0.21.7 — `MIT OR Apache-2.0` — Alice Maz <alice@alicemaz.com>; Marshall Pierce <marshall@mpierce.org> — https://github.com/marshallpierce/rust-base64
 - **base64** 0.22.1 — `MIT OR Apache-2.0` — Marshall Pierce <marshall@mpierce.org> — https://github.com/marshallpierce/rust-base64
@@ -114,20 +111,14 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **ctutils** 0.4.9 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/utils
 - **curve25519-dalek** 5.1.0 — `BSD-3-Clause` — Isis Lovecruft <isis@patternsinthevoid.net>; Henry de Valence <hdevalence@hdevalence.ca> — https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 - **curve25519-dalek-derive** 0.1.1 — `MIT OR Apache-2.0` — https://github.com/dalek-cryptography/curve25519-dalek
-- **darling** 0.20.11 — `MIT` — Ted Driggs <ted.driggs@outlook.com> — https://github.com/TedDriggs/darling
 - **darling** 0.24.1 — `MIT` — Ted Driggs <ted.driggs@outlook.com> — https://github.com/TedDriggs/darling
-- **darling_core** 0.20.11 — `MIT` — Ted Driggs <ted.driggs@outlook.com> — https://github.com/TedDriggs/darling
 - **darling_core** 0.24.1 — `MIT` — Ted Driggs <ted.driggs@outlook.com> — https://github.com/TedDriggs/darling
-- **darling_macro** 0.20.11 — `MIT` — Ted Driggs <ted.driggs@outlook.com> — https://github.com/TedDriggs/darling
 - **darling_macro** 0.24.1 — `MIT` — Ted Driggs <ted.driggs@outlook.com> — https://github.com/TedDriggs/darling
 - **dashmap** 6.2.1 — `MIT` — Acrimon <joel.wejdenstal@gmail.com> — https://github.com/xacrimon/dashmap
 - **decoded-char** 0.1.1 — `MIT OR Apache-2.0` — Timothée Haudebourg <author@haudebourg.net> — https://github.com/timothee-haudebourg/decoded-char
 - **der** 0.8.3 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **deranged** 0.5.8 — `MIT OR Apache-2.0` — Jacob Pratt <jacob@jhpratt.dev> — https://github.com/jhpratt/deranged
 - **derivative** 2.2.0 — `MIT OR Apache-2.0` — mcarton <cartonmartin+git@gmail.com> — https://github.com/mcarton/rust-derivative
-- **derive_builder** 0.20.2 — `MIT OR Apache-2.0` — Colin Kiegel <kiegel@gmx.de>; Pascal Hertleif <killercup@gmail.com>; Jan-Erik Rediger <janerik@fnordig.de>; Ted Driggs <ted.driggs@outlook.com> — https://github.com/colin-kiegel/rust-derive-builder
-- **derive_builder_core** 0.20.2 — `MIT OR Apache-2.0` — Colin Kiegel <kiegel@gmx.de>; Pascal Hertleif <killercup@gmail.com>; Jan-Erik Rediger <janerik@fnordig.de>; Ted Driggs <ted.driggs@outlook.com> — https://github.com/colin-kiegel/rust-derive-builder
-- **derive_builder_macro** 0.20.2 — `MIT OR Apache-2.0` — Colin Kiegel <kiegel@gmx.de>; Pascal Hertleif <killercup@gmail.com>; Jan-Erik Rediger <janerik@fnordig.de>; Ted Driggs <ted.driggs@outlook.com> — https://github.com/colin-kiegel/rust-derive-builder
 - **derive_more** 2.1.1 — `MIT` — Jelte Fennema <github-tech@jeltef.nl> — https://github.com/JelteF/derive_more
 - **derive_more-impl** 2.1.1 — `MIT` — Jelte Fennema <github-tech@jeltef.nl> — https://github.com/JelteF/derive_more
 - **diff** 0.1.13 — `MIT OR Apache-2.0` — Utkarsh Kukreti <utkarshkukreti@gmail.com> — https://github.com/utkarshkukreti/diff.rs
@@ -148,7 +139,6 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **equivalent** 1.0.2 — `Apache-2.0 OR MIT` — https://github.com/indexmap-rs/equivalent
 - **errno** 0.3.14 — `MIT OR Apache-2.0` — Chris Wong <lambda.fairy@gmail.com>; Dan Gohman <dev@sunfishcode.online> — https://github.com/lambda-fairy/rust-errno
 - **error-code** 3.4.0 — `BSL-1.0` — Douman <douman@gmx.se> — https://github.com/DoumanAsh/error-code
-- **eventsource-stream** 0.2.3 — `MIT OR Apache-2.0` — Julian Popescu <jpopesculian@gmail.com> — https://github.com/jpopesculian/eventsource-stream
 - **fancy-regex** 0.13.0 — `MIT` — Raph Levien <raph@google.com>; Robin Stocker <robin@nibor.org> — https://github.com/fancy-regex/fancy-regex
 - **fastrand** 2.5.0 — `Apache-2.0 OR MIT` — Stjepan Glavina <stjepang@gmail.com> — https://github.com/smol-rs/fastrand
 - **fd-lock** 4.0.4 — `MIT OR Apache-2.0` — Yoshua Wuyts <yoshuawuyts@gmail.com> — https://github.com/yoshuawuyts/fd-lock
@@ -226,7 +216,6 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **inotify** 0.9.6 — `ISC` — Hanno Braun <mail@hannobraun.de>; Félix Saparelli <me@passcod.name>; Cristian Kubis <cristian.kubis@tsunix.de>; Frank Denis <github@pureftpd.org> — https://github.com/hannobraun/inotify
 - **inotify-sys** 0.1.8 — `ISC` — Hanno Braun <hb@hannobraun.de> — https://github.com/hannobraun/inotify-sys
 - **instability** 0.3.13 — `MIT` — Stephen M. Coakley <me@stephencoakley.com>; The Ratatui Developers — https://github.com/ratatui/instability
-- **instant** 0.1.13 — `BSD-3-Clause` — sebcrozet <developer@crozet.re> — https://github.com/sebcrozet/instant
 - **ipnet** 2.12.2 — `MIT OR Apache-2.0` — Kris Price <kris@krisprice.nz> — https://github.com/krisprice/ipnet
 - **iref** 2.2.3 — `MIT OR Apache-2.0` — Timothée Haudebourg <author@haudebourg.net> — https://github.com/timothee-haudebourg/iref
 - **is_terminal_polyfill** 1.70.2 — `MIT OR Apache-2.0` — https://github.com/polyfill-rs/is_terminal_polyfill
@@ -292,7 +281,6 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **memmap2** 0.9.11 — `MIT OR Apache-2.0` — Dan Burkert <dan@danburkert.com>; Yevhenii Reizner <razrfalcon@gmail.com>; The Contributors — https://github.com/RazrFalcon/memmap2-rs
 - **mermaid-rs-renderer** 0.2.2 — `MIT` — https://github.com/1jehuang/mermaid-rs-renderer
 - **mime** 0.3.17 — `MIT OR Apache-2.0` — Sean McArthur <sean@seanmonstar.com> — https://github.com/hyperium/mime
-- **mime_guess** 2.0.5 — `MIT` — Austin Bonander <austin.bonander@gmail.com> — https://github.com/abonander/mime_guess
 - **minimal-lexical** 0.2.1 — `MIT OR Apache-2.0` — Alex Huszagh <ahuszagh@gmail.com> — https://github.com/Alexhuszagh/minimal-lexical
 - **miniz_oxide** 0.9.1 — `MIT OR Zlib OR Apache-2.0` — Frommi <daniil.liferenko@gmail.com>; oyvindln <oyvindln@users.noreply.github.com>; Rich Geldreich richgel99@gmail.com — https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
 - **mio** 0.8.11 — `MIT` — Carl Lerche <me@carllerche.com>; Thomas de Zeeuw <thomasdezeeuw@gmail.com>; Tokio Contributors <team@tokio.rs> — https://github.com/tokio-rs/mio
@@ -328,7 +316,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **onig** 6.5.3 — `MIT` — Will Speak <will@willspeak.me>; Ivan Ivashchenko <defuz@me.com> — https://github.com/iwillspeak/rust-onig
 - **onig_sys** 69.9.3 — `MIT` — Will Speak <will@willspeak.me>; Ivan Ivashchenko <defuz@me.com> — https://github.com/rust-onig/rust-onig
 - **ontologies** 0.1.0 — `AGPL-3.0-only`
-- **openssl-probe** 0.2.1 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com> — https://github.com/rustls/openssl-probe
+- **openssl-probe** 0.2.2 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com> — https://github.com/rustls/openssl-probe
 - **ordered-multimap** 0.7.3 — `MIT` — Scott Godwin <sgodwincs@gmail.com> — https://github.com/sgodwincs/ordered-multimap-rs
 - **oxigraph** 0.5.14 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/oxigraph
 - **oxilangtag** 0.1.6 — `MIT` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxilangtag
@@ -411,7 +399,6 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **regex-syntax** 0.8.11 — `MIT OR Apache-2.0` — The Rust Project Developers; Andrew Gallant <jamslam@gmail.com> — https://github.com/rust-lang/regex
 - **relative-path** 1.9.3 — `MIT OR Apache-2.0` — John-John Tedro <udoprog@tedro.se> — https://github.com/udoprog/relative-path
 - **reqwest** 0.12.28 — `MIT OR Apache-2.0` — Sean McArthur <sean@seanmonstar.com> — https://github.com/seanmonstar/reqwest
-- **reqwest-eventsource** 0.6.0 — `MIT OR Apache-2.0` — Julian Popescu <jpopesculian@gmail.com> — https://github.com/jpopesculian/reqwest-eventsource
 - **rfc6979** 0.6.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/signatures
 - **ring** 0.17.14 — `Apache-2.0 AND ISC` — https://github.com/briansmith/ring
 - **roaring** 0.10.12 — `MIT OR Apache-2.0` — Wim Looman <wim@nemo157.com>; Kerollmops <kero@meilisearch.com> — https://github.com/RoaringBitmap/roaring-rs
@@ -428,7 +415,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **rustix** 0.38.44 — `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com> — https://github.com/bytecodealliance/rustix
 - **rustix** 1.1.4 — `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com> — https://github.com/bytecodealliance/rustix
 - **rustls** 0.23.49 — `Apache-2.0 OR MIT OR ISC` — https://github.com/rustls/rustls
-- **rustls-native-certs** 0.8.4 — `Apache-2.0 OR ISC OR MIT` — https://github.com/rustls/rustls-native-certs
+- **rustls-native-certs** 0.8.5 — `Apache-2.0 OR ISC OR MIT` — https://github.com/rustls/rustls-native-certs
 - **rustls-pki-types** 1.15.1 — `MIT OR Apache-2.0` — https://github.com/rustls/pki-types
 - **rustls-webpki** 0.103.17 — `ISC` — https://github.com/rustls/webpki
 - **rustversion** 1.0.23 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/rustversion
@@ -438,10 +425,9 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **ryu-js** 1.0.3 — `Apache-2.0 OR BSL-1.0` — David Tolnay <dtolnay@gmail.com>; boa-dev — https://github.com/boa-dev/ryu-js
 - **ryu_floating_decimal** 0.1.0 — `Apache-2.0` — Matt Torrence — https://github.com/torrencem/ryu-floating-decimal
 - **same-file** 1.0.6 — `Unlicense OR MIT` — Andrew Gallant <jamslam@gmail.com> — https://github.com/BurntSushi/same-file
-- **schannel** 0.1.29 — `MIT` — Steven Fackler <sfackler@gmail.com>; Steffen Butzer <steffen.butzer@outlook.com> — https://github.com/steffengy/schannel-rs
+- **schannel** 0.1.31 — `MIT` — Steven Fackler <sfackler@gmail.com>; Steffen Butzer <steffen.butzer@outlook.com> — https://github.com/steffengy/schannel-rs
 - **scopeguard** 1.2.0 — `MIT OR Apache-2.0` — bluss — https://github.com/bluss/scopeguard
 - **sec1** 0.8.1 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
-- **secrecy** 0.8.0 — `Apache-2.0 OR MIT` — Tony Arcieri <tony@iqlusion.io> — https://github.com/iqlusioninc/crates/tree/main/secrecy
 - **security-framework** 3.7.0 — `MIT OR Apache-2.0` — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net> — https://github.com/kornelski/rust-security-framework
 - **security-framework-sys** 2.17.0 — `MIT OR Apache-2.0` — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net> — https://github.com/kornelski/rust-security-framework
 - **semver** 1.0.28 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/semver
@@ -1339,7 +1325,6 @@ Used by:
 - multiversion 0.8.0 — Caleb Zulawski <caleb.zulawski@gmail.com>
 - multiversion_no_op 1.0.0 — Henri Sivonen <hsivonen@hsivonen.fi>
 - oxrocksdb-sys 0.5.13 — Tpt <thomas@pellissier-tanon.fr>
-- secrecy 0.8.0 — Tony Arcieri <tony@iqlusion.io>
 - static_assertions 1.1.0 — Nikolai Vazquez
 - target-features 0.1.6 — Caleb Zulawski <caleb.zulawski@gmail.com>
 - tinyvec 1.13.2 — Lokathor <zefria@gmail.com>
@@ -4461,9 +4446,6 @@ Used by:
 - colorchoice 1.0.5
 - config 0.14.1
 - crc32fast 1.5.1 — Sam Rijs <srijs@airpost.net>; Alex Crichton <alex@alexcrichton.com>
-- derive_builder 0.20.2 — Colin Kiegel <kiegel@gmx.de>; Pascal Hertleif <killercup@gmail.com>; Jan-Erik Rediger <janerik@fnordig.de>; Ted Driggs <ted.driggs@outlook.com>
-- derive_builder_core 0.20.2 — Colin Kiegel <kiegel@gmx.de>; Pascal Hertleif <killercup@gmail.com>; Jan-Erik Rediger <janerik@fnordig.de>; Ted Driggs <ted.driggs@outlook.com>
-- derive_builder_macro 0.20.2 — Colin Kiegel <kiegel@gmx.de>; Pascal Hertleif <killercup@gmail.com>; Jan-Erik Rediger <janerik@fnordig.de>; Ted Driggs <ted.driggs@outlook.com>
 - hex 0.4.3 — KokaKiwi <kokakiwi@kokakiwi.net>
 - is_terminal_polyfill 1.70.2
 - once_cell_polyfill 1.70.2
@@ -4870,206 +4852,6 @@ Used by:
    END OF TERMS AND CONDITIONS
 
    Copyright 2019 Yoshua Wuyts
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-
-~~~~
-
-### Apache-2.0
-
-Used by:
-
-- async-convert 1.0.0 — Yoshua Wuyts <yoshuawuyts@gmail.com>
-
-~~~~
-                                 Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   Copyright 2020 Yoshua Wuyts
 
    Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
@@ -7853,7 +7635,6 @@ Used by:
 - arc-swap 1.9.2 — Michal 'vorner' Vaner <vorner@vorner.cz>
 - atomic-waker 1.1.2 — Stjepan Glavina <stjepang@gmail.com>; Contributors to futures-rs
 - autocfg 1.5.1 — Josh Stone <cuviper@gmail.com>
-- backoff 0.4.0 — Tibor Benke <ihrwein@gmail.com>
 - base64 0.21.7 — Alice Maz <alice@alicemaz.com>; Marshall Pierce <marshall@mpierce.org>
 - base64 0.22.1 — Marshall Pierce <marshall@mpierce.org>
 - base64 0.23.1 — Marshall Pierce <marshall@mpierce.org>
@@ -7931,7 +7712,7 @@ Used by:
 - num-traits 0.2.19 — The Rust Project Developers
 - num 0.4.3 — The Rust Project Developers
 - once_cell 1.21.4 — Aleksey Kladov <aleksey.kladov@gmail.com>
-- openssl-probe 0.2.1 — Alex Crichton <alex@alexcrichton.com>
+- openssl-probe 0.2.2 — Alex Crichton <alex@alexcrichton.com>
 - oxiri 0.2.11 — Tpt <thomas@pellissier-tanon.fr>
 - parking_lot 0.12.5 — Amanieu d'Antras <amanieu@gmail.com>
 - parking_lot_core 0.9.12 — Amanieu d'Antras <amanieu@gmail.com>
@@ -7958,7 +7739,7 @@ Used by:
 - rustc_version 0.4.1
 - rustix 0.38.44 — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com>
 - rustix 1.1.4 — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com>
-- rustls-native-certs 0.8.4
+- rustls-native-certs 0.8.5
 - rustls 0.23.49
 - scopeguard 1.2.0 — bluss
 - security-framework-sys 2.17.0 — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net>
@@ -10435,7 +10216,6 @@ Used by:
 - dlv-list 0.5.2 — Scott Godwin <sgodwincs@gmail.com>
 - document-features 0.2.12 — Slint Developers <info@slint.dev>
 - dunce 1.0.5 — Kornel <kornel@geekhood.net>
-- eventsource-stream 0.2.3 — Julian Popescu <jpopesculian@gmail.com>
 - fiat-crypto 0.3.0 — Fiat Crypto library authors <jgross@mit.edu>
 - ident_case 1.0.1 — Ted Driggs <ted.driggs@outlook.com>
 - indoc 2.0.7 — David Tolnay <dtolnay@gmail.com>
@@ -10474,7 +10254,6 @@ Used by:
 - rand 0.10.2 — The Rand Project Developers; The Rust Project Developers
 - rand 0.8.8 — The Rand Project Developers; The Rust Project Developers
 - relative-path 1.9.3 — John-John Tedro <udoprog@tedro.se>
-- reqwest-eventsource 0.6.0 — Julian Popescu <jpopesculian@gmail.com>
 - roaring 0.10.12 — Wim Looman <wim@nemo157.com>; Kerollmops <kero@meilisearch.com>
 - rustc-hash 2.1.3 — The Rust Project Developers
 - rustversion 1.0.23 — David Tolnay <dtolnay@gmail.com>
@@ -10848,43 +10627,6 @@ PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
 LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
-
-~~~~
-
-### BSD-3-Clause
-
-Used by:
-
-- instant 0.1.13 — sebcrozet <developer@crozet.re>
-
-~~~~
-Copyright (c) 2019, Sébastien Crozet
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-3. Neither the name of the author nor the names of its contributors may be used
-   to endorse or promote products derived from this software without specific
-   prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ~~~~
 
@@ -12539,10 +12281,11 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- schannel 0.1.29 — Steven Fackler <sfackler@gmail.com>; Steffen Butzer <steffen.butzer@outlook.com>
+- schannel 0.1.31 — Steven Fackler <sfackler@gmail.com>; Steffen Butzer <steffen.butzer@outlook.com>
 
 ~~~~
 Copyright (c) 2015 steffengy
+Portions of `src/link.rs` copyright (c) Microsoft Corporation.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -13307,11 +13050,8 @@ SOFTWARE.
 
 Used by:
 
-- darling 0.20.11 — Ted Driggs <ted.driggs@outlook.com>
 - darling 0.24.1 — Ted Driggs <ted.driggs@outlook.com>
-- darling_core 0.20.11 — Ted Driggs <ted.driggs@outlook.com>
 - darling_core 0.24.1 — Ted Driggs <ted.driggs@outlook.com>
-- darling_macro 0.20.11 — Ted Driggs <ted.driggs@outlook.com>
 - darling_macro 0.24.1 — Ted Driggs <ted.driggs@outlook.com>
 
 ~~~~
@@ -13828,7 +13568,6 @@ SOFTWARE.
 
 Used by:
 
-- async-openai 0.20.0 — Himanshu Neema
 - async-stream-impl 0.3.6 — Carl Lerche <me@carllerche.com>
 - async-stream 0.3.6 — Carl Lerche <me@carllerche.com>
 - aws-creds 0.40.0 — Drazen Urch
@@ -14847,38 +14586,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-~~~~
-
-### MIT
-
-Used by:
-
-- mime_guess 2.0.5 — Austin Bonander <austin.bonander@gmail.com>
-
-~~~~
-The MIT License (MIT)
-
-Copyright (c) 2015 Austin Bonander
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
 
 ~~~~
 
