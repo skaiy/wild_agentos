@@ -2092,6 +2092,24 @@ pub(crate) async fn upsert_object_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    if let Ok(def) = store.load_definition(ONT_DOMAIN) {
+        if let Some(existing) = def.object_types.iter().find(|item| item.id == obj.id) {
+            if !existing
+                .permissions
+                .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "object type edit permission denied",
+                        "object_type": existing.id,
+                        "required_roles": existing.permissions.edit_roles,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
     match store.upsert_object_type(ONT_DOMAIN, &obj) {
         Ok(()) => (
             StatusCode::OK,
@@ -2117,6 +2135,24 @@ pub(crate) async fn update_object_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    if let Ok(def) = store.load_definition(ONT_DOMAIN) {
+        if let Some(existing) = def.object_types.iter().find(|item| item.id == obj.id) {
+            if !existing
+                .permissions
+                .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "object type edit permission denied",
+                        "object_type": existing.id,
+                        "required_roles": existing.permissions.edit_roles,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
     match store.upsert_object_type(ONT_DOMAIN, &obj) {
         Ok(()) => (
             StatusCode::OK,
@@ -2249,6 +2285,23 @@ pub(crate) async fn upsert_action_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    if let Ok(def) = store.load_definition(ONT_DOMAIN) {
+        if let Some(existing) = def.action_types.iter().find(|item| item.id == action.id) {
+            if !existing
+                .permissions
+                .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "action edit permission denied",
+                        "required_roles": existing.permissions.edit_roles,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
     match store.upsert_action_type(ONT_DOMAIN, &action) {
         Ok(()) => (
             StatusCode::OK,
@@ -2277,6 +2330,23 @@ pub(crate) async fn update_action_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    if let Ok(def) = store.load_definition(ONT_DOMAIN) {
+        if let Some(existing) = def.action_types.iter().find(|item| item.id == action.id) {
+            if !existing
+                .permissions
+                .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "action edit permission denied",
+                        "required_roles": existing.permissions.edit_roles,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
     match store.upsert_action_type(ONT_DOMAIN, &action) {
         Ok(()) => (
             StatusCode::OK,
@@ -2612,6 +2682,51 @@ fn ev_object_exists(kg: &KnowledgeGraphStore, claims: &IsolationClaims, iri: &st
     kg.query_sparql_for_claims(claims, &q)
         .map(|r| !r.is_empty())
         .unwrap_or(false)
+}
+
+/// Load claims-scoped instance properties for object-property submission criteria.
+fn load_instance_properties(
+    kg: &KnowledgeGraphStore,
+    claims: &IsolationClaims,
+    object_type: &str,
+    key: &str,
+) -> serde_json::Map<String, Value> {
+    let iri = ev_instance_iri(object_type, key);
+    let q = format!("SELECT ?p ?o WHERE {{ <{iri}> ?p ?o }}");
+    let mut properties = serde_json::Map::new();
+    let Ok(rows) = kg.query_sparql_for_claims(claims, &q) else {
+        return properties;
+    };
+    let prefix = "https://agentos.ontology/ev/prop/";
+    for row in rows {
+        let Some(predicate) = row
+            .get("?p")
+            .or_else(|| row.get("p"))
+            .and_then(|value| value.as_str())
+        else {
+            continue;
+        };
+        let name = predicate
+            .trim_matches(|ch| ch == '<' || ch == '>')
+            .strip_prefix(prefix)
+            .unwrap_or(predicate);
+        let Some(raw) = row.get("?o").or_else(|| row.get("o")) else {
+            continue;
+        };
+        let value = if let Some(text) = raw.as_str() {
+            if let Ok(number) = text.parse::<f64>() {
+                json!(number)
+            } else if text == "true" || text == "false" {
+                json!(text == "true")
+            } else {
+                json!(text)
+            }
+        } else {
+            raw.clone()
+        };
+        properties.insert(name.to_string(), value);
+    }
+    properties
 }
 
 /// 对象存在性前置条件解析（知识/业务分流，MCP 向后兼容扩展位）。
@@ -3058,11 +3173,76 @@ pub(crate) async fn invoke_action_handler(
         );
     }
 
-    let submission = crate::knowledge_graph::ontology_schema::validate_action_submission(
-        &ont,
-        &action,
-        &req.params,
-    );
+    if !action
+        .permissions
+        .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "action edit permission denied",
+                "required_roles": action.permissions.edit_roles,
+            })),
+        );
+    }
+    if let Some(object) = ont
+        .object_types
+        .iter()
+        .find(|item| item.id == action.applies_to)
+    {
+        if !object
+            .permissions
+            .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "object type edit permission denied",
+                    "object_type": object.id,
+                    "required_roles": object.permissions.edit_roles,
+                })),
+            );
+        }
+    }
+
+    let mut context =
+        crate::knowledge_graph::ontology_schema::SubmissionContext::from_claims_and_roles(
+            claims.actor_id(),
+            claims.tenant_id(),
+            claims.project_id(),
+            identity.roles.clone(),
+        );
+    if crate::knowledge_graph::ontology_schema::criteria_need_object_properties(&action) {
+        let Some(target) = req.target.as_deref().filter(|value| !value.is_empty()) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "action submission criteria failed",
+                    "detail": "object property criteria require a target instance id",
+                })),
+            );
+        };
+        match KnowledgeGraphStore::with_shared_store(state.kg_store.clone()) {
+            Ok(kg) => {
+                context.object_properties =
+                    load_instance_properties(&kg, claims, &action.applies_to, target);
+            }
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e })),
+                )
+            }
+        }
+    }
+
+    let submission =
+        crate::knowledge_graph::ontology_schema::validate_action_submission_with_context(
+            &ont,
+            &action,
+            &req.params,
+            &context,
+        );
     if !submission.valid {
         return (
             StatusCode::BAD_REQUEST,
@@ -3542,6 +3722,7 @@ mod ontology_crud_tests {
                         properties: vec![],
                         implements: vec![],
                         shared_properties: vec![],
+                        permissions: Default::default(),
                     }],
                     link_types: vec![],
                     provenance: None,

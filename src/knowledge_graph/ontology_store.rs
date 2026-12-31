@@ -863,6 +863,7 @@ mod tests {
             .required()],
             implements: vec![],
             shared_properties: vec![],
+            permissions: Default::default(),
         }
     }
 
@@ -956,6 +957,7 @@ mod tests {
             icon: "Zap".into(),
             guardrails: ActionGuardrailConfig::default(),
             submission_criteria: vec![],
+            permissions: Default::default(),
         }
     }
 

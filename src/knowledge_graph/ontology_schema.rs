@@ -140,6 +140,49 @@ pub struct InterfaceType {
     pub shared_properties: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extends: Vec<String>,
+    /// Link constraints that implementers must satisfy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<InterfaceLink>,
+}
+
+/// Link constraint declared by an interface. Implementers must expose a matching link type.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InterfaceLink {
+    pub id: String,
+    pub target: String,
+    pub cardinality: crate::knowledge_graph::ontology_layer::Cardinality,
+}
+
+/// Optional role gates on a type. Empty lists keep the legacy claims-only contract.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypePermissions {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub view_roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edit_roles: Vec<String>,
+}
+
+impl TypePermissions {
+    pub fn is_empty(&self) -> bool {
+        self.view_roles.is_empty() && self.edit_roles.is_empty()
+    }
+
+    pub fn allows_edit(&self, roles: &[String], platform_admin_role: &str) -> bool {
+        Self::allows(&self.edit_roles, roles, platform_admin_role)
+    }
+
+    pub fn allows_view(&self, roles: &[String], platform_admin_role: &str) -> bool {
+        Self::allows(&self.view_roles, roles, platform_admin_role)
+    }
+
+    fn allows(required: &[String], roles: &[String], platform_admin_role: &str) -> bool {
+        if required.is_empty() {
+            return true;
+        }
+        roles.iter().any(|role| {
+            role == platform_admin_role || required.iter().any(|allowed| allowed == role)
+        })
+    }
 }
 
 /// Comparison used by a parameter submission condition.
@@ -185,12 +228,70 @@ pub enum SubmissionCriterion {
         #[serde(default)]
         failure_message: String,
     },
+    CurrentUser {
+        field: UserField,
+        op: CompareOp,
+        #[serde(default)]
+        value: Value,
+        #[serde(default)]
+        failure_message: String,
+    },
+    ObjectProperty {
+        property: String,
+        op: CompareOp,
+        #[serde(default)]
+        value: Value,
+        #[serde(default)]
+        failure_message: String,
+    },
+}
+
+/// Verified caller attribute inspected by a `current_user` criterion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserField {
+    ActorId,
+    TenantId,
+    ProjectId,
+    Role,
+}
+
+/// Runtime facts used to evaluate submission criteria. HTTP handlers fill this
+/// from verified claims; preview workflows can reuse the same shape.
+#[derive(Debug, Clone, Default)]
+pub struct SubmissionContext {
+    pub actor_id: String,
+    pub tenant_id: String,
+    pub project_id: String,
+    pub roles: Vec<String>,
+    pub object_properties: Map<String, Value>,
+}
+
+impl SubmissionContext {
+    pub fn from_claims_and_roles(
+        actor_id: impl Into<String>,
+        tenant_id: impl Into<String>,
+        project_id: impl Into<String>,
+        roles: Vec<String>,
+    ) -> Self {
+        Self {
+            actor_id: actor_id.into(),
+            tenant_id: tenant_id.into(),
+            project_id: project_id.into(),
+            roles,
+            object_properties: Map::new(),
+        }
+    }
 }
 
 /// Parse a JSON ontology document and validate it. Errors name the field to fix.
 pub fn parse_and_validate_ontology(json: &str) -> Result<OntologyDefinition, String> {
     let def: OntologyDefinition = serde_json::from_str(json).map_err(|e| {
-        format!("ontology JSON could not be parsed: {e}. Check commas, quotes, and field names.")
+        format!(
+            "ontology JSON could not be parsed at line {}, column {}: {e}. Check commas, quotes, and field names.",
+            e.line(),
+            e.column()
+        )
     })?;
     let report = validate_ontology(&def);
     if report.valid {
@@ -198,6 +299,13 @@ pub fn parse_and_validate_ontology(json: &str) -> Result<OntologyDefinition, Str
     } else {
         Err(report.error_message())
     }
+}
+
+/// Prefix a schema error with the pack-relative file a loader should edit.
+pub fn pack_schema_error(schema_rel: &str, detail: &str) -> String {
+    format!(
+        "ontology schema `{schema_rel}` failed validation:\n{detail}\nFix the named path in `{schema_rel}` and reload the pack."
+    )
 }
 
 /// Validate identifiers, references, constraints, interfaces, and action criteria.
@@ -344,6 +452,7 @@ pub fn validate_ontology(def: &OntologyDefinition) -> SchemaReport {
             &shared,
             &value_types,
             &structs,
+            &object_ids,
             &mut issues,
         );
     }
@@ -357,6 +466,11 @@ pub fn validate_ontology(def: &OntologyDefinition) -> SchemaReport {
             &interfaces,
             &value_types,
             &structs,
+            &mut issues,
+        );
+        validate_permissions(
+            &object.permissions,
+            &format!("object_types[{index}].permissions"),
             &mut issues,
         );
     }
@@ -396,6 +510,11 @@ pub fn validate_ontology(def: &OntologyDefinition) -> SchemaReport {
             &object_ids,
             &interfaces,
             &value_types,
+            &mut issues,
+        );
+        validate_permissions(
+            &action.permissions,
+            &format!("action_types[{index}].permissions"),
             &mut issues,
         );
     }
@@ -469,6 +588,16 @@ pub fn validate_action_submission(
     action: &ActionType,
     params: &Map<String, Value>,
 ) -> SchemaReport {
+    validate_action_submission_with_context(def, action, params, &SubmissionContext::default())
+}
+
+/// Same as [`validate_action_submission`], with verified caller and object facts.
+pub fn validate_action_submission_with_context(
+    def: &OntologyDefinition,
+    action: &ActionType,
+    params: &Map<String, Value>,
+    context: &SubmissionContext,
+) -> SchemaReport {
     let mut issues = Vec::new();
     let value_types: HashMap<&str, &ValueType> = def
         .value_types
@@ -527,7 +656,7 @@ pub fn validate_action_submission(
     }
 
     for (index, criterion) in action.submission_criteria.iter().enumerate() {
-        if let Err(message) = evaluate_criterion(criterion, params) {
+        if let Err(message) = evaluate_criterion(criterion, params, context) {
             issues.push(SchemaIssue::new(
                 format!("submission_criteria[{index}]"),
                 "submission_criteria",
@@ -536,6 +665,25 @@ pub fn validate_action_submission(
         }
     }
     SchemaReport::from_issues(issues)
+}
+
+/// True when any criterion inspects a live object property.
+pub fn criteria_need_object_properties(action: &ActionType) -> bool {
+    action
+        .submission_criteria
+        .iter()
+        .any(criterion_needs_object_properties)
+}
+
+fn criterion_needs_object_properties(criterion: &SubmissionCriterion) -> bool {
+    match criterion {
+        SubmissionCriterion::All { criteria, .. } | SubmissionCriterion::Any { criteria, .. } => {
+            criteria.iter().any(criterion_needs_object_properties)
+        }
+        SubmissionCriterion::Not { criterion, .. } => criterion_needs_object_properties(criterion),
+        SubmissionCriterion::ObjectProperty { .. } => true,
+        SubmissionCriterion::Param { .. } | SubmissionCriterion::CurrentUser { .. } => false,
+    }
 }
 
 /// Resolve local properties plus referenced shared properties for an object type.
@@ -715,6 +863,7 @@ fn validate_interface(
     shared: &HashMap<&str, &SharedProperty>,
     value_types: &HashMap<&str, &ValueType>,
     structs: &HashMap<&str, &StructType>,
+    object_ids: &HashSet<&str>,
     issues: &mut Vec<SchemaIssue>,
 ) {
     if interface.id.trim().is_empty() {
@@ -772,6 +921,41 @@ fn validate_interface(
             structs,
             issues,
         );
+    }
+    let mut link_ids = HashSet::new();
+    for (index, link) in interface.links.iter().enumerate() {
+        let link_path = format!("{path}.links[{index}]");
+        if link.id.trim().is_empty() {
+            issues.push(SchemaIssue::new(
+                format!("{link_path}.id"),
+                "empty_id",
+                format!(
+                    "interface `{}` has a link constraint with an empty id",
+                    interface.id
+                ),
+            ));
+        } else if !link_ids.insert(link.id.as_str()) {
+            issues.push(SchemaIssue::new(
+                format!("{link_path}.id"),
+                "duplicate_link",
+                format!(
+                    "interface `{}` repeats link constraint `{}`",
+                    interface.id, link.id
+                ),
+            ));
+        }
+        if !object_ids.contains(link.target.as_str())
+            && !interfaces.contains_key(link.target.as_str())
+        {
+            issues.push(SchemaIssue::new(
+                format!("{link_path}.target"),
+                "unknown_endpoint",
+                format!(
+                    "interface `{}` link `{}` target `{}` is not an object type or interface",
+                    interface.id, link.id, link.target
+                ),
+            ));
+        }
     }
 }
 
@@ -981,6 +1165,71 @@ fn validate_criterion_shape(
                 ));
             }
         }
+        SubmissionCriterion::CurrentUser { op, value, .. } => {
+            validate_compare_shape(op, value, path, issues);
+        }
+        SubmissionCriterion::ObjectProperty {
+            property,
+            op,
+            value,
+            ..
+        } => {
+            if property.trim().is_empty() {
+                issues.push(SchemaIssue::new(
+                    format!("{path}.property"),
+                    "empty_name",
+                    "object property criterion must name a property",
+                ));
+            }
+            validate_compare_shape(op, value, path, issues);
+        }
+    }
+}
+
+fn validate_permissions(permissions: &TypePermissions, path: &str, issues: &mut Vec<SchemaIssue>) {
+    for (field, roles) in [
+        ("view_roles", permissions.view_roles.as_slice()),
+        ("edit_roles", permissions.edit_roles.as_slice()),
+    ] {
+        for (index, role) in roles.iter().enumerate() {
+            if role.trim().is_empty() {
+                issues.push(SchemaIssue::new(
+                    format!("{path}.{field}[{index}]"),
+                    "empty_role",
+                    format!("{field} entries must be non-empty role names"),
+                ));
+            }
+        }
+    }
+}
+
+fn validate_compare_shape(
+    op: &CompareOp,
+    value: &Value,
+    path: &str,
+    issues: &mut Vec<SchemaIssue>,
+) {
+    if matches!(op, CompareOp::Matches) {
+        match value.as_str() {
+            Some(pattern) if Regex::new(pattern).is_ok() => {}
+            Some(pattern) => issues.push(SchemaIssue::new(
+                format!("{path}.value"),
+                "invalid_pattern",
+                format!("matches criterion has invalid regular expression `{pattern}`"),
+            )),
+            None => issues.push(SchemaIssue::new(
+                format!("{path}.value"),
+                "invalid_pattern",
+                "matches criterion requires a string regular expression",
+            )),
+        }
+    }
+    if matches!(op, CompareOp::In) && !value.is_array() {
+        issues.push(SchemaIssue::new(
+            format!("{path}.value"),
+            "invalid_in_list",
+            "in criterion requires an array value",
+        ));
     }
 }
 
@@ -1014,7 +1263,45 @@ fn check_interface_implementation(
             ));
         }
     }
+    let required_links = collect_interface_links(def, interface_id, &mut HashSet::new())?;
+    for required_link in required_links {
+        let matched = def.link_types.iter().any(|link| {
+            link.id == required_link.id
+                && (link.source == object.id
+                    || object.implements.iter().any(|id| id == &link.source))
+                && link.target == required_link.target
+                && link.cardinality == required_link.cardinality
+        });
+        if !matched {
+            return Err(format!(
+                "object type `{}` implements `{interface_id}` but is missing link `{}` to `{}` ({:?})",
+                object.id, required_link.id, required_link.target, required_link.cardinality
+            ));
+        }
+    }
     Ok(())
+}
+
+fn collect_interface_links(
+    def: &OntologyDefinition,
+    interface_id: &str,
+    visiting: &mut HashSet<String>,
+) -> Result<Vec<InterfaceLink>, String> {
+    if !visiting.insert(interface_id.to_string()) {
+        return Err(format!(
+            "interface `{interface_id}` participates in an extends cycle"
+        ));
+    }
+    let Some(interface) = def.interfaces.iter().find(|item| item.id == interface_id) else {
+        return Err(format!("interface `{interface_id}` is not defined"));
+    };
+    let mut links = Vec::new();
+    for parent in &interface.extends {
+        links.extend(collect_interface_links(def, parent, visiting)?);
+    }
+    links.extend(interface.links.clone());
+    visiting.remove(interface_id);
+    Ok(links)
 }
 
 fn collect_interface_properties(
@@ -1251,6 +1538,7 @@ fn check_value_type(value_type: &ValueType, value: &Value) -> Result<(), String>
 fn evaluate_criterion(
     criterion: &SubmissionCriterion,
     params: &Map<String, Value>,
+    context: &SubmissionContext,
 ) -> Result<(), String> {
     match criterion {
         SubmissionCriterion::All {
@@ -1258,7 +1546,7 @@ fn evaluate_criterion(
             failure_message,
         } => {
             for child in criteria {
-                if evaluate_criterion(child, params).is_err() {
+                if evaluate_criterion(child, params, context).is_err() {
                     return Err(default_failure(
                         failure_message,
                         "not all submission criteria were met",
@@ -1273,7 +1561,7 @@ fn evaluate_criterion(
         } => {
             if criteria
                 .iter()
-                .any(|child| evaluate_criterion(child, params).is_ok())
+                .any(|child| evaluate_criterion(child, params, context).is_ok())
             {
                 Ok(())
             } else {
@@ -1287,7 +1575,7 @@ fn evaluate_criterion(
             criterion,
             failure_message,
         } => {
-            if evaluate_criterion(criterion, params).is_ok() {
+            if evaluate_criterion(criterion, params, context).is_ok() {
                 Err(default_failure(
                     failure_message,
                     "a forbidden submission condition was met",
@@ -1313,6 +1601,81 @@ fn evaluate_criterion(
                 ))
             }
         }
+        SubmissionCriterion::CurrentUser {
+            field,
+            op,
+            value,
+            failure_message,
+        } => {
+            let passed = match field {
+                UserField::Role => compare_roles(&context.roles, *op, value)?,
+                UserField::ActorId => {
+                    compare_param(Some(&Value::String(context.actor_id.clone())), *op, value)?
+                }
+                UserField::TenantId => {
+                    compare_param(Some(&Value::String(context.tenant_id.clone())), *op, value)?
+                }
+                UserField::ProjectId => {
+                    compare_param(Some(&Value::String(context.project_id.clone())), *op, value)?
+                }
+            };
+            if passed {
+                Ok(())
+            } else {
+                Err(default_failure(
+                    failure_message,
+                    &format!("current user `{field:?}` failed `{op:?}` check"),
+                ))
+            }
+        }
+        SubmissionCriterion::ObjectProperty {
+            property,
+            op,
+            value,
+            failure_message,
+        } => {
+            if context.object_properties.is_empty() {
+                return Err(default_failure(
+                    failure_message,
+                    &format!(
+                        "object property `{property}` is unavailable; load the target instance before submit"
+                    ),
+                ));
+            }
+            let actual = context.object_properties.get(property);
+            let passed = compare_param(actual, *op, value)?;
+            if passed {
+                Ok(())
+            } else {
+                Err(default_failure(
+                    failure_message,
+                    &format!("object property `{property}` failed `{op:?}` check"),
+                ))
+            }
+        }
+    }
+}
+
+fn compare_roles(roles: &[String], op: CompareOp, expected: &Value) -> Result<bool, String> {
+    match op {
+        CompareOp::IsEmpty => Ok(roles.is_empty()),
+        CompareOp::IsNotEmpty => Ok(!roles.is_empty()),
+        CompareOp::Eq => Ok(expected
+            .as_str()
+            .is_some_and(|role| roles.iter().any(|held| held == role))),
+        CompareOp::Ne => Ok(expected
+            .as_str()
+            .is_some_and(|role| roles.iter().all(|held| held != role))),
+        CompareOp::In => {
+            let Some(list) = expected.as_array() else {
+                return Err("in criterion requires an array value".into());
+            };
+            Ok(roles.iter().any(|held| {
+                list.iter()
+                    .any(|item| item.as_str().is_some_and(|role| role == held))
+            }))
+        }
+        _ => Err("role checks support eq, ne, in, is_empty, and is_not_empty".into()),
     }
 }
 
@@ -1484,6 +1847,7 @@ mod tests {
             properties,
             implements: vec![],
             shared_properties: vec![],
+            permissions: Default::default(),
         }
     }
 
@@ -1596,6 +1960,7 @@ mod tests {
             properties: vec![PropertySpec::new("code", "Code", PropertyType::String).required()],
             shared_properties: vec![],
             extends: vec![],
+            links: vec![],
         });
         let mut object = sample_object(
             "FaultCode",
@@ -1693,6 +2058,7 @@ mod tests {
             side_effects: vec![],
             icon: "Zap".into(),
             guardrails: Default::default(),
+            permissions: Default::default(),
             submission_criteria: vec![SubmissionCriterion::All {
                 criteria: vec![
                     param_criterion("soh", CompareOp::Gte, json!(0), "SOH must be at least 0"),
@@ -1748,6 +2114,148 @@ mod tests {
     fn parse_error_names_json_problem() {
         let err = parse_and_validate_ontology("{").unwrap_err();
         assert!(err.contains("could not be parsed"));
+        assert!(err.contains("line"));
+        assert!(err.contains("column"));
+        let packed = pack_schema_error("ontology/schema.json", &err);
+        assert!(packed.contains("ontology/schema.json"));
+        assert!(packed.contains("Fix the named path"));
+    }
+
+    #[test]
+    fn interface_implementation_requires_matching_links() {
+        let mut def = empty_def();
+        def.object_types.push(sample_object(
+            "Vehicle",
+            vec![PropertySpec::new("vin", "VIN", PropertyType::String).required()],
+        ));
+        def.interfaces.push(InterfaceType {
+            id: "Diagnosable".into(),
+            iri: "https://example.test/Diagnosable".into(),
+            label: "Diagnosable".into(),
+            description: String::new(),
+            properties: vec![PropertySpec::new("code", "Code", PropertyType::String).required()],
+            shared_properties: vec![],
+            extends: vec![],
+            links: vec![InterfaceLink {
+                id: "diagnosesVehicle".into(),
+                target: "Vehicle".into(),
+                cardinality: Cardinality::ManyToOne,
+            }],
+        });
+        let mut object = sample_object(
+            "FaultCode",
+            vec![PropertySpec::new("code", "Code", PropertyType::String).required()],
+        );
+        object.implements = vec!["Diagnosable".into()];
+        def.object_types.push(object);
+        let report = validate_ontology(&def);
+        assert!(!report.valid);
+        assert!(report
+            .error_message()
+            .contains("missing link `diagnosesVehicle`"));
+
+        def.link_types.push(LinkType {
+            id: "diagnosesVehicle".into(),
+            iri: "https://example.test/diagnosesVehicle".into(),
+            label: "diagnoses vehicle".into(),
+            description: String::new(),
+            source: "FaultCode".into(),
+            target: "Vehicle".into(),
+            cardinality: Cardinality::ManyToOne,
+        });
+        assert!(validate_ontology(&def).valid);
+    }
+
+    #[test]
+    fn current_user_and_object_property_criteria_use_context() {
+        let mut action = ActionType {
+            id: "UpdateBatterySoh".into(),
+            iri: "https://example.test/action/UpdateBatterySoh".into(),
+            label: "Update SOH".into(),
+            description: String::new(),
+            applies_to: "Battery".into(),
+            parameters: vec![ActionParam::new(
+                "battery_id",
+                "Battery",
+                PropertyType::String,
+                true,
+            )],
+            preconditions: vec![],
+            side_effects: vec![],
+            icon: "Zap".into(),
+            guardrails: Default::default(),
+            permissions: Default::default(),
+            submission_criteria: vec![
+                SubmissionCriterion::CurrentUser {
+                    field: UserField::Role,
+                    op: CompareOp::In,
+                    value: json!(["technician"]),
+                    failure_message: "technician role required".into(),
+                },
+                SubmissionCriterion::ObjectProperty {
+                    property: "soh".into(),
+                    op: CompareOp::Lte,
+                    value: json!(100),
+                    failure_message: "current SOH must be readable".into(),
+                },
+            ],
+        };
+        let mut def = empty_def();
+        def.object_types.push(sample_object(
+            "Battery",
+            vec![
+                PropertySpec::new("battery_id", "Battery", PropertyType::String).required(),
+                PropertySpec::new("soh", "SOH", PropertyType::Number),
+            ],
+        ));
+        def.action_types.push(action.clone());
+        assert!(validate_ontology(&def).valid);
+        assert!(criteria_need_object_properties(&action));
+
+        let mut params = Map::new();
+        params.insert("battery_id".into(), json!("BAT-1"));
+        let denied = validate_action_submission_with_context(
+            &def,
+            &action,
+            &params,
+            &SubmissionContext::from_claims_and_roles("actor", "tenant", "project", vec![]),
+        );
+        assert!(!denied.valid);
+        assert!(denied.error_message().contains("technician role required"));
+
+        let mut context = SubmissionContext::from_claims_and_roles(
+            "actor",
+            "tenant",
+            "project",
+            vec!["technician".into()],
+        );
+        context.object_properties.insert("soh".into(), json!(87.5));
+        assert!(validate_action_submission_with_context(&def, &action, &params, &context).valid);
+
+        action.submission_criteria = vec![SubmissionCriterion::ObjectProperty {
+            property: "soh".into(),
+            op: CompareOp::Lte,
+            value: json!(100),
+            failure_message: String::new(),
+        }];
+        let missing = validate_action_submission(&def, &action, &params);
+        assert!(!missing.valid);
+        assert!(missing.error_message().contains("unavailable"));
+    }
+
+    #[test]
+    fn type_permissions_gate_edit_when_configured() {
+        let open = TypePermissions::default();
+        assert!(open.allows_edit(&[], "platform_admin"));
+        let gated = TypePermissions {
+            view_roles: vec!["reader".into()],
+            edit_roles: vec!["editor".into()],
+        };
+        assert!(!gated.allows_edit(&[], "platform_admin"));
+        assert!(gated.allows_edit(&["editor".into()], "platform_admin"));
+        assert!(gated.allows_edit(&["platform_admin".into()], "platform_admin"));
+        assert!(!gated.allows_view(&["editor".into()], "platform_admin"));
+        assert!(gated.allows_view(&["reader".into()], "platform_admin"));
     }
 
     #[test]

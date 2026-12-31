@@ -418,11 +418,14 @@ fn verify_pack_ontology_schema(
         )
     })?;
     let def = crate::knowledge_graph::ontology_schema::parse_and_validate_ontology(&json)
-        .map_err(|e| format!("ontology schema `{}` failed validation:\n{e}", schema_rel))?;
+        .map_err(|e| crate::knowledge_graph::ontology_schema::pack_schema_error(schema_rel, &e))?;
     if def.domain != manifest.domain {
-        return Err(format!(
-            "ontology schema domain `{}` does not match pack domain `{}`",
-            def.domain, manifest.domain
+        return Err(crate::knowledge_graph::ontology_schema::pack_schema_error(
+            schema_rel,
+            &format!(
+                "domain `{}` does not match pack domain `{}`. Set `domain` in `{schema_rel}` to `{}`.",
+                def.domain, manifest.domain, manifest.domain
+            ),
         ));
     }
     Ok(())
@@ -1159,7 +1162,9 @@ package:
         .unwrap();
         let err = run_knowledge_pack_gate(&root).unwrap_err();
         assert!(
-            err.contains("ontology schema") && err.contains("min"),
+            err.contains("ontology schema")
+                && err.contains("min")
+                && err.contains("Fix the named path"),
             "expected actionable schema error, got: {err}"
         );
     }

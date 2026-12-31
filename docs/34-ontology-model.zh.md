@@ -22,11 +22,11 @@
 | 共享属性 | 一份属性定义供多个对象类型复用 | 未建模 | 本体上的 `SharedProperty`，对象类型按 id 引用 |
 | 值类型 | 带约束、可复用的基础类型包装 | 仅有枚举，无最小/最大/模式 | `ValueType` 支持范围、长度、正则、允许值 |
 | 结构体 | 一个属性承载多个类型化字段 | 未建模 | `StructType`；禁止嵌套结构体 |
-| 接口 | 多态契约，对象类型实现接口 | 未建模 | `InterfaceType` 支持 `extends`；实现方必须匹配属性 |
-| 动作类型 | 参数、规则、提交条件、副作用 | 参数、自由文本前置条件、副作用、护栏 | 结构化 `submission_criteria`，调用前校验 |
+| 接口 | 多态契约，对象类型实现接口 | 未建模 | `InterfaceType` 支持 `extends` 与链接约束；实现方必须匹配属性与链接 |
+| 动作类型 | 参数、规则、提交条件、副作用 | 参数、自由文本前置条件、副作用、护栏 | 结构化 `submission_criteria`，调用前校验，含当前用户与对象属性条件 |
 | 函数 | 可执行的本体逻辑 | 带表达式字符串的声明式 `FunctionDef` | 不变；本里程碑仍不执行表达式 |
-| 本体权限 | 资源与实例权限 | 运行时图使用隔离 claims；类型 CRUD 需要 JWT claims | schema 校验不替代隔离；见剩余差距 |
-| 包 / schema 加载 | 非法本体以字段级错误失败 | 示例包只检查锚点与 SHACL | 包加载时可选解析并校验 `ontology/schema.json` |
+| 本体权限 | 资源与实例权限 | 运行时图使用隔离 claims；类型 CRUD 需要 JWT claims | 对象类型与动作类型可选 `permissions.view_roles` / `edit_roles`；空列表保持仅 claims 契约 |
+| 包 / schema 加载 | 非法本体以字段级错误失败 | 示例包只检查锚点与 SHACL | 包加载时可选解析并校验 `ontology/schema.json`；解析失败给出文件路径与 JSON 行列 |
 | 分支 / 提案 | 本体分支与提案评审 | 本线不做 | 留给分支/提案工作 |
 
 ## 已实现内容
@@ -55,8 +55,9 @@
 
 - 共享属性只保存一份元数据，对象类型列出共享属性 id。
 - 结构体组合字段；结构体字段本身不能再是结构体。
-- 接口声明属性。对象类型列出 `implements`。实现方必须提供同基础类型的接口属性，
-  且接口上的必填属性在对象类型上也必须必填。
+- 接口声明属性与可选链接约束。对象类型列出 `implements`。实现方必须提供同基础
+  类型的接口属性，接口上的必填属性在对象类型上也必须必填，并且必须存在相同
+  id、目标与基数的链接。
 
 ### 动作提交条件
 
@@ -64,13 +65,23 @@
 
 - `param` 比较：`eq`、`ne`、`lt`、`lte`、`gt`、`gte`、`matches`、`in`、
   `is_empty`、`is_not_empty`
+- `current_user`：检查已验证的 `actor_id`、`tenant_id`、`project_id` 或 `role`
+- `object_property`：检查目标实例属性；invoke 从 claims 图加载这些属性，缺失则失败
 - `all`、`any`、`not` 组合
 - 失败时返回的 `failure_message`
 
 `POST /api/v1/ontology/actions/:id/invoke` 在可执行动作检查、dry-run SPARQL
 或 staging 写入 **之前** 评估这些条件以及参数值类型。种子动作 `UpdateBatterySoh`
 要求 `soh` 位于 0 到 100。未通过这些检查的提交返回 HTTP 400，即使该动作目前
-还不能执行。
+还不能执行。预览流程可使用同一 `SubmissionContext` 调用
+`validate_action_submission_with_context`。
+
+### 本体权限
+
+对象类型与动作类型可声明 `permissions.view_roles` 与 `permissions.edit_roles`。
+空列表保持原先仅 claims 的契约。设置了 `edit_roles` 时，类型 upsert 与动作
+invoke 需要其中之一或 `PLATFORM_ADMIN`。`view_roles` 会被存储并校验；
+`GET /api/v1/ontology/types` 目前仍返回完整目录，因为该路由尚未鉴权。
 
 自由文本 `preconditions` 仍是说明文字。对象是否存在仍由现有动作处理器检查。
 
@@ -80,7 +91,7 @@ EV 维修示例包新增 `ontology/schema.json` 与 `package.ontology_schema`。
 
 1. 校验种子 `ev-repair` 本体。
 2. 若存在 `package.ontology_schema`，将其解析为 `OntologyDefinition`，失败时
-   返回 schema 错误文本。
+   返回文件路径、应修改的字段，以及如何修复的说明。JSON 解析失败包含行号与列号。
 3. 保留原有锚点、SHACL、Skill 与 golden 夹具检查。
 
 省略 `ontology_schema` 的包仍可加载。示例包带上该文件，以便 CI 看到新模型。
@@ -96,10 +107,12 @@ EV 维修示例包新增 `ontology/schema.json` 与 `package.ontology_schema`。
 ## 剩余差距
 
 - 函数仍是声明，没有隔离的函数运行时。
-- 本体资源权限还不是 Foundry 风格的项目/角色模型。运行时数据访问继续使用已验证
-  的隔离 claims。
-- 尚未实现接口链接约束，以及以接口为目标的动作。
-- 提交条件目前只检查参数，不检查当前用户组或实时对象属性。
+- 本体权限是类型级角色列表，还不是 Foundry 风格的项目角色、标记或实例 ACL。
+  `GET /api/v1/ontology/types` 不按 `view_roles` 过滤。运行时数据访问继续使用
+  已验证的隔离 claims。
+- 动作仍指向单一对象类型，尚不能以接口为目标。
+- 当前用户组按已验证身份上的角色建模，没有独立的用户组目录。
 - 本体分支与提案不在本文实现范围内。
 - 图实例写入尚未在每次 SPARQL 更新时按值类型复检；当前强制点是动作提交与显式
   实例校验。
+- 动作预览与回放留给预览线；本模块只提供可复用的校验类型。

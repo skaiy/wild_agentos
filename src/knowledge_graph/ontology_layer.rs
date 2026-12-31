@@ -116,6 +116,12 @@ pub struct ObjectType {
     /// Shared property ids imported onto this object type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_properties: Vec<String>,
+    /// Optional role gates. Empty lists keep claims-only access.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::knowledge_graph::ontology_schema::TypePermissions::is_empty"
+    )]
+    pub permissions: crate::knowledge_graph::ontology_schema::TypePermissions,
 }
 
 impl ObjectType {
@@ -239,6 +245,12 @@ pub struct ActionType {
     /// Conditions checked before the action is allowed to execute.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub submission_criteria: Vec<crate::knowledge_graph::ontology_schema::SubmissionCriterion>,
+    /// Optional role gates. Empty lists keep claims-only access.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::knowledge_graph::ontology_schema::TypePermissions::is_empty"
+    )]
+    pub permissions: crate::knowledge_graph::ontology_schema::TypePermissions,
 }
 
 /// FunctionDef — 动力层函数（派生属性 / AI 计算）。
@@ -384,6 +396,7 @@ fn obj(
         properties: props,
         implements: Vec::new(),
         shared_properties: Vec::new(),
+        permissions: Default::default(),
     }
 }
 
@@ -849,6 +862,7 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
             icon: "ClipboardList".into(),
             guardrails: ActionGuardrailConfig::default(),
             submission_criteria: vec![],
+            permissions: Default::default(),
         },
         ActionType {
             id: "UpdateBatterySoh".into(),
@@ -890,6 +904,7 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
                     failure_message: "SOH must be between 0 and 100".into(),
                 },
             ],
+            permissions: Default::default(),
         },
         ActionType {
             id: "MarkRecall".into(),
@@ -910,6 +925,7 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
             icon: "Megaphone".into(),
             guardrails: ActionGuardrailConfig::default(),
             submission_criteria: vec![],
+            permissions: Default::default(),
         },
         ActionType {
             id: "AppendFaq".into(),
@@ -938,6 +954,7 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
             icon: "MessageCirclePlus".into(),
             guardrails: ActionGuardrailConfig::default(),
             submission_criteria: vec![],
+            permissions: Default::default(),
         },
     ];
 
@@ -1035,6 +1052,7 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
             ],
             shared_properties: vec![],
             extends: vec![],
+            links: vec![],
         }],
         structs: vec![crate::knowledge_graph::ontology_schema::StructType {
             id: "CostRange".into(),

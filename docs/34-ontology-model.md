@@ -23,11 +23,11 @@ out of scope here.
 | Shared properties | One property definition reused on many object types | Not modeled | `SharedProperty` on the ontology; object types import by id |
 | Value types | Reusable constrained wrappers around a base type | Enums only, no min/max/pattern | `ValueType` with min/max, length, pattern, allowed values |
 | Structs | One property holding several typed fields | Not modeled | `StructType`; nested structs rejected |
-| Interfaces | Polymorphic contracts; object types implement them | Not modeled | `InterfaceType` with `extends`; implementers must match properties |
-| Action types | Parameters, rules, submission criteria, side effects | Parameters, free-text preconditions, side effects, guardrails | Structured `submission_criteria` checked before invoke |
+| Interfaces | Polymorphic contracts; object types implement them | Not modeled | `InterfaceType` with `extends` and link constraints; implementers must match properties and links |
+| Action types | Parameters, rules, submission criteria, side effects | Parameters, free-text preconditions, side effects, guardrails | Structured `submission_criteria` checked before invoke, including current-user and object-property conditions |
 | Functions | Executable ontology logic | Declarative `FunctionDef` with an expression string | Unchanged; expressions are still not executed here |
-| Ontology permissions | Resource and instance permissioning | Isolation claims on runtime graphs; type CRUD requires JWT claims | Schema validation does not replace isolation; see remaining gaps |
-| Pack / schema load | Invalid ontology fails with a field-level error | Example pack checked anchors and SHACL only | Optional `ontology/schema.json` is parsed and validated on pack load |
+| Ontology permissions | Resource and instance permissioning | Isolation claims on runtime graphs; type CRUD requires JWT claims | Optional `permissions.view_roles` / `edit_roles` on object and action types; empty lists keep the claims-only contract |
+| Pack / schema load | Invalid ontology fails with a field-level error | Example pack checked anchors and SHACL only | Optional `ontology/schema.json` is parsed and validated on pack load, with the file path and JSON line/column on parse failure |
 | Branching / proposals | Ontology branches and proposal review | Not in this line | Left to the branches/proposals work |
 
 ## What is implemented
@@ -59,9 +59,11 @@ types, and struct fields.
 
 - Shared properties store metadata once. Object types list shared-property ids.
 - Structs group fields. A struct field cannot itself be a struct.
-- Interfaces declare properties. An object type lists `implements`. The
-  implementer must provide each interface property with the same base type, and
-  required interface properties must be required on the object type.
+- Interfaces declare properties and optional link constraints. An object type
+  lists `implements`. The implementer must provide each interface property with
+  the same base type, required interface properties must be required on the
+  object type, and each interface link must exist with the same id, target, and
+  cardinality.
 
 ### Action submission criteria
 
@@ -69,6 +71,10 @@ An action type may declare `submission_criteria`:
 
 - `param` comparisons: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `matches`, `in`,
   `is_empty`, `is_not_empty`
+- `current_user` checks against verified `actor_id`, `tenant_id`, `project_id`,
+  or `role`
+- `object_property` checks against the target instance; invoke loads those
+  properties from the claims graph and fails closed if they are missing
 - `all`, `any`, and `not` combinators
 - a `failure_message` shown when the criterion fails
 
@@ -76,7 +82,17 @@ An action type may declare `submission_criteria`:
 parameter value types, **before** the executable-action check, dry-run SPARQL,
 or staging writes. The seeded `UpdateBatterySoh` action requires `soh` between
 0 and 100. A submission that fails those checks returns HTTP 400 even when the
-action is not yet executable.
+action is not yet executable. Preview workflows can call
+`validate_action_submission_with_context` with the same `SubmissionContext`.
+
+### Ontology permissions
+
+Object types and action types may declare `permissions.view_roles` and
+`permissions.edit_roles`. Empty lists keep the previous claims-only contract.
+When `edit_roles` is set, type upsert and action invoke require one of those
+roles or `PLATFORM_ADMIN`. `view_roles` is stored and validated; `GET
+/api/v1/ontology/types` still returns the full catalog because that route is
+unauthenticated today.
 
 Free-text `preconditions` remain descriptive. Runtime object-existence checks
 stay in the existing action handlers.
@@ -88,7 +104,9 @@ The EV-repair example pack adds `ontology/schema.json` and
 
 1. Validates the seeded `ev-repair` ontology.
 2. If `package.ontology_schema` is present, parses that JSON as an
-   `OntologyDefinition` and rejects the pack with the schema error text.
+   `OntologyDefinition` and rejects the pack with the file path, the named
+   field, and a sentence that says how to fix it. JSON parse failures include
+   line and column.
 3. Keeps the existing anchor, SHACL, Skill, and golden-fixture checks.
 
 Packs that omit `ontology_schema` still load. The showcase pack includes the
@@ -107,13 +125,17 @@ file so the new model is visible in CI.
 ## Remaining gaps
 
 - Functions are still declarations; there is no isolated function runtime.
-- Ontology resource permissions are not a Foundry-style project/role model.
-  Runtime data access continues to use verified isolation claims.
-- Interface link constraints and interface-targeted actions are not implemented.
-- Submission criteria currently inspect parameters only, not current-user groups
-  or live object properties.
+- Ontology permissions are type-level role lists, not Foundry-style project
+  roles, markings, or instance ACLs. `GET /api/v1/ontology/types` does not
+  filter by `view_roles`. Runtime data access continues to use verified
+  isolation claims.
+- Actions cannot yet target an interface; they still name one object type.
+- Current-user groups are modeled as roles on the verified identity, not as a
+  separate group directory.
 - Ontology branching and proposals are not part of this document's
   implementation.
 - Graph instance writes are not yet re-validated against value types on every
   SPARQL update; action submission and explicit instance validation are the
   current enforcement points.
+- Action preview and replay stay in the preview line; this module only exposes
+  reusable validation types.

@@ -286,6 +286,7 @@ pub fn from_csv_headers(
                 .collect(),
             implements: vec![],
             shared_properties: vec![],
+            permissions: Default::default(),
             id,
         }],
         link_types: links.into_iter().map(Into::into).collect(),
@@ -364,6 +365,7 @@ pub fn from_json_schema(
             properties: props,
             implements: vec![],
             shared_properties: vec![],
+            permissions: Default::default(),
             id,
         }],
         link_types: links.into_iter().map(Into::into).collect(),
@@ -478,6 +480,7 @@ pub fn from_sql_ddl(ddl: &str, links: Vec<DraftLinkInput>) -> Result<TypeDraftBu
                 .collect(),
             implements: vec![],
             shared_properties: vec![],
+            permissions: Default::default(),
             id: id.clone(),
         });
         foreign_keys.extend(table.foreign_keys.iter().map(|foreign_key| DraftLinkInput {
@@ -587,6 +590,7 @@ pub fn induce_from_terms(
             }],
             implements: vec![],
             shared_properties: vec![],
+            permissions: Default::default(),
             id,
         });
     }
@@ -651,6 +655,7 @@ fn openapi_object_type(
         properties,
         implements: vec![],
         shared_properties: vec![],
+        permissions: Default::default(),
         id,
     })
 }
