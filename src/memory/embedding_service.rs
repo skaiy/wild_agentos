@@ -219,6 +219,7 @@ impl OllamaEmbeddingService {
         Self {
             client: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(timeout_secs))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_default(),
             base_url: base_url.trim_end_matches('/').to_string(),

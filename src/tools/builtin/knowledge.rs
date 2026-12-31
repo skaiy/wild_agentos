@@ -263,16 +263,23 @@ pub async fn execute_knowledge_import_url(input: Value) -> Result<Value, String>
     let params: KnowledgeImportUrlInput =
         serde_json::from_value(input).map_err(|e| format!("Invalid input: {}", e))?;
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
-        .build()
-        .map_err(|e| format!("HTTP client: {}", e))?;
+    let target = crate::egress::vet_url(&params.url)
+        .await
+        .map_err(|error| error.to_string())?;
+    let client =
+        crate::egress::pinned_client(&target, 30).map_err(|e| format!("HTTP client: {}", e))?;
     let resp = client
-        .get(&params.url)
+        .get(target.url.clone())
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+        )
         .send()
         .await
         .map_err(|e| format!("Request failed: {}", e))?;
+    if resp.status().is_redirection() {
+        return Err("outbound destination returned a redirect".to_string());
+    }
     let html = resp
         .text()
         .await

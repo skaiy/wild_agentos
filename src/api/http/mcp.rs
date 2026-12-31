@@ -255,10 +255,8 @@ pub(crate) fn validate_strict_mcp_outbound_configuration() -> Result<(), &'stati
             "deprecated MCP subject environment variable is set"
         );
     }
-    if strict_mode && configured_outbound_mcp_origins()?.is_none() {
-        return Err(
-            "MCP_OUTBOUND_ALLOWED_ORIGINS must be configured when AGENTOS_AUTH_STRICT=true",
-        );
+    if configured_outbound_mcp_origins()?.is_none() {
+        return Err("MCP_OUTBOUND_ALLOWED_ORIGINS must be configured");
     }
     if strict_mode {
         configured_outbound_mcp_private_cidrs()?;
@@ -328,10 +326,11 @@ fn validate_outbound_mcp_endpoint(server: &Value) -> Result<(), &'static str> {
     if origin != registered_origin {
         return Err("catalog MCP endpoint does not match its registered origin");
     }
-    if let Some(allowed_origins) = configured_outbound_mcp_origins()? {
-        if !allowed_origins.contains(&origin) {
-            return Err("catalog MCP endpoint origin is not allowed");
-        }
+    let Some(allowed_origins) = configured_outbound_mcp_origins()? else {
+        return Err("MCP_OUTBOUND_ALLOWED_ORIGINS must be configured");
+    };
+    if !allowed_origins.contains(&origin) {
+        return Err("catalog MCP endpoint origin is not allowed");
     }
     Ok(())
 }
@@ -430,21 +429,6 @@ pub(super) fn never_permitted_outbound_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn local_development_outbound_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, _, _] = ip.octets();
-            a == 127 || a == 10 || a == 172 && (16..=31).contains(&b) || a == 192 && b == 168
-        }
-        IpAddr::V6(ip) => {
-            ip.is_loopback()
-                || embedded_outbound_ipv4(ip)
-                    .is_some_and(|v4| local_development_outbound_ip(IpAddr::V4(v4)))
-                || ip.segments()[0] & 0xfe00 == 0xfc00
-        }
-    }
-}
-
 fn outbound_ip_in_cidr(ip: IpAddr, cidr: &IpNet) -> bool {
     cidr.contains(&ip)
         || matches!((ip, cidr), (IpAddr::V6(v6), IpNet::V4(v4)) if embedded_outbound_ipv4(v6).is_some_and(|ip| v4.contains(&ip)))
@@ -490,19 +474,17 @@ async fn vetted_outbound_mcp_addresses(
     // MCP_OUTBOUND_ALLOWED_ORIGINS (IP literal or hostname) may reach private
     // and loopback addresses, e.g. a sidecar addressed by its container name.
     // The hostname is still resolved once and the vetted answer is pinned.
-    let origin_listed = origins
-        .as_ref()
-        .is_some_and(|origins| origins.contains(&url.origin().ascii_serialization()));
+    // An unset allowlist denies every destination.
+    let Some(origins) = origins else {
+        return Err(OutboundMcpResolutionError::NotAllowed);
+    };
+    let origin_listed = origins.contains(&url.origin().ascii_serialization());
     let permits_blocked = |ip: IpAddr| {
         origin_listed
-            || if literal.is_some() {
-                // Non-strict local development with no origin allowlist.
-                origins.is_none() && local_development_outbound_ip(ip)
-            } else {
-                private_cidrs
+            || (literal.is_none()
+                && private_cidrs
                     .iter()
-                    .any(|cidr| outbound_ip_in_cidr(ip, cidr))
-            }
+                    .any(|cidr| outbound_ip_in_cidr(ip, cidr)))
     };
     if addresses.iter().any(|address| {
         let ip = address.ip();
@@ -552,19 +534,27 @@ pub(crate) async fn register_mcp_server_handler(
     let registered_origin = if protocol == "http" {
         match endpoint_origin(&req.endpoint) {
             Ok(origin) => {
-                if let Some(allowed_origins) = match configured_outbound_mcp_origins() {
-                    Ok(origins) => origins,
-                    Err(error) => {
-                        return (StatusCode::BAD_REQUEST, Json(json!({"error": error})))
-                            .into_response()
-                    }
-                } {
-                    if !allowed_origins.contains(&origin) {
+                match configured_outbound_mcp_origins() {
+                    Ok(Some(allowed_origins)) if allowed_origins.contains(&origin) => {}
+                    Ok(Some(_)) => {
                         return (
                             StatusCode::FORBIDDEN,
                             Json(json!({"error": "catalog MCP endpoint origin is not allowed"})),
                         )
                             .into_response();
+                    }
+                    Ok(None) => {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(
+                                json!({"error": "MCP_OUTBOUND_ALLOWED_ORIGINS must be configured"}),
+                            ),
+                        )
+                            .into_response();
+                    }
+                    Err(error) => {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"error": error})))
+                            .into_response()
                     }
                 }
                 Some(origin)
@@ -1535,9 +1525,11 @@ mod tests {
         let b_addr = b.local_addr().unwrap();
         let b_accepts = counted_sidecar(b).await;
         let endpoint = format!("http://rebind.mcp.test:{}/mcp", a_addr.port());
-        // The origin is not listed, so only the CIDR opt-in can permit the
-        // private answer.
-        std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS");
+        // The listed origin may resolve to the CIDR-permitted loopback answer.
+        std::env::set_var(
+            "MCP_OUTBOUND_ALLOWED_ORIGINS",
+            endpoint_origin(&endpoint).unwrap(),
+        );
         let resolver = FlippingResolver::new(Ok(vec![a_addr]), vec![b_addr]);
         let (status, body) = outbound_test_invoke(&endpoint, &resolver).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -1546,11 +1538,11 @@ mod tests {
         assert_eq!(b_accepts.load(Ordering::SeqCst), 0);
 
         // An absent signing key proves rejection happens before JWT minting.
+        // A listed origin may reach loopback, so the blocked answer is a
+        // never-permitted metadata address.
         std::env::remove_var("MCP_JWT_SECRET");
-        for answers in [
-            vec![SocketAddr::new(b_addr.ip(), a_addr.port())],
-            vec![a_addr, SocketAddr::new(b_addr.ip(), a_addr.port())],
-        ] {
+        let blocked = SocketAddr::from(([169, 254, 169, 254], a_addr.port()));
+        for answers in [vec![blocked], vec![a_addr, blocked]] {
             let resolver = FlippingResolver::new(Ok(answers), vec![a_addr]);
             let (status, body) = outbound_test_invoke(&endpoint, &resolver).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -1617,8 +1609,10 @@ mod tests {
         std::env::remove_var("MCP_OUTBOUND_ALLOWED_PRIVATE_CIDRS");
         std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS");
         let (status, body) = outbound_test_invoke("http://169.254.169.254/mcp", &metadata).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("mcp_outbound_allowlist_required"));
         assert_eq!(metadata.calls.load(Ordering::SeqCst), 1);
+        std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS");
         for blocked_literal in [
             "http://100.64.0.1/mcp",
             "http://198.18.0.1/mcp",
@@ -1626,7 +1620,8 @@ mod tests {
             "http://[fe80::1]/mcp",
         ] {
             let (status, body) = outbound_test_invoke(blocked_literal, &metadata).await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+            assert!(body.contains("mcp_outbound_allowlist_required"));
             assert_eq!(metadata.calls.load(Ordering::SeqCst), 1);
         }
         assert_eq!(accepts.load(Ordering::SeqCst), 2);
@@ -1651,15 +1646,14 @@ mod tests {
         let listed = format!("http://sidecar.mcp.test:{}/mcp", a_addr.port());
         let unlisted = format!("http://other.mcp.test:{}/mcp", a_addr.port());
 
-        // No origin allowlist and no CIDR: a hostname resolving to loopback is
-        // rejected before any connection or JWT minting.
+        // No origin allowlist: the destination is denied before DNS.
         std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS");
         let resolver = FlippingResolver::new(Ok(vec![a_addr]), vec![]);
         let (status, body) = outbound_test_invoke(&listed, &resolver).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert!(body.contains("mcp_endpoint_not_allowed"));
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("mcp_outbound_allowlist_required"));
         assert!(!body.contains("127."));
-        assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 0);
         assert_eq!(a_accepts.load(Ordering::SeqCst), 0);
 
         // Allowlist set: a hostname whose origin is absent is refused before
@@ -1762,7 +1756,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let saved = save_outbound_test_env();
-        std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS");
+        std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", "https://pinned.mcp.test");
         let endpoint = "https://pinned.mcp.test/mcp";
         let resolver = FlippingResolver::new(Ok(vec!["192.0.2.1:443".parse().unwrap()]), vec![]);
         let (host, addresses) = vetted_outbound_mcp_addresses(endpoint, &resolver, &[])
@@ -1908,7 +1902,7 @@ mod tests {
         let previous_origins = std::env::var_os("MCP_OUTBOUND_ALLOWED_ORIGINS");
         std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS");
         std::env::remove_var("AGENTOS_AUTH_STRICT");
-        assert!(validate_strict_mcp_outbound_configuration().is_ok());
+        assert!(validate_strict_mcp_outbound_configuration().is_err());
         std::env::set_var("AGENTOS_AUTH_STRICT", "true");
         assert!(validate_strict_mcp_outbound_configuration().is_err());
         std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", "");
@@ -2289,6 +2283,7 @@ mod tests {
         let previous_auth_mode = std::env::var_os("AGENTOS_AUTH_MODE");
         std::env::set_var("MCP_JWT_SECRET", "outbound-mcp-test-secret");
         std::env::set_var("AGENTOS_AUTH_MODE", "hs256");
+        let previous_origins = std::env::var_os("MCP_OUTBOUND_ALLOWED_ORIGINS");
 
         async fn mock_handler(
             State(requests): State<Arc<AtomicUsize>>,
@@ -2304,6 +2299,7 @@ mod tests {
             .with_state(requests.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", format!("http://{address}"));
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
 
         let server = json!({
@@ -2356,6 +2352,10 @@ mod tests {
         match previous_auth_mode {
             Some(value) => std::env::set_var("AGENTOS_AUTH_MODE", value),
             None => std::env::remove_var("AGENTOS_AUTH_MODE"),
+        }
+        match previous_origins {
+            Some(value) => std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", value),
+            None => std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS"),
         }
     }
 
@@ -2726,6 +2726,7 @@ mod tests {
             .with_state(requests.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", format!("http://{address}"));
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
         let server = json!({
             "id": "server-id",
@@ -2957,6 +2958,7 @@ mod tests {
         std::env::set_var("MCP_JWT_SECRET", "outbound-mcp-test-secret");
         std::env::set_var("AGENTOS_AUTH_MODE", "hs256");
         std::env::set_var("AGENTOS_DATA_DIR", data_dir.path());
+        let previous_origins = std::env::var_os("MCP_OUTBOUND_ALLOWED_ORIGINS");
 
         let requests = Arc::new(AtomicUsize::new(0));
         async fn slow_handler(State(requests): State<Arc<AtomicUsize>>) -> Json<Value> {
@@ -2970,6 +2972,10 @@ mod tests {
             .with_state(requests.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        std::env::set_var(
+            "MCP_OUTBOUND_ALLOWED_ORIGINS",
+            format!("http://{address},http://127.0.0.1:8080"),
+        );
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
         let state = test_app_state(vec![
             json!({
@@ -3083,6 +3089,10 @@ mod tests {
         match previous_data_dir {
             Some(value) => std::env::set_var("AGENTOS_DATA_DIR", value),
             None => std::env::remove_var("AGENTOS_DATA_DIR"),
+        }
+        match previous_origins {
+            Some(value) => std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", value),
+            None => std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS"),
         }
     }
 
@@ -3217,6 +3227,7 @@ mod tests {
         let requests = Arc::new(AtomicUsize::new(0));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", format!("http://{address}"));
         let requests_for_server = requests.clone();
         let endpoint = format!("http://{address}/mcp");
         tokio::spawn(async move {
@@ -3347,6 +3358,7 @@ mod tests {
         std::env::remove_var("MCP_JWT_SUBJECT");
         std::env::set_var("MCP_JWT_SUB", "legacy-subject-value");
         std::env::remove_var("AGENTOS_AUTH_STRICT");
+        std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", "https://mcp.example.test");
         assert!(validate_strict_mcp_outbound_configuration().is_ok());
         std::env::set_var("AGENTOS_AUTH_STRICT", "true");
         assert!(validate_strict_mcp_outbound_configuration()
@@ -3403,6 +3415,7 @@ mod tests {
         let previous_secret = std::env::var_os("MCP_JWT_SECRET");
         let sentinel = "legacy-subject-sentinel-7f3a";
         std::env::remove_var("AGENTOS_AUTH_STRICT");
+        std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", "https://mcp.example.test");
         std::env::remove_var("MCP_JWT_SUBJECT");
         std::env::set_var("MCP_JWT_SUB", sentinel);
         std::env::set_var("MCP_JWT_SECRET", "outbound-mcp-test-secret");
@@ -3452,6 +3465,7 @@ mod tests {
             Some(value) => std::env::set_var("MCP_JWT_SECRET", value),
             None => std::env::remove_var("MCP_JWT_SECRET"),
         }
+        std::env::remove_var("MCP_OUTBOUND_ALLOWED_ORIGINS");
     }
 
     #[test]
@@ -3478,6 +3492,7 @@ mod tests {
         let legacy_subject = "legacy-subject-sentinel-7f3a";
         let whitespace_subject = "  \t  ";
         std::env::remove_var("AGENTOS_AUTH_STRICT");
+        std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", "https://mcp.example.test");
         std::env::set_var("MCP_JWT_SUBJECT", whitespace_subject);
         std::env::set_var("MCP_JWT_SUB", legacy_subject);
 
@@ -3653,6 +3668,7 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", format!("http://{address}"));
         tokio::spawn(async move {
             axum::serve(listener, Router::new().route("/mcp", post(large_response)))
                 .await
@@ -3869,7 +3885,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_development_allows_unset_outbound_origin_allowlist() {
+    async fn unset_outbound_origin_allowlist_is_denied_outside_strict_mode() {
         let _guard = crate::api::http::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -3930,7 +3946,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             register.oneshot(request).await.unwrap().status(),
-            StatusCode::CREATED
+            StatusCode::SERVICE_UNAVAILABLE
         );
         let invoke = Router::new()
             .route("/invoke", post(invoke_mcp_server_handler))
@@ -3953,7 +3969,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             invoke.oneshot(request).await.unwrap().status(),
-            StatusCode::OK
+            StatusCode::SERVICE_UNAVAILABLE
         );
 
         for (name, value) in saved {
@@ -3991,7 +4007,7 @@ mod tests {
         std::env::set_var("AGENTOS_DATA_DIR", data_dir.path());
         assert_eq!(
             validate_strict_mcp_outbound_configuration(),
-            Err("MCP_OUTBOUND_ALLOWED_ORIGINS must be configured when AGENTOS_AUTH_STRICT=true")
+            Err("MCP_OUTBOUND_ALLOWED_ORIGINS must be configured")
         );
 
         async fn mock_handler() -> Json<Value> {
@@ -4938,6 +4954,7 @@ mod tests {
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        std::env::set_var("MCP_OUTBOUND_ALLOWED_ORIGINS", format!("http://{address}"));
         let seen_for_server = seen.clone();
         tokio::spawn(async move {
             axum::serve(

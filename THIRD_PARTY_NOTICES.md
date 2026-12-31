@@ -40,10 +40,10 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **atomic-waker** 1.1.2 — `Apache-2.0 OR MIT` — Stjepan Glavina <stjepang@gmail.com>; Contributors to futures-rs — https://github.com/smol-rs/atomic-waker
 - **attohttpc** 0.30.1 — `MPL-2.0` — Simon Bernier St-Pierre <git.sbstp.ca@gmail.com> — https://github.com/sbstp/attohttpc
 - **autocfg** 1.5.1 — `Apache-2.0 OR MIT` — Josh Stone <cuviper@gmail.com> — https://github.com/cuviper/autocfg
-- **aws-creds** 0.39.1 — `MIT` — Drazen Urch — https://github.com/durch/rust-s3
+- **aws-creds** 0.40.0 — `MIT` — Drazen Urch — https://github.com/durch/rust-s3
 - **aws-lc-rs** 1.18.1 — `ISC AND (Apache-2.0 OR ISC)` — AWS-LibCrypto — https://github.com/aws/aws-lc-rs
 - **aws-lc-sys** 0.45.0 — `ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)` — AWS-LC — https://github.com/aws/aws-lc-rs
-- **aws-region** 0.28.1 — `MIT` — Drazen Urch — https://github.com/durch/rust-s3
+- **aws-region** 0.29.0 — `MIT` — Drazen Urch — https://github.com/durch/rust-s3
 - **axum** 0.6.20 — `MIT` — https://github.com/tokio-rs/axum
 - **axum** 0.7.9 — `MIT` — https://github.com/tokio-rs/axum
 - **axum-core** 0.3.4 — `MIT` — https://github.com/tokio-rs/axum
@@ -72,12 +72,13 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **cexpr** 0.6.0 — `Apache-2.0 OR MIT` — Jethro Beekman <jethro@jbeekman.nl> — https://github.com/jethrogb/rust-cexpr
 - **cfg-if** 1.0.4 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com> — https://github.com/rust-lang/cfg-if
 - **cfg_aliases** 0.1.1 — `MIT` — Zicklag <zicklag@katharostech.com> — https://github.com/katharostech/cfg_aliases
+- **chacha20** 0.10.2 — `MIT OR Apache-2.0` — RustCrypto Developers — https://github.com/RustCrypto/stream-ciphers
 - **clang-sys** 1.9.1 — `Apache-2.0` — Kyle Mayes <kyle@mayeses.com> — https://github.com/KyleMayes/clang-sys
 - **clap** 4.6.6 — `MIT OR Apache-2.0` — https://github.com/clap-rs/clap
 - **clap_builder** 4.6.6 — `MIT OR Apache-2.0` — https://github.com/clap-rs/clap
 - **clap_derive** 4.6.4 — `MIT OR Apache-2.0` — https://github.com/clap-rs/clap
 - **clap_lex** 1.1.0 — `MIT OR Apache-2.0` — https://github.com/clap-rs/clap
-- **clipboard-win** 5.4.1 — `BSL-1.0` — Douman <douman@gmx.se> — https://github.com/DoumanAsh/clipboard-win
+- **clipboard-win** 5.5.1 — `BSL-1.0` — Douman <douman@gmx.se> — https://github.com/DoumanAsh/clipboard-win
 - **cmake** 0.1.58 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com> — https://github.com/rust-lang/cmake-rs
 - **cmov** 0.5.4 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/utils
 - **colorchoice** 1.0.5 — `MIT OR Apache-2.0` — https://github.com/rust-cli/anstyle.git
@@ -231,7 +232,6 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **is_terminal_polyfill** 1.70.2 — `MIT OR Apache-2.0` — https://github.com/polyfill-rs/is_terminal_polyfill
 - **iso8601** 0.6.5 — `MIT` — Jan-Erik Rediger <janerik@fnordig.de>; Hendrik Sollich <hendrik@hoodie.de> — https://github.com/badboy/iso8601
 - **itertools** 0.12.1 — `MIT OR Apache-2.0` — bluss — https://github.com/rust-itertools/itertools
-- **itertools** 0.13.0 — `MIT OR Apache-2.0` — bluss — https://github.com/rust-itertools/itertools
 - **itertools** 0.14.0 — `MIT OR Apache-2.0` — bluss — https://github.com/rust-itertools/itertools
 - **itertools** 0.15.0 — `MIT OR Apache-2.0` — bluss — https://github.com/rust-itertools/itertools
 - **itoa** 1.0.18 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/itoa
@@ -281,7 +281,6 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **locspan** 0.8.2 — `MIT OR Apache-2.0` — Timothée Haudebourg <author@haudebourg.net> — https://github.com/timothee-haudebourg/locspan
 - **locspan-derive** 0.6.0 — `MIT OR Apache-2.0` — Timothée Haudebourg <author@haudebourg.net> — https://github.com/timothee-haudebourg/locspan-derive
 - **log** 0.4.34 — `MIT OR Apache-2.0` — The Rust Project Developers — https://github.com/rust-lang/log
-- **lru** 0.16.4 — `MIT` — Jerome Froelich <jeromefroelic@hotmail.com> — https://github.com/jeromefroe/lru-rs.git
 - **lru** 0.18.4 — `MIT` — Jerome Froelich <jeromefroelic@hotmail.com> — https://github.com/jeromefroe/lru-rs.git
 - **matchers** 0.2.0 — `MIT` — Eliza Weisman <eliza@buoyant.io> — https://github.com/hawkw/matchers
 - **matchit** 0.7.3 — `MIT AND BSD-3-Clause` — Ibraheem Ahmed <ibraheem@ibraheem.ca> — https://github.com/ibraheemdev/matchit
@@ -331,16 +330,16 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **ontologies** 0.1.0 — `AGPL-3.0-only`
 - **openssl-probe** 0.2.1 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com> — https://github.com/rustls/openssl-probe
 - **ordered-multimap** 0.7.3 — `MIT` — Scott Godwin <sgodwincs@gmail.com> — https://github.com/sgodwincs/ordered-multimap-rs
-- **oxigraph** 0.5.11 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/oxigraph
+- **oxigraph** 0.5.14 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/oxigraph
 - **oxilangtag** 0.1.6 — `MIT` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxilangtag
 - **oxiri** 0.2.11 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxiri
-- **oxjsonld** 0.2.6 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/master/lib/oxjsonld
-- **oxrdf** 0.3.4 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/oxrdf
-- **oxrdfio** 0.2.6 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/master/lib/oxrdfxml
-- **oxrdfxml** 0.2.4 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/master/lib/oxrdfxml
-- **oxrocksdb-sys** 0.5.11 — `GPL-2.0-only OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/oxrocksdb-sys
-- **oxsdatatypes** 0.2.3 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/oxsdatatypes
-- **oxttl** 0.2.4 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/master/lib/oxttl
+- **oxjsonld** 0.2.8 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/master/lib/oxjsonld
+- **oxrdf** 0.3.6 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/oxrdf
+- **oxrdfio** 0.2.8 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/master/lib/oxrdfxml
+- **oxrdfxml** 0.2.6 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/master/lib/oxrdfxml
+- **oxrocksdb-sys** 0.5.13 — `GPL-2.0-only OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/oxrocksdb-sys
+- **oxsdatatypes** 0.2.5 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/oxsdatatypes
+- **oxttl** 0.2.6 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/master/lib/oxttl
 - **p256** 0.14.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/elliptic-curves
 - **p384** 0.14.0 — `Apache-2.0 OR MIT` — RustCrypto Developers; Frank Denis <github@pureftpd.org> — https://github.com/RustCrypto/elliptic-curves
 - **parking_lot** 0.12.5 — `MIT OR Apache-2.0` — Amanieu d'Antras <amanieu@gmail.com> — https://github.com/Amanieu/parking_lot
@@ -361,7 +360,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **petgraph** 0.6.5 — `MIT OR Apache-2.0` — bluss; mitchmindtree — https://github.com/petgraph/petgraph
 - **pin-project** 1.1.13 — `Apache-2.0 OR MIT` — https://github.com/taiki-e/pin-project
 - **pin-project-internal** 1.1.13 — `Apache-2.0 OR MIT` — https://github.com/taiki-e/pin-project
-- **pin-project-lite** 0.2.17 — `Apache-2.0 OR MIT` — https://github.com/taiki-e/pin-project-lite
+- **pin-project-lite** 0.2.19 — `Apache-2.0 OR MIT` — https://github.com/taiki-e/pin-project-lite
 - **pkcs1** 0.8.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **pkcs8** 0.11.0 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **pkg-config** 0.3.34 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com> — https://github.com/rust-lang/pkg-config-rs
@@ -387,21 +386,18 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **prost-types** 0.12.6 — `Apache-2.0` — Dan Burkert <dan@danburkert.com>; Lucio Franco <luciofranco14@gmail.com>; Casper Meijn <casper@meijn.net>; Tokio Contributors <team@tokio.rs> — https://github.com/tokio-rs/prost
 - **protobuf** 3.7.2 — `MIT` — Stepan Koltsov <stepan.koltsov@gmail.com> — https://github.com/stepancheg/rust-protobuf/
 - **protobuf-support** 3.7.2 — `MIT` — Stepan Koltsov <stepan.koltsov@gmail.com> — https://github.com/stepancheg/rust-protobuf/
-- **pulldown-cmark** 0.13.4 — `MIT` — Raph Levien <raph.levien@gmail.com>; Marcus Klaas de Vries <mail@marcusklaas.nl> — https://github.com/raphlinus/pulldown-cmark
+- **pulldown-cmark** 0.13.6 — `MIT` — Raph Levien <raph.levien@gmail.com>; Marcus Klaas de Vries <mail@marcusklaas.nl> — https://github.com/raphlinus/pulldown-cmark
 - **pulldown-cmark-escape** 0.11.0 — `MIT` — Raph Levien <raph.levien@gmail.com>; Marcus Klaas de Vries <mail@marcusklaas.nl> — https://github.com/raphlinus/pulldown-cmark
-- **quick-xml** 0.37.5 — `MIT` — https://github.com/tafia/quick-xml
-- **quick-xml** 0.38.4 — `MIT` — https://github.com/tafia/quick-xml
+- **quick-xml** 0.41.0 — `MIT` — https://github.com/tafia/quick-xml
 - **quick-xml** 0.42.0 — `MIT` — https://github.com/tafia/quick-xml
 - **quote** 1.0.47 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/quote
 - **r-efi** 5.3.0 — `MIT OR Apache-2.0 OR LGPL-2.1-or-later` — https://github.com/r-efi/r-efi
 - **r-efi** 6.0.0 — `MIT OR Apache-2.0 OR LGPL-2.1-or-later` — https://github.com/r-efi/r-efi
 - **radix_trie** 0.2.1 — `MIT` — Michael Sproul <micsproul@gmail.com> — https://github.com/michaelsproul/rust_radix_trie
 - **rand** 0.8.8 — `MIT OR Apache-2.0` — The Rand Project Developers; The Rust Project Developers — https://github.com/rust-random/rand
-- **rand** 0.9.5 — `MIT OR Apache-2.0` — The Rand Project Developers; The Rust Project Developers — https://github.com/rust-random/rand
+- **rand** 0.10.2 — `MIT OR Apache-2.0` — The Rand Project Developers; The Rust Project Developers — https://github.com/rust-random/rand
 - **rand_chacha** 0.3.1 — `MIT OR Apache-2.0` — The Rand Project Developers; The Rust Project Developers; The CryptoCorrosion Contributors — https://github.com/rust-random/rand
-- **rand_chacha** 0.9.0 — `MIT OR Apache-2.0` — The Rand Project Developers; The Rust Project Developers; The CryptoCorrosion Contributors — https://github.com/rust-random/rand
 - **rand_core** 0.6.4 — `MIT OR Apache-2.0` — The Rand Project Developers; The Rust Project Developers — https://github.com/rust-random/rand
-- **rand_core** 0.9.5 — `MIT OR Apache-2.0` — The Rand Project Developers; The Rust Project Developers — https://github.com/rust-random/rand
 - **rand_core** 0.10.1 — `MIT OR Apache-2.0` — The Rand Project Developers — https://github.com/rust-random/rand_core
 - **ratatui** 0.30.2 — `MIT` — Florian Dehau <work@fdehau.com>; The Ratatui Developers — https://github.com/ratatui/ratatui
 - **ratatui-core** 0.1.2 — `MIT` — Florian Dehau <work@fdehau.com>; The Ratatui Developers — https://github.com/ratatui/ratatui
@@ -426,15 +422,15 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **rstest_macros** 0.26.1 — `MIT OR Apache-2.0` — Michele d'Amico <michele.damico@gmail.com> — https://github.com/la10736/rstest
 - **rust-ini** 0.20.0 — `MIT` — Y. T. Chung <zonyitoo@gmail.com> — https://github.com/zonyitoo/rust-ini
 - **rust-ini** 0.21.3 — `MIT` — Y. T. Chung <zonyitoo@gmail.com> — https://github.com/zonyitoo/rust-ini
-- **rust-s3** 0.37.2 — `MIT` — Drazen Urch — https://github.com/durch/rust-s3
+- **rust-s3** 0.38.2 — `MIT` — Drazen Urch — https://github.com/durch/rust-s3
 - **rustc-hash** 2.1.3 — `Apache-2.0 OR MIT` — The Rust Project Developers — https://github.com/rust-lang/rustc-hash
 - **rustc_version** 0.4.1 — `MIT OR Apache-2.0` — https://github.com/djc/rustc-version-rs
 - **rustix** 0.38.44 — `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com> — https://github.com/bytecodealliance/rustix
 - **rustix** 1.1.4 — `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com> — https://github.com/bytecodealliance/rustix
-- **rustls** 0.23.45 — `Apache-2.0 OR MIT OR ISC` — https://github.com/rustls/rustls
+- **rustls** 0.23.49 — `Apache-2.0 OR MIT OR ISC` — https://github.com/rustls/rustls
 - **rustls-native-certs** 0.8.4 — `Apache-2.0 OR ISC OR MIT` — https://github.com/rustls/rustls-native-certs
 - **rustls-pki-types** 1.15.1 — `MIT OR Apache-2.0` — https://github.com/rustls/pki-types
-- **rustls-webpki** 0.103.15 — `ISC` — https://github.com/rustls/webpki
+- **rustls-webpki** 0.103.17 — `ISC` — https://github.com/rustls/webpki
 - **rustversion** 1.0.23 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/rustversion
 - **rustyline** 14.0.0 — `MIT` — Katsu Kawakami <kkawa1570@gmail.com> — https://github.com/kkawakam/rustyline
 - **ryu** 1.0.23 — `Apache-2.0 OR BSL-1.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/ryu
@@ -449,9 +445,9 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **security-framework** 3.7.0 — `MIT OR Apache-2.0` — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net> — https://github.com/kornelski/rust-security-framework
 - **security-framework-sys** 2.17.0 — `MIT OR Apache-2.0` — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net> — https://github.com/kornelski/rust-security-framework
 - **semver** 1.0.28 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/semver
-- **serde** 1.0.229 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
-- **serde_core** 1.0.229 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
-- **serde_derive** 1.0.229 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
+- **serde** 1.0.230 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
+- **serde_core** 1.0.230 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
+- **serde_derive** 1.0.230 — `MIT OR Apache-2.0` — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com> — https://github.com/serde-rs/serde
 - **serde_json** 1.0.157 — `MIT OR Apache-2.0` — https://github.com/serde-rs/json
 - **serde_path_to_error** 0.1.20 — `MIT OR Apache-2.0` — David Tolnay <dtolnay@gmail.com> — https://github.com/dtolnay/path-to-error
 - **serde_spanned** 0.6.9 — `MIT OR Apache-2.0` — https://github.com/toml-rs/toml
@@ -477,10 +473,10 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **smallvec** 1.16.0 — `MIT OR Apache-2.0` — The Servo Project Developers — https://github.com/servo/rust-smallvec
 - **socket2** 0.5.10 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com>; Thomas de Zeeuw <thomasdezeeuw@gmail.com> — https://github.com/rust-lang/socket2
 - **socket2** 0.6.5 — `MIT OR Apache-2.0` — Alex Crichton <alex@alexcrichton.com>; Thomas de Zeeuw <thomasdezeeuw@gmail.com> — https://github.com/rust-lang/socket2
-- **sparesults** 0.3.4 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/sparesults
-- **spareval** 0.2.7 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/spareval
-- **spargebra** 0.4.7 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/spargebra
-- **sparopt** 0.3.7 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/sparopt
+- **sparesults** 0.3.6 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/sparesults
+- **spareval** 0.2.10 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/spareval
+- **spargebra** 0.4.9 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/spargebra
+- **sparopt** 0.3.10 — `MIT OR Apache-2.0` — Tpt <thomas@pellissier-tanon.fr> — https://github.com/oxigraph/oxigraph/tree/main/lib/sparopt
 - **spin** 0.9.9 — `MIT` — Mathijs van de Nes <git@mathijs.vd-nes.nl>; John Ericson <git@JohnEricson.me>; Joshua Barretto <joshua.s.barretto@gmail.com> — https://github.com/mvdnes/spin-rs.git
 - **spki** 0.8.1 — `Apache-2.0 OR MIT` — RustCrypto Developers — https://github.com/RustCrypto/formats
 - **stable_deref_trait** 1.2.1 — `MIT OR Apache-2.0` — Robert Grosse <n210241048576@gmail.com> — https://github.com/storyyeller/stable_deref_trait
@@ -517,7 +513,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **tinystr** 0.8.4 — `Unicode-3.0` — The ICU4X Project Developers — https://github.com/unicode-org/icu4x
 - **tinyvec** 1.13.2 — `Zlib OR Apache-2.0 OR MIT` — Lokathor <zefria@gmail.com> — https://github.com/Lokathor/tinyvec
 - **tinyvec_macros** 0.1.1 — `MIT OR Apache-2.0 OR Zlib` — Soveu <marx.tomasz@gmail.com> — https://github.com/Soveu/tinyvec_macros
-- **tokio** 1.53.1 — `MIT` — Tokio Contributors <team@tokio.rs> — https://github.com/tokio-rs/tokio
+- **tokio** 1.53.3 — `MIT` — Tokio Contributors <team@tokio.rs> — https://github.com/tokio-rs/tokio
 - **tokio-io-timeout** 1.2.1 — `MIT OR Apache-2.0` — Steven Fackler <sfackler@gmail.com> — https://github.com/sfackler/tokio-io-timeout
 - **tokio-macros** 2.7.2 — `MIT` — Tokio Contributors <team@tokio.rs> — https://github.com/tokio-rs/tokio
 - **tokio-rustls** 0.26.5 — `MIT OR Apache-2.0` — https://github.com/rustls/tokio-rustls
@@ -584,7 +580,7 @@ only because the generator evaluates the workspace graph. Their terms are in
 - **wasm-bindgen-shared** 0.2.128 — `MIT OR Apache-2.0` — The wasm-bindgen Developers — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared
 - **wasm-streams** 0.4.2 — `MIT OR Apache-2.0` — Mattias Buelens <mattias@buelens.com> — https://github.com/MattiasBuelens/wasm-streams/
 - **web-sys** 0.3.105 — `MIT OR Apache-2.0` — The wasm-bindgen Developers — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
-- **webpki-roots** 1.0.9 — `CDLA-Permissive-2.0` — https://github.com/rustls/webpki-roots
+- **webpki-roots** 1.0.12 — `CDLA-Permissive-2.0` — https://github.com/rustls/webpki-roots
 - **wild-agent-os-core** 0.6.0 — `AGPL-3.0-only`
 - **wild-code-cli** 0.6.0 — `AGPL-3.0-only`
 - **winapi** 0.3.9 — `MIT OR Apache-2.0` — Peter Atashian <retep998@gmail.com> — https://github.com/retep998/winapi-rs
@@ -1342,7 +1338,7 @@ Used by:
 - multiversion-macros 0.8.0 — Caleb Zulawski <caleb.zulawski@gmail.com>
 - multiversion 0.8.0 — Caleb Zulawski <caleb.zulawski@gmail.com>
 - multiversion_no_op 1.0.0 — Henri Sivonen <hsivonen@hsivonen.fi>
-- oxrocksdb-sys 0.5.11 — Tpt <thomas@pellissier-tanon.fr>
+- oxrocksdb-sys 0.5.13 — Tpt <thomas@pellissier-tanon.fr>
 - secrecy 0.8.0 — Tony Arcieri <tony@iqlusion.io>
 - static_assertions 1.1.0 — Nikolai Vazquez
 - target-features 0.1.6 — Caleb Zulawski <caleb.zulawski@gmail.com>
@@ -7910,7 +7906,6 @@ Used by:
 - indexmap 2.14.2
 - iref 2.2.3 — Timothée Haudebourg <author@haudebourg.net>
 - itertools 0.12.1 — bluss
-- itertools 0.13.0 — bluss
 - itertools 0.14.0 — bluss
 - itertools 0.15.0 — bluss
 - jobserver 0.1.35 — Alex Crichton <alex@alexcrichton.com>
@@ -7964,7 +7959,7 @@ Used by:
 - rustix 0.38.44 — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com>
 - rustix 1.1.4 — Dan Gohman <dev@sunfishcode.online>; Jakub Konka <kubkon@jakubkonka.com>
 - rustls-native-certs 0.8.4
-- rustls 0.23.45
+- rustls 0.23.49
 - scopeguard 1.2.0 — bluss
 - security-framework-sys 2.17.0 — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net>
 - security-framework 3.7.0 — Steven Fackler <sfackler@gmail.com>; Kornel <kornel@geekhood.net>
@@ -8863,6 +8858,7 @@ Used by:
 - base64ct 1.8.3 — RustCrypto Developers
 - block-buffer 0.10.4 — RustCrypto Developers
 - block-buffer 0.12.1 — RustCrypto Developers
+- chacha20 0.10.2 — RustCrypto Developers
 - const-oid 0.10.2 — RustCrypto Developers
 - cpubits 0.1.1 — RustCrypto Developers
 - cpufeatures 0.2.17 — RustCrypto Developers
@@ -9104,7 +9100,6 @@ Used by:
 
 - rand_core 0.10.1 — The Rand Project Developers
 - rand_core 0.6.4 — The Rand Project Developers; The Rust Project Developers
-- rand_core 0.9.5 — The Rand Project Developers; The Rust Project Developers
 
 ~~~~
                               Apache License
@@ -10458,15 +10453,15 @@ Used by:
 - num-conv 0.2.2 — Jacob Pratt <jacob@jhpratt.dev>
 - objc2-core-foundation 0.3.2
 - objc2-io-kit 0.3.2
-- oxigraph 0.5.11 — Tpt <thomas@pellissier-tanon.fr>
-- oxjsonld 0.2.6 — Tpt <thomas@pellissier-tanon.fr>
-- oxrdf 0.3.4 — Tpt <thomas@pellissier-tanon.fr>
-- oxrdfio 0.2.6 — Tpt <thomas@pellissier-tanon.fr>
-- oxrdfxml 0.2.4 — Tpt <thomas@pellissier-tanon.fr>
-- oxsdatatypes 0.2.3 — Tpt <thomas@pellissier-tanon.fr>
-- oxttl 0.2.4 — Tpt <thomas@pellissier-tanon.fr>
+- oxigraph 0.5.14 — Tpt <thomas@pellissier-tanon.fr>
+- oxjsonld 0.2.8 — Tpt <thomas@pellissier-tanon.fr>
+- oxrdf 0.3.6 — Tpt <thomas@pellissier-tanon.fr>
+- oxrdfio 0.2.8 — Tpt <thomas@pellissier-tanon.fr>
+- oxrdfxml 0.2.6 — Tpt <thomas@pellissier-tanon.fr>
+- oxsdatatypes 0.2.5 — Tpt <thomas@pellissier-tanon.fr>
+- oxttl 0.2.6 — Tpt <thomas@pellissier-tanon.fr>
 - pin-project-internal 1.1.13
-- pin-project-lite 0.2.17
+- pin-project-lite 0.2.19
 - pin-project 1.1.13
 - portable-atomic-util 0.2.8
 - portable-atomic 1.15.0
@@ -10476,9 +10471,8 @@ Used by:
 - quote 1.0.47 — David Tolnay <dtolnay@gmail.com>
 - r-efi 5.3.0
 - r-efi 6.0.0
+- rand 0.10.2 — The Rand Project Developers; The Rust Project Developers
 - rand 0.8.8 — The Rand Project Developers; The Rust Project Developers
-- rand 0.9.5 — The Rand Project Developers; The Rust Project Developers
-- rand_chacha 0.9.0 — The Rand Project Developers; The Rust Project Developers; The CryptoCorrosion Contributors
 - relative-path 1.9.3 — John-John Tedro <udoprog@tedro.se>
 - reqwest-eventsource 0.6.0 — Julian Popescu <jpopesculian@gmail.com>
 - roaring 0.10.12 — Wim Looman <wim@nemo157.com>; Kerollmops <kero@meilisearch.com>
@@ -10487,9 +10481,9 @@ Used by:
 - ryu-js 1.0.3 — David Tolnay <dtolnay@gmail.com>; boa-dev
 - ryu 1.0.23 — David Tolnay <dtolnay@gmail.com>
 - semver 1.0.28 — David Tolnay <dtolnay@gmail.com>
-- serde 1.0.229 — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
-- serde_core 1.0.229 — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
-- serde_derive 1.0.229 — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
+- serde 1.0.230 — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
+- serde_core 1.0.230 — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
+- serde_derive 1.0.230 — Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
 - serde_json 1.0.157
 - serde_path_to_error 0.1.20 — David Tolnay <dtolnay@gmail.com>
 - serde_urlencoded 0.7.1 — Anthony Ramine <n.oxyde@gmail.com>
@@ -10497,10 +10491,10 @@ Used by:
 - shlex 2.0.1 — comex <comexk@gmail.com>; Fenhl <fenhl@fenhl.net>; Adrian Taylor <adetaylor@chromium.org>; Alex Touchet <alextouchet@outlook.com>; Daniel Parks <dp+git@oxidized.org>; Garrett Berg <googberg@gmail.com>
 - simdutf8 0.1.5 — Hans Kratz <hans@appfour.com>
 - siphasher 1.0.3 — Frank Denis <github@pureftpd.org>
-- sparesults 0.3.4 — Tpt <thomas@pellissier-tanon.fr>
-- spareval 0.2.7 — Tpt <thomas@pellissier-tanon.fr>
-- spargebra 0.4.7 — Tpt <thomas@pellissier-tanon.fr>
-- sparopt 0.3.7 — Tpt <thomas@pellissier-tanon.fr>
+- sparesults 0.3.6 — Tpt <thomas@pellissier-tanon.fr>
+- spareval 0.2.10 — Tpt <thomas@pellissier-tanon.fr>
+- spargebra 0.4.9 — Tpt <thomas@pellissier-tanon.fr>
+- sparopt 0.3.10 — Tpt <thomas@pellissier-tanon.fr>
 - syn 2.0.119 — David Tolnay <dtolnay@gmail.com>
 - syn 3.0.5 — David Tolnay <dtolnay@gmail.com>
 - sync_wrapper 0.1.2 — Actyx AG <developer@actyx.io>
@@ -10988,7 +10982,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- clipboard-win 5.4.1 — Douman <douman@gmx.se>
+- clipboard-win 5.5.1 — Douman <douman@gmx.se>
 
 ~~~~
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -11187,7 +11181,7 @@ express Statement of Purpose.
 
 Used by:
 
-- webpki-roots 1.0.9
+- webpki-roots 1.0.12
 
 ~~~~
 # Community Data License Agreement - Permissive - Version 2.0
@@ -12137,7 +12131,7 @@ THIS SOFTWARE.
 
 Used by:
 
-- rustls-webpki 0.103.15
+- rustls-webpki 0.103.17
 
 ~~~~
 Except as otherwise noted, this project is licensed under the following
@@ -13252,7 +13246,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 Used by:
 
-- lru 0.16.4 — Jerome Froelich <jeromefroelic@hotmail.com>
 - lru 0.18.4 — Jerome Froelich <jeromefroelic@hotmail.com>
 
 ~~~~
@@ -13838,12 +13831,12 @@ Used by:
 - async-openai 0.20.0 — Himanshu Neema
 - async-stream-impl 0.3.6 — Carl Lerche <me@carllerche.com>
 - async-stream 0.3.6 — Carl Lerche <me@carllerche.com>
-- aws-creds 0.39.1 — Drazen Urch
-- aws-region 0.28.1 — Drazen Urch
+- aws-creds 0.40.0 — Drazen Urch
+- aws-region 0.29.0 — Drazen Urch
 - dotenv 0.15.0 — Noemi Lapresta <noemi.lapresta@gmail.com>; Craig Hills <chills@gmail.com>; Mike Piccolo <mfpiccolo@gmail.com>; Alice Maz <alice@alicemaz.com>; Sean Griffin <sean@seantheprogrammer.com>; Adam Sharp <adam@sharplet.me>; Arpad Borsos <arpad.borsos@googlemail.com>
 - jsonschema 0.18.3 — Dmitry Dygalo <dmitry@dygalo.dev>
 - libm 0.2.16 — Alex Crichton <alex@alexcrichton.com>; Amanieu d'Antras <amanieu@gmail.com>; Jorge Aparicio <japaricious@gmail.com>; Trevor Gross <tg@trevorgross.com>
-- rust-s3 0.37.2 — Drazen Urch
+- rust-s3 0.38.2 — Drazen Urch
 - tree-sitter-c 0.23.4 — Max Brunsfeld <maxbrunsfeld@gmail.com>; Amaan Qureshi <amaanq12@gmail.com>
 - tree-sitter-cpp 0.23.4 — Max Brunsfeld <maxbrunsfeld@gmail.com>; Amaan Qureshi <amaanq12@gmail.com>
 - tree-sitter-go 0.23.4 — Max Brunsfeld <maxbrunsfeld@gmail.com>; Amaan Qureshi <amaanq12@gmail.com>
@@ -13882,7 +13875,7 @@ Used by:
 
 - tokio-stream 0.1.19 — Tokio Contributors <team@tokio.rs>
 - tokio-util 0.7.19 — Tokio Contributors <team@tokio.rs>
-- tokio 1.53.1 — Tokio Contributors <team@tokio.rs>
+- tokio 1.53.3 — Tokio Contributors <team@tokio.rs>
 
 ~~~~
 MIT License
@@ -14071,7 +14064,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 Used by:
 
 - pulldown-cmark-escape 0.11.0 — Raph Levien <raph.levien@gmail.com>; Marcus Klaas de Vries <mail@marcusklaas.nl>
-- pulldown-cmark 0.13.4 — Raph Levien <raph.levien@gmail.com>; Marcus Klaas de Vries <mail@marcusklaas.nl>
+- pulldown-cmark 0.13.6 — Raph Levien <raph.levien@gmail.com>; Marcus Klaas de Vries <mail@marcusklaas.nl>
 
 ~~~~
 The MIT License
@@ -14923,8 +14916,7 @@ SOFTWARE.
 
 Used by:
 
-- quick-xml 0.37.5
-- quick-xml 0.38.4
+- quick-xml 0.41.0
 
 ~~~~
 The MIT License (MIT)

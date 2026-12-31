@@ -4,13 +4,15 @@
  * 优先级：
  *   1. Authorization: Bearer <JWT>        —— HS256（开发）或 OIDC/JWKS 验证
  *   2. X-Identity: base64(JSON)            —— 开发/测试模拟身份
- *   3. 匿名（user_id="anonymous"）         —— 无凭据回退
+ *   3. 匿名（user_id="anonymous"）         —— 仅回环绑定或 AGENTOS_ALLOW_DEV_IDENTITY=true
  *
  * AGENTOS_AUTH_MODE=hs256（默认）使用显式配置的 AGENTOS_JWT_SECRET，仅限本地开发；
  * AGENTOS_ENV=production 强制要求 AGENTOS_AUTH_MODE=oidc 和完整的
  * OIDC issuer/audience/JWKS 配置。
  * AGENTOS_AUTH_STRICT=true 强制执行角色校验，并拒绝 X-Identity（默认 false，
  * 适合本地开发）。严格模式中，JWT 是唯一可用的 HTTP 身份来源。
+ * 默认值保持关闭：改为默认开启会让未配置出站名单的进程无法启动，并拒绝
+ * 仍使用 X-Identity 的本地调用方。生产环境应显式设置 true。
  */
 
 use axum::{
@@ -279,7 +281,7 @@ impl<S: Send + Sync> FromRequestParts<S> for UserIdentity {
         }
         // 2. X-Identity base64-JSON（开发模拟）
         if let Some(hdr) = parts.headers.get("x-identity") {
-            if auth_strict() {
+            if !dev_identity_allowed() {
                 return Err((
                     StatusCode::UNAUTHORIZED,
                     "X-Identity is not authorized".to_string(),
@@ -303,7 +305,18 @@ impl<S: Send + Sync> FromRequestParts<S> for UserIdentity {
                 }
             }
         }
-        // 3. Anonymous fallback
+        // 3. Anonymous fallback. A non-loopback bind requires credentials
+        // unless the documented development switch is on. The legacy
+        // anonymous-read switch still admits the listed GET paths so the
+        // compatibility handlers can run.
+        if !dev_identity_allowed()
+            && !super::default_deny::legacy_anonymous_read(&parts.method, parts.uri.path())
+        {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "authentication required".to_string(),
+            ));
+        }
         Ok(UserIdentity::anonymous())
     }
 }
@@ -312,6 +325,29 @@ impl<S: Send + Sync> FromRequestParts<S> for UserIdentity {
 
 fn auth_strict() -> bool {
     std::env::var("AGENTOS_AUTH_STRICT").as_deref() == Ok("true")
+}
+
+/// Documented development switch for unsigned `X-Identity` on a non-loopback bind.
+pub(crate) const ALLOW_DEV_IDENTITY_ENV: &str = "AGENTOS_ALLOW_DEV_IDENTITY";
+
+static HTTP_BIND_LOOPBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Record whether the HTTP listener is bound to a loopback address.
+/// Tests that never bind keep the loopback default.
+pub fn set_http_bind_loopback(loopback: bool) {
+    HTTP_BIND_LOOPBACK.store(loopback, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Unsigned development identity is accepted on a loopback bind, or when the
+/// documented development switch is on. Strict mode always rejects it.
+pub(crate) fn dev_identity_allowed() -> bool {
+    if auth_strict() {
+        return false;
+    }
+    if std::env::var(ALLOW_DEV_IDENTITY_ENV).as_deref() == Ok("true") {
+        return true;
+    }
+    HTTP_BIND_LOOPBACK.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 const DEFAULT_HS256_SECRET: &str = "agentos-dev-secret-change-in-prod";
@@ -498,6 +534,10 @@ pub(crate) fn claims_identity(claims: JwtClaims) -> Option<UserIdentity> {
         scopes: Vec::new(),
         grant_type: String::new(),
     })
+}
+
+pub(crate) async fn bearer_jwt_is_valid(token: &str) -> bool {
+    verify_jwt(token).await.is_some()
 }
 
 async fn verify_jwt(token: &str) -> Option<UserIdentity> {
@@ -937,6 +977,49 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn non_loopback_bind_rejects_unsigned_identity_and_anonymous_fallback() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous_strict = std::env::var_os("AGENTOS_AUTH_STRICT");
+        let previous_switch = std::env::var_os(super::ALLOW_DEV_IDENTITY_ENV);
+        std::env::remove_var("AGENTOS_AUTH_STRICT");
+        std::env::remove_var(super::ALLOW_DEV_IDENTITY_ENV);
+        super::set_http_bind_loopback(false);
+
+        let forged = STANDARD.encode(r#"{"tenant_id":"evil","roles":["DA"]}"#);
+        let (mut parts, _) = Request::builder()
+            .header("x-identity", forged)
+            .body(())
+            .unwrap()
+            .into_parts();
+        let rejection = UserIdentity::from_request_parts(&mut parts, &())
+            .await
+            .unwrap_err();
+        assert_eq!(rejection.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(rejection.1, "X-Identity is not authorized");
+
+        let (mut parts, _) = Request::builder().body(()).unwrap().into_parts();
+        let rejection = UserIdentity::from_request_parts(&mut parts, &())
+            .await
+            .unwrap_err();
+        assert_eq!(rejection.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(rejection.1, "authentication required");
+
+        std::env::set_var(super::ALLOW_DEV_IDENTITY_ENV, "true");
+        let (mut parts, _) = Request::builder().body(()).unwrap().into_parts();
+        let identity = UserIdentity::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+        assert_eq!(identity.auth_method, AuthMethod::Anonymous);
+
+        super::set_http_bind_loopback(true);
+        match previous_switch {
+            Some(value) => std::env::set_var(super::ALLOW_DEV_IDENTITY_ENV, value),
+            None => std::env::remove_var(super::ALLOW_DEV_IDENTITY_ENV),
+        }
+        restore_strict_mode(previous_strict);
+    }
+
+    #[tokio::test]
     async fn strict_mode_rejects_forged_x_identity_before_claims_are_created() {
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let previous = std::env::var_os("AGENTOS_AUTH_STRICT");
@@ -984,16 +1067,11 @@ pub(crate) mod tests {
             .unwrap()
             .into_parts();
 
-        let identity = UserIdentity::from_request_parts(&mut parts, &())
+        let rejection = UserIdentity::from_request_parts(&mut parts, &())
             .await
-            .unwrap();
-        assert_eq!(identity.auth_method, AuthMethod::Anonymous);
-        assert_ne!(identity.tenant_id, "evil");
-        assert!(
-            identity.isolation_claims().is_none(),
-            "an unverified request body must not mint isolation claims"
-        );
-        assert!(identity.require_role("DA").is_err());
+            .unwrap_err();
+        assert_eq!(rejection.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(rejection.1, "authentication required");
 
         restore_strict_mode(previous);
     }

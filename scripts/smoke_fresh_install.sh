@@ -58,6 +58,7 @@ env -i \
   AGENTOS_JWT_SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
   AGENTOS_DATA_DIR="$WORK/data" \
   AGENT_OS_HTTP_PORT="$HTTP_PORT" \
+  MCP_OUTBOUND_ALLOWED_ORIGINS="https://mcp.invalid" \
   AGENT_OS_API_GRPC_ADDR="127.0.0.1:$GRPC_PORT" \
   AGENT_OS_OUTPUT_DIRECTORY="$WORK/output" \
   AGENT_OS_MEMORY_L0_PATH="$L0_DIR" \

@@ -79,7 +79,7 @@ data: {"task_id":"iri://task_018f...","reason":"operator stop","ts":"2026-12-07T
 
 ## 审计
 
-每次获准的调用都通过现有的 `append_audit` 往 API 审计日志（`data/api_audit.jsonl`）追加一行 JSON。该函数的签名没有改。
+每次获准的调用都通过现有的 `append_audit` 往 API 审计日志（`data/api_audit.jsonl`）追加一行 JSON。写入或链密封失败时，该函数返回错误。取消处理随后返回 `503` 和 `audit_write_failed`，并且不把这次取消报告为成功。
 
 | 字段 | 值 |
 | --- | --- |

@@ -48,7 +48,7 @@
 ### 审计事件
 动作作出持久化决策后，会以 `ACTION_AUDIT` 发布到既有 `EventBus`。事件 payload 是结构化 JSON；
 租户、项目和操作者均只来自已验证的 JWT isolation claims，未通过 claims 认证的请求不会产生事件。
-事件采用尽力而为发布，发布问题不会改变动作的 HTTP 结果。
+事件采用尽力而为发布，发布问题不会改变动作的 HTTP 结果。同一条记录会脱敏落盘并封入审计链。持有已验证 isolation claims 的调用方可用 `GET /api/v1/audit/actions?limit=&offset=` 分页读取自己的历史。
 
 | Event name | 触发条件 | Fields |
 |---|---|---|

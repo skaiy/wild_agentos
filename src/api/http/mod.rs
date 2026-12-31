@@ -31,12 +31,14 @@ use api_gov::{ApiClient, ApiKey, ApiUsageState};
 pub mod agents;
 pub mod api_clients;
 pub mod artifacts;
+pub(crate) mod audit_integrity;
 pub mod chat;
 pub mod client_audit;
 pub mod config;
 pub mod core_ops;
 pub mod corpus_jobs;
 pub mod corpus_watchers;
+pub(crate) mod default_deny;
 pub mod guard;
 pub(crate) mod invocations;
 pub(crate) mod invocations_enforcement;
@@ -703,6 +705,14 @@ pub fn build_router(
             get(client_audit::list_client_events_handler)
                 .post(client_audit::ingest_client_events_handler),
         )
+        .route(
+            "/api/v1/audit/integrity",
+            get(audit_integrity::audit_integrity_handler),
+        )
+        .route(
+            "/api/v1/audit/actions",
+            get(audit_integrity::list_action_audit_handler),
+        )
         .route("/api/v1/kg/import", post(kg_import_handler))
         .route("/api/v1/kg/query", post(kg_query_handler))
         // ── 本体层（Ontology Layer）：知识包 CRUD + 只读本体元数据 ──
@@ -1012,6 +1022,10 @@ pub fn build_router(
         )
         .route("/api/v1/prompts/:id/canary", put(canary_prompt_handler))
         .route("/api/v1/prompts/:id", delete(delete_prompt_handler))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            default_deny::enforce,
+        ))
         .with_state(state)
 }
 
@@ -1047,6 +1061,9 @@ mod isolation_contract_da_write_routes_tests;
 
 #[cfg(test)]
 mod isolation_contract_body_before_auth_tests;
+
+#[cfg(test)]
+mod isolation_contract_cross_tenant_audit_tests;
 
 #[cfg(test)]
 mod tests {

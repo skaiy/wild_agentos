@@ -761,7 +761,7 @@ async fn audit_is_filtered_by_verified_tenant() {
         json!({"client_id":"client-a","result":"legacy-a"}),
         json!({"client_id":"orphan","result":"orphan"}),
     ] {
-        api_gov::append_audit(&entry);
+        api_gov::append_audit(&entry).expect("audit append");
     }
     let a = jwt_for("tenant-a", &["DA"], Some("project-a"));
     let b = jwt_for("tenant-b", &["DA"], Some("project-b"));
@@ -797,7 +797,8 @@ async fn audit_is_filtered_by_verified_tenant() {
     .await;
     assert_eq!(read(bytes)["count"], 2);
     for i in 0..30 {
-        api_gov::append_audit(&json!({"client_id":"client-b","tenant_id":"tenant-b","seq":i}));
+        api_gov::append_audit(&json!({"client_id":"client-b","tenant_id":"tenant-b","seq":i}))
+            .expect("audit append");
     }
     let (_, bytes) = request_raw(
         &router,

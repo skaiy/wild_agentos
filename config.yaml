@@ -99,7 +99,9 @@ agents:
 api:
   # Loopback unless this field or AGENT_OS_API_GRPC_ADDR names another address.
   grpc_addr: "127.0.0.1:50051"
-  http_addr: "0.0.0.0:8080"
+  # Local default is loopback. Production and containers should set
+  # AGENT_OS_API_HTTP_ADDR=0.0.0.0:8080 (or another published address).
+  http_addr: "127.0.0.1:8080"
   enable_metrics: true
   # Unused: no process listens here. Scrape GET /metrics on http_addr instead (#324).
   metrics_port: 9090

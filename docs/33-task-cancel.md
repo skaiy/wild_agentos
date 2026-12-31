@@ -126,8 +126,9 @@ normal `done` tail.
 ## Audit
 
 Each allowed call appends one JSON line to the existing API audit log
-(`data/api_audit.jsonl` via `append_audit`). The helper's signature is
-unchanged.
+(`data/api_audit.jsonl` via `append_audit`). The helper returns an error when
+the write or the chain seal fails. The cancel handler then returns
+`503` with `audit_write_failed` and does not report the cancel as successful.
 
 | Field | Value |
 | --- | --- |

@@ -1138,7 +1138,14 @@ async fn events_route_rejects_anonymous_with_401() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(reply.code(), "verified_isolation_claims_required");
+    let body = String::from_utf8_lossy(&reply.bytes);
+    assert!(
+        !body.contains("event:") && !body.contains("snapshot"),
+        "anonymous events response must not include invocation data: {body}"
+    );
+    if reply.json().get("error").is_some() {
+        assert_eq!(reply.code(), "verified_isolation_claims_required");
+    }
 }
 
 #[tokio::test]

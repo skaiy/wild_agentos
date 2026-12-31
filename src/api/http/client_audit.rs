@@ -1061,6 +1061,7 @@ fn append_records(records: &[ClientAuditRecord]) -> std::io::Result<()> {
     if records.is_empty() {
         return Ok(());
     }
+    crate::audit::prepare_source_for_seal("client_audit")?;
     let mut buffer = Vec::new();
     for record in records {
         serde_json::to_writer(&mut buffer, record).map_err(|error| {
@@ -1089,6 +1090,22 @@ fn append_records(records: &[ClientAuditRecord]) -> std::io::Result<()> {
     if let Err(error) = write_payload(&mut file, &buffer) {
         restore_len(&mut file, checkpoint)?;
         return Err(error);
+    }
+    let mut sealed_any = false;
+    for record in records {
+        let payload = serde_json::to_value(record).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+        })?;
+        if let Err(error) = crate::audit::seal_payload("client_audit", &payload) {
+            // A later seal failure must not roll back records that are
+            // already on the chain. Verify then fails closed on the
+            // unsealed tail until an operator repairs it.
+            if !sealed_any {
+                restore_len(&mut file, checkpoint)?;
+            }
+            return Err(error);
+        }
+        sealed_any = true;
     }
     // The directory entry is durability for the name, not for the line.
     // A failure here must not roll back a payload that already synced.
@@ -1651,6 +1668,10 @@ mod tests {
                     "test-hs256-secret-at-least-32-bytes-long".into(),
                 ),
                 ("AGENTOS_DATA_DIR", dir.to_string_lossy().into_owned()),
+                (
+                    "MCP_OUTBOUND_ALLOWED_ORIGINS",
+                    "https://example.invalid".into(),
+                ),
             ]);
             Self {
                 _env: env,
@@ -2593,7 +2614,7 @@ mod tests {
 
         let (status, body) = send(&app, "GET", "/api/v1/audit/client-events", None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-        assert_eq!(body["error"], "verified_isolation_claims_required");
+        assert_eq!(body["error"], "authentication_required");
 
         for (tenant, project) in [("tenant-b", "project-a"), ("tenant-a", "project-b")] {
             let other = reader_token(tenant, project);

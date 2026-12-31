@@ -49,11 +49,18 @@ failure, timeout). It reads no secrets and prints no environment values. The
 `Dockerfile` `HEALTHCHECK` and `docker-compose.yml` use it in exec form.
 Kubernetes keeps its `httpGet` probes (`deploy/k8s/deployment.yaml`).
 
+## Network bind
+
+The process default HTTP bind is `127.0.0.1:8080`. The container image and
+`docker-compose.yml` set `AGENT_OS_API_HTTP_ADDR=0.0.0.0:8080` so the
+published port accepts connections. Catalog MCP outbound calls also require
+`MCP_OUTBOUND_ALLOWED_ORIGINS` before the process starts.
+
 ## Upgrading an existing deployment
 
 - Compose: pull the new `docker-compose.yml` (its `healthcheck.test` no longer
   calls curl) together with the new image. An old compose file that still runs
   `curl` reports the new container as unhealthy.
 - Debugging: `docker exec ... sh` no longer works. Use `docker logs`, the
-  `/health` and `/metrics` endpoints, or attach a debug container that shares
+  `/health` endpoint, or attach a debug container that shares
   the process namespace.

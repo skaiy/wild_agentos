@@ -3,9 +3,6 @@
 //! The minimal message set is intentionally limited to `SendMessage`:
 //! a local task request and its terminal result. See `docs/19-a2a-outbound.md`.
 
-use std::time::Duration;
-
-use reqwest::Client;
 use serde_json::{json, Value};
 use thiserror::Error;
 use uuid::Uuid;
@@ -20,6 +17,8 @@ pub enum A2aOutboundError {
     Disabled,
     #[error("outbound A2A endpoint is not configured")]
     MissingEndpoint,
+    #[error("outbound A2A destination is not allowed")]
+    NotAllowed,
     #[error("outbound A2A request failed: {0}")]
     Transport(#[from] reqwest::Error),
     #[error("outbound A2A endpoint returned {status}")]
@@ -34,19 +33,16 @@ pub struct A2aOutboundClient {
     enabled: bool,
     endpoint: String,
     bearer_token: String,
-    client: Client,
+    timeout_seconds: u64,
 }
 
 impl A2aOutboundClient {
     pub fn from_settings(settings: &A2aOutboundSettings) -> Result<Self, A2aOutboundError> {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(settings.timeout_seconds))
-            .build()?;
         Ok(Self {
             enabled: settings.enabled,
             endpoint: settings.endpoint.trim_end_matches('/').to_string(),
             bearer_token: settings.bearer_token.clone(),
-            client,
+            timeout_seconds: settings.timeout_seconds,
         })
     }
 
@@ -141,9 +137,12 @@ impl A2aOutboundClient {
         } else {
             format!("{}/message:send", self.endpoint)
         };
-        let mut request = self
-            .client
-            .post(endpoint)
+        let target = crate::egress::vet_url(&endpoint)
+            .await
+            .map_err(|_| A2aOutboundError::NotAllowed)?;
+        let client = crate::egress::pinned_client(&target, self.timeout_seconds)?;
+        let mut request = client
+            .post(target.url.clone())
             .header("Content-Type", "application/a2a+json")
             .header("Accept", "application/a2a+json")
             .header("A2A-Version", A2A_PROTOCOL_VERSION)
@@ -167,6 +166,7 @@ impl A2aOutboundClient {
 }
 
 #[cfg(test)]
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use std::sync::Arc;
 
@@ -191,6 +191,12 @@ mod tests {
 
     #[tokio::test]
     async fn outbound_request_and_result_use_a2a_http_json() {
+        let _env = crate::api::http::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        std::env::remove_var("AGENTOS_AUTH_STRICT");
+        std::env::remove_var("AGENTOS_ENV");
+        std::env::remove_var(crate::egress::EGRESS_ALLOWED_ORIGINS_ENV);
         type Received = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
         let received: Received = Arc::new(Mutex::new(Vec::new()));
         let app = Router::new()
@@ -252,6 +258,12 @@ mod tests {
 
     #[tokio::test]
     async fn outbound_failure_is_reported_without_response_body_leak() {
+        let _env = crate::api::http::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        std::env::remove_var("AGENTOS_AUTH_STRICT");
+        std::env::remove_var("AGENTOS_ENV");
+        std::env::remove_var(crate::egress::EGRESS_ALLOWED_ORIGINS_ENV);
         let app = Router::new().route(
             "/message:send",
             post(|| async { (StatusCode::BAD_GATEWAY, "remote unavailable") }),

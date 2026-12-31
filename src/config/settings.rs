@@ -1749,7 +1749,7 @@ impl Default for Settings {
             agents: AgentSettings::default(),
             api: ApiSettings {
                 grpc_addr: "127.0.0.1:50051".to_string(),
-                http_addr: "0.0.0.0:8080".to_string(),
+                http_addr: "127.0.0.1:8080".to_string(),
                 enable_metrics: true,
                 metrics_port: 9090,
             },

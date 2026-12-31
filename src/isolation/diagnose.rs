@@ -50,7 +50,7 @@ pub struct HistoricalKeys {
 /// Inspects `data_root` without creating, opening, or modifying storage
 /// backends. Namespace artifact counts are files containing a durable marker,
 /// not backend object counts; blob object counts are regular files below the
-/// minted `{tenant}/` local blob prefix.
+/// minted `{tenant}/{project}/` local blob prefix.
 pub fn diagnose_data_root(data_root: impl AsRef<Path>) -> io::Result<IsolationDiagnosis> {
     let data_root = data_root.as_ref().to_path_buf();
     let mut markers = MarkerIndex::default();
@@ -97,13 +97,14 @@ pub fn diagnose_data_root(data_root: impl AsRef<Path>) -> io::Result<IsolationDi
     let mut namespaces = BTreeSet::new();
     namespaces.extend(markers.graphs.keys().cloned());
     namespaces.extend(markers.vectors.keys().cloned());
+    namespaces.extend(markers.catalog.iter().cloned());
 
     let minted_namespaces = namespaces
         .into_iter()
         .map(|(tenant, project)| {
             let graph_iri = format!("graph://{tenant}/{project}");
             let vector_namespace = format!("vector://{tenant}/{project}");
-            let blob_prefix = format!("{tenant}/");
+            let blob_prefix = format!("{tenant}/{project}/");
             let l0_path = format!("l0/{tenant}");
             MintedNamespace {
                 graph_artifact_count: markers
@@ -114,7 +115,9 @@ pub fn diagnose_data_root(data_root: impl AsRef<Path>) -> io::Result<IsolationDi
                     .vectors
                     .get(&(tenant.clone(), project.clone()))
                     .map_or(0, BTreeSet::len),
-                blob_object_count: count_regular_files(&data_root.join("blobs").join(&tenant)),
+                blob_object_count: count_regular_files(
+                    &data_root.join("blobs").join(&tenant).join(&project),
+                ),
                 l0_exists: data_root.join(&l0_path).is_dir(),
                 tenant,
                 project,
@@ -157,8 +160,8 @@ pub fn render_markdown(diagnosis: &IsolationDiagnosis) -> String {
             namespace.vector_namespace, namespace.tenant, namespace.project, namespace.vector_artifact_count
         ));
         rows.push(format!(
-            "| `blobs/{}` | 已验证 JWT `{}` | 仅该 tenant blob 前缀 | {} 个本地对象 |",
-            namespace.blob_prefix, namespace.tenant, namespace.blob_object_count
+            "| `blobs/{}` | 已验证 JWT `{}/{}` | 仅该 claims blob 前缀 | {} 个本地对象 |",
+            namespace.blob_prefix, namespace.tenant, namespace.project, namespace.blob_object_count
         ));
         rows.push(format!(
             "| `{}/l0.redb` | 已验证 JWT `{}` | tenant L0；历史共享库不可写 | {} |",
@@ -210,6 +213,7 @@ fn present(value: bool) -> &'static str {
 struct MarkerIndex {
     graphs: BTreeMap<(String, String), BTreeSet<PathBuf>>,
     vectors: BTreeMap<(String, String), BTreeSet<PathBuf>>,
+    catalog: BTreeSet<(String, String)>,
     graph_world: bool,
     tenant_vector_tags: BTreeSet<String>,
     legacy_blob_prefixes: BTreeSet<String>,
@@ -231,6 +235,44 @@ fn scan_path_markers(path: &Path, markers: &mut MarkerIndex) {
         }
     }
     scan_text(&text, path, markers);
+    let components: Vec<_> = path.components().collect();
+    if components.len() >= 4
+        && components[0].as_os_str() == "blobs"
+        && safe_segment(&components[1].as_os_str().to_string_lossy())
+        && safe_segment(&components[2].as_os_str().to_string_lossy())
+    {
+        markers.catalog.insert((
+            components[1].as_os_str().to_string_lossy().into_owned(),
+            components[2].as_os_str().to_string_lossy().into_owned(),
+        ));
+    }
+}
+
+fn scan_agent_catalog(text: &str, markers: &mut MarkerIndex) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return;
+    };
+    let agents = value
+        .as_array()
+        .cloned()
+        .or_else(|| {
+            value
+                .get("agents")
+                .and_then(|agents| agents.as_array())
+                .cloned()
+        })
+        .unwrap_or_default();
+    for agent in agents {
+        let tenant = agent.get("tenant_id").and_then(|value| value.as_str());
+        let project = agent.get("project_id").and_then(|value| value.as_str());
+        if let (Some(tenant), Some(project)) = (tenant, project) {
+            if safe_segment(tenant) && safe_segment(project) {
+                markers
+                    .catalog
+                    .insert((tenant.to_owned(), project.to_owned()));
+            }
+        }
+    }
 }
 
 fn scan_file_markers(path: &Path, relative: &Path, markers: &mut MarkerIndex) -> io::Result<()> {
@@ -238,6 +280,9 @@ fn scan_file_markers(path: &Path, relative: &Path, markers: &mut MarkerIndex) ->
     File::open(path)?.read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
     scan_text(&text, relative, markers);
+    if relative.file_name().and_then(|name| name.to_str()) == Some("agents.json") {
+        scan_agent_catalog(&text, markers);
+    }
     Ok(())
 }
 
@@ -329,8 +374,17 @@ mod tests {
     #[test]
     fn diagnoses_minted_and_historical_fixture_without_writing() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("blobs/acme/kb/1")).unwrap();
-        std::fs::write(root.path().join("blobs/acme/kb/1/document"), b"source").unwrap();
+        std::fs::create_dir_all(root.path().join("blobs/acme/research/kb/1")).unwrap();
+        std::fs::write(
+            root.path().join("blobs/acme/research/kb/1/document"),
+            b"source",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("agents.json"),
+            br#"[{"id":"agent-1","tenant_id":"acme","project_id":"research"}]"#,
+        )
+        .unwrap();
         std::fs::create_dir_all(root.path().join("l0/acme")).unwrap();
         std::fs::write(root.path().join("l0/acme/l0.redb"), b"fixture").unwrap();
         std::fs::create_dir_all(root.path().join("l0_store")).unwrap();
@@ -371,5 +425,21 @@ mod tests {
             vec!["tenant:default/kb/...".to_owned()]
         );
         assert!(render_markdown(&result).contains("| 路径 | 身份 | 期望 | 实测 |"));
+    }
+
+    #[test]
+    fn diagnoses_namespaces_recorded_on_created_agents() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("agents.json"),
+            br#"[{"id":"agent-1","tenant_id":"acme","project_id":"research"}]"#,
+        )
+        .unwrap();
+
+        let result = diagnose_data_root(root.path()).unwrap();
+        assert_eq!(result.minted_namespaces.len(), 1);
+        assert_eq!(result.minted_namespaces[0].tenant, "acme");
+        assert_eq!(result.minted_namespaces[0].project, "research");
+        assert_eq!(result.minted_namespaces[0].blob_prefix, "acme/research/");
     }
 }

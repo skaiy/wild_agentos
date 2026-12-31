@@ -355,8 +355,8 @@ tenant 不能预先占用另一个 tenant 的命名空间。平台管理员注�
 准入仍是一次通过的租户可见发布时才允许暴露。同一 tenant 的其他 project 仍可自行
 创建暴露。没有发布者 tenant 或 project 的运行不授权任何暴露。一个进程里第一次
 加载发现这类运行时记一条警告并更新计数，这些行留在磁盘上。平台管理员注册的技能记录在平台 tenant 下，客户 tenant 目前
-不能暴露这些技能。`GET /api/v1/skills/pipeline-runs` 不需要鉴权，响应中不含
-`publisher_tenant_id` 和 `publisher_project_id`。拒绝响应不包含 Skill 的
+不能暴露这些技能。`GET /api/v1/skills/pipeline-runs` 需要已验证的 isolation claims，响应中不含
+`publisher_tenant_id` 和 `publisher_project_id`。`GET /api/v1/skills` 同样需要已验证凭证，除非设置 `AGENTOS_ALLOW_ANONYMOUS_READS=true`。拒绝响应不包含 Skill 的
 description 或 input schema。没有 project claim 的已验证
 token 会被拒绝，返回 `403` 和 `mcp_claims_incomplete`；claim 里明确写出 id 为
 `default` 的 project 仍然有效。没有 `project_id`、或 `project_id` 为空的已存记录

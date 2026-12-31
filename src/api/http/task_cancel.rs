@@ -523,8 +523,8 @@ fn already_result(status: &str) -> String {
     }
 }
 
-/// Append one `task.cancel` audit record. Failures are logged and do not
-/// change the HTTP result: the task transition has already been decided.
+/// Append one `task.cancel` audit record. A failed write is returned so the
+/// caller can refuse to report success.
 fn write_cancel_audit(
     sub: &str,
     tenant_id: &str,
@@ -532,7 +532,7 @@ fn write_cancel_audit(
     task_id: &str,
     reason: Option<&str>,
     result: &str,
-) {
+) -> Result<(), String> {
     let entry = json!({
         "ts": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         "action": AUDIT_ACTION,
@@ -543,7 +543,7 @@ fn write_cancel_audit(
         "reason": reason,
         "result": result,
     });
-    super::api_gov::append_audit(&entry);
+    super::api_gov::append_audit(&entry)
 }
 
 /// JSON object carried by the termination event.
@@ -731,14 +731,22 @@ pub(crate) async fn cancel_task_handler(
     } else {
         already_result(&outcome.status)
     };
-    write_cancel_audit(
+    if write_cancel_audit(
         identity.user_id.as_str(),
         claims.tenant_id(),
         claims.project_id(),
         &task_id,
         reason.as_deref(),
         &result_label,
-    );
+    )
+    .is_err()
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "audit_write_failed"})),
+        )
+            .into_response();
+    }
     (
         StatusCode::OK,
         Json(json!({

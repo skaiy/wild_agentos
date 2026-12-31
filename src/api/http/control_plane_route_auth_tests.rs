@@ -779,17 +779,29 @@ async fn embedding_activation_rejections_do_not_change_active_config_or_store() 
 }
 
 #[tokio::test]
-async fn metrics_remains_unauthenticated() {
+async fn metrics_requires_credentials_by_default() {
     let _lock = TEST_ENV_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let data_dir = tempfile::tempdir().unwrap();
-    let _env = EnvGuard::set(&[(
-        "AGENTOS_DATA_DIR",
-        data_dir.path().to_string_lossy().into_owned(),
-    )]);
+    let _env = EnvGuard::set(&[
+        (
+            "AGENTOS_DATA_DIR",
+            data_dir.path().to_string_lossy().into_owned(),
+        ),
+        ("AGENTOS_METRICS_PUBLIC", "false".into()),
+        ("AGENTOS_METRICS_SCRAPE_TOKEN", String::new()),
+        ("AGENTOS_AUTH_MODE", "hs256".into()),
+        (
+            "AGENTOS_JWT_SECRET",
+            String::from_utf8(TEST_JWT_SECRET.to_vec()).unwrap(),
+        ),
+    ]);
     let router = app(test_state(data_dir.path()));
-    let (status, body) = request(&router, Method::GET, "/metrics", json!(null), None).await;
+    let (status, _) = request(&router, Method::GET, "/metrics", json!(null), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let token = jwt(&["DA"], Some("project-a"));
+    let (status, body) = request(&router, Method::GET, "/metrics", json!(null), Some(&token)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.get("l2_nodes").is_some());
     assert!(body.get("embedding_health").is_some());
