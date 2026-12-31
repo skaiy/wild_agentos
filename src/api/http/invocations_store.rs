@@ -689,6 +689,10 @@ pub(crate) struct Invocation {
     /// the public resource view.
     #[serde(default)]
     pub agent_definition: Option<super::agents::AgentDefinitionRevision>,
+    /// Deterministic pins recorded at create time so the same input can be
+    /// explained later: skill set, ontology/pack hashes, and prompt hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_manifest: Option<crate::skill_package::ResolutionManifest>,
     #[serde(default)]
     pub task_iri: Option<String>,
     #[serde(default)]
@@ -817,6 +821,7 @@ impl Drop for IdempotencyReservation {
 pub(crate) struct NewInvocation {
     pub request: InvocationRequest,
     pub agent_definition: Option<super::agents::AgentDefinitionRevision>,
+    pub resolution_manifest: Option<crate::skill_package::ResolutionManifest>,
     pub task_iri: Option<String>,
     /// Registered in the same atomic write as the record.
     pub idempotency: Option<IdempotencyRegistration>,
@@ -1300,6 +1305,7 @@ impl InvocationStore {
             revision: 1,
             request: new.request,
             agent_definition: new.agent_definition,
+            resolution_manifest: new.resolution_manifest,
             task_iri: new.task_iri,
             result: None,
             error: None,

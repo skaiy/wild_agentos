@@ -1,4 +1,5 @@
 pub mod builtin;
+pub mod default_skill_trust;
 pub mod hooks;
 pub mod mcp;
 pub mod mcp_client;

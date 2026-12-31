@@ -253,6 +253,21 @@ async fn invocation_pins_agent_revision_replays_idempotently_and_hides_other_sco
         stored.agent_definition.as_ref().unwrap().model,
         "test-model"
     );
+    let manifest = stored
+        .resolution_manifest
+        .as_ref()
+        .expect("invocation records a resolution manifest");
+    assert_eq!(manifest.agent_id.as_deref(), Some("scoped_agent"));
+    assert_eq!(manifest.agent_revision.as_deref(), Some("1"));
+    assert_eq!(
+        manifest.prompt_sha256.as_deref(),
+        Some(crate::skill_package::sha256_hex(b"First instructions.").as_str())
+    );
+    assert!(!manifest.resolution_sha256.is_empty());
+    assert_eq!(
+        first.json()["resolution_manifest"]["resolution_sha256"],
+        manifest.resolution_sha256
+    );
 
     let replay = call(
         &h.router,

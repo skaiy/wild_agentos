@@ -143,6 +143,73 @@ tokio::task_local! {
     static TOOL_MICRO_OWNER: Option<MicroToolOwner>;
 }
 
+tokio::task_local! {
+    /// Skill pins recorded on the current invocation's resolution manifest.
+    /// Absent outside an invocation that stored a manifest.
+    static TOOL_SKILL_PINS: Option<Vec<crate::skill_package::SkillPin>>;
+}
+
+fn invocation_skill_pins(
+) -> &'static parking_lot::Mutex<HashMap<String, Vec<crate::skill_package::SkillPin>>> {
+    static PINS: std::sync::OnceLock<
+        parking_lot::Mutex<HashMap<String, Vec<crate::skill_package::SkillPin>>>,
+    > = std::sync::OnceLock::new();
+    PINS.get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
+}
+
+/// Bind recorded pins to a task so spawned agent runs still see them.
+pub fn bind_invocation_skill_pins(task_iri: &str, pins: Vec<crate::skill_package::SkillPin>) {
+    invocation_skill_pins()
+        .lock()
+        .insert(task_iri.to_string(), pins);
+}
+
+/// Drop pins bound to a finished invocation task.
+pub fn clear_invocation_skill_pins(task_iri: &str) {
+    invocation_skill_pins().lock().remove(task_iri);
+}
+
+/// Scope recorded skill pins around one invocation's tool calls.
+pub async fn scope_skill_pins<F, T>(pins: Option<Vec<crate::skill_package::SkillPin>>, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    TOOL_SKILL_PINS.scope(pins, fut).await
+}
+
+fn recorded_skill_pins() -> Option<Vec<crate::skill_package::SkillPin>> {
+    if let Ok(Some(pins)) = TOOL_SKILL_PINS.try_with(|pins| pins.clone()) {
+        return Some(pins);
+    }
+    let task_iri = TOOL_CALLER_CONTEXT
+        .try_with(|context| {
+            context
+                .as_ref()
+                .and_then(|context| context.task_iri.clone())
+        })
+        .ok()
+        .flatten()?;
+    invocation_skill_pins().lock().get(&task_iri).cloned()
+}
+
+/// If the current invocation recorded a pin for `skill_iri`, the live skill
+/// must still match that revision and content hash.
+pub fn enforce_recorded_skill_pin(registry: &SkillRegistry, skill_iri: &str) -> Result<(), String> {
+    let Some(pins) = recorded_skill_pins() else {
+        return Ok(());
+    };
+    let Some(pin) = pins.iter().find(|pin| pin.iri == skill_iri) else {
+        return Ok(());
+    };
+    if registry.recorded_pin_matches(pin) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Skill {skill_iri} does not match the recorded resolution pin"
+        ))
+    }
+}
+
 fn current_micro_owner() -> Option<MicroToolOwner> {
     TOOL_MICRO_OWNER
         .try_with(|owner| owner.clone())
@@ -255,6 +322,9 @@ pub struct ToolExecutor {
     micro_description_order: VecDeque<String>,
     builtin_tool_names: BTreeSet<String>,
     registering_builtins: bool,
+    /// Skill handler names, including custom skills that are not default names.
+    /// Without a skill registry these calls fail closed.
+    skill_handler_names: BTreeSet<String>,
     kg_store: Arc<std::sync::RwLock<KnowledgeGraphStore>>,
     projection_engine:
         Arc<parking_lot::RwLock<Option<Arc<crate::memory::l3_projection::ProjectionEngine>>>>,
@@ -360,6 +430,7 @@ impl ToolExecutor {
             micro_description_order: VecDeque::new(),
             builtin_tool_names: BTreeSet::new(),
             registering_builtins: false,
+            skill_handler_names: BTreeSet::new(),
             kg_store,
             projection_engine: Arc::new(parking_lot::RwLock::new(None)),
             micro_tools: MicroToolStoreHandle::default(),
@@ -1238,7 +1309,45 @@ impl ToolExecutor {
         allowed_roles: &[&str],
     ) {
         self.micro_tools.0.write().remove_readers_named(name);
+        if SkillRegistry::call_name_requires_registry(name) {
+            self.skill_handler_names.insert(name.to_string());
+        }
         self.register_handler(name, description, parameters, handler, allowed_roles);
+    }
+
+    /// Register a skill handler, including a custom skill whose name is not a
+    /// default skill and does not use an `iri://` or `skill://` prefix.
+    /// Without a skill registry, calls to this name fail closed.
+    pub fn register_skill_handler(
+        &mut self,
+        name: &str,
+        description: &str,
+        parameters: Value,
+        handler: ToolFn,
+        allowed_roles: &[&str],
+    ) {
+        self.skill_handler_names.insert(name.to_string());
+        self.register(name, description, parameters, handler, allowed_roles);
+    }
+
+    /// A call that must not run on a standalone executor with no skill registry.
+    ///
+    /// This covers default skill names, `iri://` and `skill://` prefixes,
+    /// handlers recorded by [`Self::register_skill_handler`], and a custom
+    /// skill registered through [`Self::register`] under a name that is not a
+    /// builtin non-skill tool. Unregistered names stay `NotFound`.
+    fn call_requires_skill_registry(&self, name: &str) -> bool {
+        if SkillRegistry::call_name_requires_registry(name)
+            || self.skill_handler_names.contains(name)
+        {
+            return true;
+        }
+        if self.is_internal_micro_tool(name) || !self.tools.contains_key(name) {
+            return false;
+        }
+        // Builtin tools that are not skills stay callable. A later `register`
+        // override of one of those names is still an ordinary tool.
+        !self.builtin_tool_names.contains(name) || SkillRegistry::is_default_skill_name(name)
     }
 
     fn register_handler(
@@ -1252,6 +1361,9 @@ impl ToolExecutor {
         let roles: Vec<String> = allowed_roles.iter().map(|s| s.to_string()).collect();
         if self.registering_builtins {
             self.builtin_tool_names.insert(name.to_string());
+            if SkillRegistry::is_default_skill_name(name) {
+                self.skill_handler_names.insert(name.to_string());
+            }
         } else {
             let candidate = ToolDescription {
                 name: name.to_string(),
@@ -1473,6 +1585,39 @@ impl ToolExecutor {
                     json!({"error": format!("SyscallGate rejected: {}", e)}),
                 ));
             }
+        }
+
+        if let Some(registry) = self.shared_skill_registry.read().clone() {
+            for skill_iri in registry.skill_iris_for_call(name) {
+                if !registry.check_signature(&skill_iri) {
+                    return Ok(ToolOutcome::denied(
+                        PolicyGate::SyscallGate,
+                        json!({
+                            "error": format!(
+                                "Skill {skill_iri} is restricted: signature is not verified"
+                            ),
+                            "tool": name,
+                            "skill_iri": skill_iri,
+                        }),
+                    ));
+                }
+                if let Err(message) = enforce_recorded_skill_pin(&registry, &skill_iri) {
+                    return Ok(ToolOutcome::denied(
+                        PolicyGate::SyscallGate,
+                        json!({"error": message, "tool": name, "skill_iri": skill_iri}),
+                    ));
+                }
+            }
+        } else if self.call_requires_skill_registry(name) {
+            return Ok(ToolOutcome::denied(
+                PolicyGate::SyscallGate,
+                json!({
+                    "error": format!(
+                        "Skill {name} is restricted: signature cannot be verified without a registry"
+                    ),
+                    "tool": name,
+                }),
+            ));
         }
 
         let result = if name == "tool_search" {

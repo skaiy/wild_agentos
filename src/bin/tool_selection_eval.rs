@@ -477,9 +477,13 @@ fn compare_report(
     if current_unreachable > baseline_unreachable {
         regressions.push("registry-reachability");
     }
+    let reachability_unexpected_pass = baseline_unreachable > 0 && current_unreachable == 0;
+    if reachability_unexpected_pass {
+        regressions.push("registry-reachability-unexpected-pass");
+    }
     lines.push(format!(
         "- registry reachability: {baseline_unreachable} -> {current_unreachable}{}",
-        if current_unreachable == 0 {
+        if reachability_unexpected_pass {
             " **UNEXPECTED PASS: flip the expected-fail marker**"
         } else {
             ""
@@ -497,6 +501,9 @@ fn compare_report(
                     ""
                 }
             ));
+            if status == "unexpected-pass" {
+                regressions.push("unexpected-pass");
+            }
         }
     }
     fs::write(output.join("compare.md"), lines.join("\n") + "\n")?;

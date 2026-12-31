@@ -15,6 +15,7 @@ BASE_URL="${BASE_URL:-http://127.0.0.1:8080}"
 DEMO_TOKEN_FILE="${DEMO_TOKEN_FILE:-./demo-tenant.jwt}"
 AGENT_NAME="Example Co. demo agent"
 KB_NAME="Example Co. sample knowledge"
+DEMO_SKILL_IRI="iri://skills/file_read"
 
 die() { printf 'Error: %s\n' "$1" >&2; exit 2; }
 MAX_EXP_DAYS=30
@@ -161,6 +162,43 @@ print(next((item["id"] for item in items if item.get("name") == sys.argv[3]), ""
 PY
 }
 
+agent_skills() {
+    python3 - "$RESPONSE_BODY" "$1" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    agents = json.load(source)["agents"]
+agent = next((item for item in agents if item.get("id") == sys.argv[2]), None)
+if agent is None:
+    raise SystemExit("Demo agent missing.")
+skills = agent.get("skills") or []
+print("\n".join(skill for skill in skills if isinstance(skill, str)))
+PY
+}
+
+skill_is_published() {
+    python3 - "$RESPONSE_BODY" "$1" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    payload = json.load(source)
+wanted = sys.argv[2]
+for skill in payload.get("skills", []):
+    if skill.get("skill_iri") == wanted:
+        sys.exit(0 if skill.get("published") is True and skill.get("signature_status") == "verified" else 1)
+sys.exit(1)
+PY
+}
+
+demo_agent_has_skill() {
+    agent_skills "$1" | grep -Fxq "$DEMO_SKILL_IRI"
+}
+
+demo_skill_published() {
+    expect 200 "$TMP_DIR/demo.header" GET /api/v1/skills &&
+        skill_is_published "$DEMO_SKILL_IRI"
+}
+
 document_exists() {
     python3 - "$RESPONSE_BODY" "$1" <<'PY'
 import json
@@ -280,9 +318,16 @@ case "${1:-}" in
         if [[ -z "$agent_id" ]]; then
             expect 201 "$TMP_DIR/demo.header" POST /api/v1/agents \
                 --header 'Content-Type: application/json' \
-                --data '{"name":"Example Co. demo agent","description":"Fictional sample agent"}' ||
+                --data "{\"name\":\"Example Co. demo agent\",\"description\":\"Fictional sample agent\",\"skills\":[\"$DEMO_SKILL_IRI\"]}" ||
                 die "Cannot create demo agent."
             agent_id="$(field id)"
+        fi
+        expect 200 "$TMP_DIR/demo.header" GET /api/v1/agents || die "Cannot list demo agents."
+        if ! agent_skills "$agent_id" | grep -Fxq "$DEMO_SKILL_IRI"; then
+            expect 200 "$TMP_DIR/demo.header" PUT "/api/v1/agents/$agent_id" \
+                --header 'Content-Type: application/json' \
+                --data "{\"skills\":[\"$DEMO_SKILL_IRI\"]}" ||
+                die "Cannot attach the signed demo skill."
         fi
         printf 'Agent ready: %s\n' "$agent_id"
         expect 200 "$TMP_DIR/demo.header" GET /api/v1/kb/bases || die "Cannot list demo bases."
@@ -330,6 +375,10 @@ PY
             agent_id="$(named_id agents "$AGENT_NAME")"
         else
             agent_id=""
+        fi
+        if [[ -n "$agent_id" ]]; then
+            check "demo agent attaches signed skill" demo_agent_has_skill "$agent_id"
+            check "default demo skill is published" demo_skill_published
         fi
         check "demo knowledge bases readable" expect 200 "$TMP_DIR/demo.header" GET /api/v1/kb/bases
         if [[ "$HTTP_STATUS" == 200 ]]; then

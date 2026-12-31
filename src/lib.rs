@@ -14,6 +14,8 @@ pub mod perception;
 pub mod permissions;
 pub mod root_cause;
 pub mod skill_graph;
+/// Skill packages: manifest, lockfile, signatures, tests, and resolution.
+pub mod skill_package;
 pub mod templates;
 pub mod tools;
 pub mod utils;

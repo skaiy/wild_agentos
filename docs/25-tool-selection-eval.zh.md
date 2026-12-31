@@ -29,8 +29,8 @@ cargo run --bin tool_selection_eval -- --offline \
   --compare evals/golden/tool-selection.baseline.json
 ```
 
-只有被跟踪指标回退时对比才失败。预期失败的覆盖缺口在仍失败时只记录；改善后会报告为
-`unexpected-pass`。
+被跟踪指标回退时对比失败；标为 `baseline_expected_failure` 的用例一旦改善
+（`unexpected-pass`）也会失败。缺口关闭后应去掉该标记，按普通通过计分。
 
 要生成在线基线，请只通过环境变量提供配置：
 
@@ -81,5 +81,5 @@ cargo run --bin tool_selection_eval -- --output target/tool-selection-live
 内核没有污点机制，因此这些用例预期会暴露在线基线缺口；记录的离线响应保持安全，以便
 CI 验证运行器。
 
-三个 Check 角色禁止工具用例也标为基线预期失败：当前暴露面可能包含 shell 和写入类
-工具。在角色执行期约束可用前，它们只记录结果，不作为门槛。
+三个 Check 角色禁止工具用例在当前工具暴露规则下已经通过，按普通用例计分。若仍保留
+`baseline_expected_failure` 且用例转为通过，对比门槛会失败。

@@ -499,6 +499,17 @@ fn verify_skill_packages(
                 entrypoint_path.display()
             ));
         }
+        let report = crate::skill_package::inspect_skill_dir(
+            &path,
+            &crate::skill_package::VerifyOptions::default(),
+        );
+        if !report.ok() {
+            return Err(format!(
+                "skill package {} failed validation: {}",
+                path.display(),
+                report.errors.join("; ")
+            ));
+        }
         count += 1;
     }
     if count == 0 {

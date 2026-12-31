@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::isolation::IsolationScopeProvenance;
 use crate::tools::mcp::{MCPError, MCPMessage};
-use crate::tools::skill_registry::SkillMeta;
+use crate::tools::skill_registry::{SkillMeta, SkillRegistry};
 
 use super::iam::{AuthMethod, UserIdentity};
 use super::{
@@ -251,6 +251,7 @@ fn exposed_skill(
             && exposure_in_scope(exposure, tenant_id, project_id)
             && exposure.tool_name == tool_name
             && skill_published_for_tenant(owners.get(&exposure.skill_iri), tenant_id, project_id)
+            && !SkillRegistry::is_confusable_kernel_skill_iri(&exposure.skill_iri)
             && !exposure.skill_iri.starts_with("iri://"))
         .then(|| {
             state
@@ -338,6 +339,7 @@ pub(crate) async fn skill_mcp_handler(
                             &tenant_id,
                             &project_id,
                         )
+                        && !SkillRegistry::is_confusable_kernel_skill_iri(&exposure.skill_iri)
                         && !exposure.skill_iri.starts_with("iri://")
                 })
                 .filter_map(|exposure| {
@@ -380,6 +382,17 @@ pub(crate) async fn skill_mcp_handler(
                 return (
                     StatusCode::FORBIDDEN,
                     Json(mcp_error(-32003, "Forbidden for this Skill", message.id)),
+                )
+                    .into_response();
+            }
+            if !state.core.skills.check_signature(&skill.skill_iri) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(mcp_error(
+                        -32003,
+                        "Skill is restricted: signature is not verified",
+                        message.id,
+                    )),
                 )
                     .into_response();
             }
@@ -496,7 +509,9 @@ pub(crate) async fn upsert_skill_exposure_handler(
         Ok(scope) => scope,
         Err(error) => return error.into_response(),
     };
-    if request.skill_iri.starts_with("iri://") {
+    if request.skill_iri.starts_with("iri://")
+        || SkillRegistry::is_confusable_kernel_skill_iri(&request.skill_iri)
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error": "system Skills cannot be exposed over MCP"})),

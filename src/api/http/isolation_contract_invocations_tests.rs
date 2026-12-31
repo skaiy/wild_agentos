@@ -61,6 +61,9 @@ fn definition_target_cross_scope_is_not_resolvable() {
             system_prompt: "tenant-b".into(),
             model: "model".into(),
             output_schema: None,
+            skills: None,
+            knowledge_pack_ids: None,
+            prompt_sha256: None,
             created_at: "2026-01-01T00:00:00Z".into(),
         })
     );

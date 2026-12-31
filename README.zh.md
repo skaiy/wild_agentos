@@ -177,6 +177,8 @@ configuration。
 - [本体问责](docs/27-ontology-accountability.zh.md) — PROV-O 伴生图、只读 API 与扫描预算
 - [EV 维修示例知识包](docs/24-ev-repair-example-pack.zh.md) — 虚构展示包、SHACL 与包级 CI 门
 - [Invocations API](docs/29-invocations-api.zh.md) — 持久调用、用量/成本与定义修订固定（部分实现，见文档状态）
+- [Skill 软件包](docs/37-skill-packages.zh.md) — SemVer 清单、锁文件、签名、
+  `skill test` / `pack` / `verify` 与 invocation 解析记录
 - [客户端审计事件](docs/32-client-audit-events.zh.md) — 接入层写入登录、会话、上传与复核事件，并按 claims 作用域查询
 - [Admin control-plane API matrix](docs/23-admin-control-plane-api-matrix.zh.md) —
   Admin 与内核 API 的当前覆盖范围及访问边界

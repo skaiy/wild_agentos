@@ -19,6 +19,9 @@ Foundry 级 Workshop：不执行上传包中的代码、不创建工作流，也
 包内的每个 Skill 都经过与独立 Skill 发布相同的准入门禁。任何一个门禁失败都会以
 `422` 拒绝整个包，不会产生部分发布。
 
+目录型 Skill 软件包（`skill.yaml`、锁文件、签名与 `skill` 命令行）见
+[37-skill-packages.zh.md](37-skill-packages.zh.md)。
+
 ## 租户可见性与安装
 
 目录、安装与回滚均要求由 JWT 认证边界签发的 `IsolationClaims`；写操作还要求

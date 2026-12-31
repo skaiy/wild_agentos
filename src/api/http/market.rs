@@ -229,7 +229,7 @@ fn has_published_version(
 pub(crate) async fn publish_package_handler(
     State(state): State<Arc<AppState>>,
     identity: UserIdentity,
-    Json(request): Json<PublishPackageRequest>,
+    Json(mut request): Json<PublishPackageRequest>,
 ) -> impl IntoResponse {
     let claims = match claims_or_unauthorized(&identity) {
         Ok(claims) => claims,
@@ -297,7 +297,8 @@ pub(crate) async fn publish_package_handler(
     // Capacity is the package cap, not the request length. The length was
     // already rejected above; using it here is an unbounded allocation.
     let mut runs = Vec::with_capacity(MARKET_PACKAGE_SKILL_CAP);
-    for skill in &request.skills {
+    for skill in &mut request.skills {
+        state.core.skills.prepare_admission_signature(skill);
         let mut ctx = PipelineContext::local(PipelineSource::Market, identity.user_id.clone());
         ctx.record_publisher(claims.tenant_id(), claims.project_id());
         ctx.visibility = crate::tools::skill_pipeline::SkillVisibility::Tenant;

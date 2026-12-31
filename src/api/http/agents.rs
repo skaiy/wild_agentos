@@ -26,6 +26,15 @@ pub(crate) struct AgentDefinitionRevision {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
+    /// Skill IRIs pinned on this revision. Absent on older revisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+    /// Knowledge-pack ids pinned on this revision. Absent on older revisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_pack_ids: Option<Vec<String>>,
+    /// SHA-256 of `system_prompt` at revision create time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_sha256: Option<String>,
     pub created_at: String,
 }
 
@@ -457,9 +466,12 @@ pub(crate) async fn create_agent_handler(
             }
             Some(AgentDefinitionRevision {
                 revision: "1".into(),
+                prompt_sha256: Some(crate::skill_package::sha256_hex(system_prompt.as_bytes())),
                 system_prompt,
                 model,
                 output_schema: req.output_schema,
+                skills: Some(req.skills.clone()),
+                knowledge_pack_ids: Some(req.knowledge_pack_ids.clone()),
                 created_at: jiff::Timestamp::now()
                     .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
                     .to_string(),
@@ -623,6 +635,28 @@ pub(crate) async fn create_agent_revision_handler(
     };
     let mut next = guard.clone();
     let agent = &mut next[index];
+    let skills = agent
+        .get("skills")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let knowledge_pack_ids = agent
+        .get("knowledge_pack_ids")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let Some(revisions) = agent.get_mut("revisions").and_then(Value::as_array_mut) else {
         return (
             StatusCode::NOT_FOUND,
@@ -642,9 +676,14 @@ pub(crate) async fn create_agent_revision_handler(
         + 1;
     let revision = AgentDefinitionRevision {
         revision: next_revision.to_string(),
+        prompt_sha256: Some(crate::skill_package::sha256_hex(
+            req.system_prompt.as_bytes(),
+        )),
         system_prompt: req.system_prompt,
         model: req.model,
         output_schema: req.output_schema,
+        skills: Some(skills),
+        knowledge_pack_ids: Some(knowledge_pack_ids),
         created_at: jiff::Timestamp::now()
             .strftime("%Y-%m-%dT%H:%M:%S%.f%:z")
             .to_string(),

@@ -540,7 +540,7 @@ impl AgentRunner {
 
         let mut runner = Self {
             gateway,
-            skills,
+            skills: skills.clone(),
             blackboard,
             l0_store,
             memory_manager,
@@ -551,6 +551,13 @@ impl AgentRunner {
                 // Without this the policy stays None and every tool runs ungated.
                 exe.set_default_permission_policy();
                 exe.set_tool_group_manager(crate::tools::ToolGroupManager::new(None));
+                // Resolve tool names against the live skill catalog so an
+                // unsigned or unverified skill cannot execute.
+                exe.set_shared_skill_registry(skills.clone());
+                exe.set_syscall_gate(crate::core::syscall_gate::SyscallGate::new(
+                    skills.clone(),
+                    2048,
+                ));
                 Arc::new(parking_lot::RwLock::new(exe))
             },
             agent_settings,

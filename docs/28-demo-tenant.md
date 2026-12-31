@@ -29,7 +29,7 @@ DEMO_TOKEN_FILE=./demo-tenant.jwt BASE_URL=http://127.0.0.1:8080 scripts/demo-te
 DEMO_TOKEN_FILE=./demo-tenant.jwt BASE_URL=http://127.0.0.1:8080 scripts/demo-tenant.sh verify
 ```
 
-`mint` writes a mode-600 token file and prints only the path and claim summary. The other commands read the token from that file and pass it to `curl` through a mode-600 header file, never on the command line. `seed` skips an existing demo agent, knowledge base, and documents by name; it uploads fictional samples from `scripts/examples/demo/`. `verify` checks demo reads, denies global configuration changes, and checks that another tenant cannot see or update the demo agent. Do not commit or share the token file.
+`mint` writes a mode-600 token file and prints only the path and claim summary. The other commands read the token from that file and pass it to `curl` through a mode-600 header file, never on the command line. `seed` skips an existing demo agent, knowledge base, and documents by name; it uploads fictional samples from `scripts/examples/demo/`. It also attaches the signed kernel skill `iri://skills/file_read` so the demo agent can exercise a published skill. `verify` checks demo reads, that the signed skill is attached and published, denies global configuration changes, and checks that another tenant cannot see or update the demo agent. Do not commit or share the token file.
 
 ## Rotation and existing data
 

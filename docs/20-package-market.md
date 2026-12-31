@@ -24,6 +24,9 @@ Embedded Skills run the same admission gate as standalone Skill publication.
 Any failed embedded gate rejects the complete package with `422`, so no
 partial package is published.
 
+Directory Skill packages (`skill.yaml`, lockfile, signatures, and the `skill`
+CLI) are specified in [37-skill-packages.md](37-skill-packages.md).
+
 ## Tenant access and installation
 
 All catalog, install, and rollback endpoints require verified

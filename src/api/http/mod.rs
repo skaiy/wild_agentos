@@ -1238,7 +1238,7 @@ mod tests {
             .route("/api/v1/kg/query", post(kg_query_handler))
             .route("/api/v1/agents", post(create_agent_handler))
             .route("/api/v1/skills", post(register_skill_handler))
-            .with_state(state);
+            .with_state(state.clone());
 
         async fn post_json(
             router: &Router,
@@ -1379,12 +1379,21 @@ mod tests {
 
         // [3] 注册多个 Skill（#302：全局技能注册表写入需要平台管理员）
         let skill = |iri: &str, name: &str| -> Value {
-            json!({
+            let mut body = json!({
                 "skill_iri": iri, "name": name, "description": name,
                 "version": "1.0.0", "category": "diagnostics", "security_level": "standard",
                 "allowed_roles": ["DA"], "input_schema": {"type": "object"},
                 "output_schema": {"type": "object"}, "compiled_template": "{{x}}"
-            })
+            });
+            let mut meta: crate::tools::skill_registry::SkillMeta =
+                serde_json::from_value(body.clone()).unwrap();
+            crate::tools::skill_registry::SkillRegistry::sign_skill_for_test(
+                &state.core.skills,
+                &mut meta,
+            );
+            body["signature"] = json!(meta.signature);
+            body["signature_algorithm"] = json!("ed25519");
+            body
         };
         for (iri, name) in [
             ("skill://battery/fault-code-lookup", "故障码检索"),

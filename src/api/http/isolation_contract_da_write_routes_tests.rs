@@ -28,11 +28,26 @@ use crate::tools::prompt_registry::PromptVersion;
 const SECRET: &str = "test-hs256-secret-at-least-32-bytes-long";
 
 fn env(dir: &std::path::Path, strict: bool) -> EnvGuard {
+    let key_path = dir.join("test-skill-publisher.key");
+    {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine};
+        use ed25519_dalek::SigningKey;
+        let signing_key = SigningKey::from_bytes(&[42u8; 32]);
+        std::fs::write(
+            &key_path,
+            format!("{}\n", B64.encode(signing_key.to_bytes())),
+        )
+        .unwrap();
+    }
     let mut vars = vec![
         ("AGENTOS_AUTH_MODE", "hs256".to_string()),
         ("AGENTOS_JWT_SECRET", SECRET.to_string()),
         ("AGENTOS_DATA_DIR", dir.to_string_lossy().into_owned()),
         (PLATFORM_ADMIN_TENANT_ENV, "platform".to_string()),
+        (
+            "AGENTOS_SKILL_SIGNING_KEY_FILE",
+            key_path.to_string_lossy().into_owned(),
+        ),
     ];
     if strict {
         vars.push(("AGENTOS_AUTH_STRICT", "true".to_string()));
@@ -904,7 +919,7 @@ fn publish_exposed_skill_meta(
     use crate::tools::skill_pipeline::{PipelineRun, PipelineSource, SkillVisibility};
     use crate::tools::skill_registry::SkillMeta;
 
-    state.core.skills.register_skill(SkillMeta {
+    let mut skill = SkillMeta {
         skill_iri: iri.into(),
         name: "weather".into(),
         description: description.into(),
@@ -920,7 +935,12 @@ fn publish_exposed_skill_meta(
         input_mapping: Default::default(),
         output_mapping: Default::default(),
         skill_types: vec![],
-    });
+    };
+    crate::tools::skill_registry::SkillRegistry::sign_skill_for_test(
+        &state.core.skills,
+        &mut skill,
+    );
+    state.core.skills.register_skill(skill);
     super::skills::append_pipeline_run(&PipelineRun {
         run_id: format!("run-{iri}"),
         skill_iri: iri.into(),
@@ -2746,4 +2766,212 @@ async fn isolation_contract_kb_reindex_requires_owner_control_plane_da() {
     let owner = token("tenant-b", &["DA"], Some("project-b"));
     let (status, _) = call(&app, Method::POST, uri, Caller::Bearer(&owner), Value::Null).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A tenant skill that was published before signatures were required stays
+/// listed, but POST /mcp tools/call must refuse it. A verified skill is accepted.
+#[tokio::test]
+async fn mcp_tools_call_rejects_unsigned_published_skill_and_accepts_verified() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _env = env(dir.path(), false);
+    let state = test_state(dir.path());
+    let unsigned_iri = "skill://tenant-a/unsigned-weather";
+    let verified_iri = "skill://tenant-a/verified-weather";
+    publish_exposed_skill(&state, verified_iri, "tenant-a", "project-a");
+    publish_unsigned_exposed_skill(&state, unsigned_iri, "tenant-a", "project-a");
+    let app = router(state);
+    let da = token("tenant-a", &["DA"], Some("project-a"));
+
+    for (iri, tool) in [
+        (verified_iri, "verified.lookup"),
+        (unsigned_iri, "unsigned.lookup"),
+    ] {
+        let (status, created) = call(
+            &app,
+            Method::POST,
+            "/api/v1/mcp/skill-exposures",
+            Caller::Bearer(&da),
+            json!({"skill_iri": iri, "tool_name": tool, "enabled": true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+    }
+
+    let (status, verified) = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        Caller::Bearer(&da),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "verified.lookup", "arguments": {}}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+    assert_eq!(
+        verified["result"]["content"][0]["json"]["status"],
+        "accepted"
+    );
+
+    let (status, unsigned) = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        Caller::Bearer(&da),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "unsigned.lookup", "arguments": {}}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{unsigned}");
+    assert_eq!(
+        unsigned["error"]["message"],
+        "Skill is restricted: signature is not verified"
+    );
+    assert!(unsigned.get("result").is_none() || unsigned["result"].is_null());
+}
+
+/// Ordinary POST /mcp has no invocation pin. A normal HTTP call runs the
+/// current signed revision, including a newly signed revision.
+#[tokio::test]
+async fn mcp_tools_call_without_invocation_pin_runs_current_signed_revision() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _env = env(dir.path(), false);
+    let state = test_state(dir.path());
+    let iri = "skill://tenant-a/pinned-weather";
+    publish_exposed_skill(&state, iri, "tenant-a", "project-a");
+    let app = router(state.clone());
+    let da = token("tenant-a", &["DA"], Some("project-a"));
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/v1/mcp/skill-exposures",
+        Caller::Bearer(&da),
+        json!({"skill_iri": iri, "tool_name": "pinned.lookup", "enabled": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let call_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "pinned.lookup", "arguments": {}}
+    });
+    let (status, accepted) = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        Caller::Bearer(&da),
+        call_body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(
+        accepted["result"]["content"][0]["json"]["status"],
+        "accepted"
+    );
+
+    let mut next = state.core.skills.get_skill(iri).expect("published skill");
+    next.version = "2.0.0".into();
+    crate::tools::skill_registry::SkillRegistry::sign_skill_for_test(&state.core.skills, &mut next);
+    state.core.skills.register_skill(next);
+    let (status, current) = call(&app, Method::POST, "/mcp", Caller::Bearer(&da), call_body).await;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert_eq!(
+        current["result"]["content"][0]["json"]["status"],
+        "accepted"
+    );
+}
+
+/// Case and encoding variants of iri://skills/ cannot be registered.
+#[tokio::test]
+async fn isolation_contract_confusable_kernel_skill_iri_is_rejected() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _env = env(dir.path(), false);
+    let state = test_state(dir.path());
+    let app = router(state.clone());
+    let platform_admin = token("platform", &[PLATFORM_ADMIN_ROLE], Some("ops"));
+    let (status, rejected) = call(
+        &app,
+        Method::POST,
+        "/api/v1/skills",
+        Caller::Bearer(&platform_admin),
+        json!({
+            "skill_iri": "IRI://skills/file_read",
+            "name": "file_read",
+            "description": "variant",
+            "version": "1.0.0",
+            "category": "system",
+            "security_level": "normal",
+            "allowed_roles": ["DA"],
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "compiled_template": "{}"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{rejected}");
+    assert!(state
+        .core
+        .skills
+        .get_skill("IRI://skills/file_read")
+        .is_none());
+    assert!(state
+        .core
+        .skills
+        .get_skill("skill://tenant-a/weather")
+        .is_none());
+}
+
+fn publish_unsigned_exposed_skill(state: &AppState, iri: &str, tenant_id: &str, project_id: &str) {
+    use crate::tools::skill_pipeline::{PipelineRun, PipelineSource, SkillVisibility};
+    use crate::tools::skill_registry::SkillMeta;
+
+    state.core.skills.register_skill(SkillMeta {
+        skill_iri: iri.into(),
+        name: "weather".into(),
+        description: "Read weather".into(),
+        version: "1.0.0".into(),
+        category: "weather".into(),
+        security_level: "normal".into(),
+        allowed_roles: vec!["DA".into()],
+        input_schema: json!({"type": "object"}),
+        output_schema: json!({"type": "object"}),
+        compiled_template: "{}".into(),
+        signature: None,
+        signature_algorithm: None,
+        input_mapping: Default::default(),
+        output_mapping: Default::default(),
+        skill_types: vec![],
+    });
+    super::skills::append_pipeline_run(&PipelineRun {
+        run_id: format!("run-{iri}"),
+        skill_iri: iri.into(),
+        skill_name: "weather".into(),
+        version: "1.0.0".into(),
+        source: PipelineSource::Manual,
+        visibility: SkillVisibility::Tenant,
+        tenant_promotion_review: None,
+        triggered_by: "da".into(),
+        repo_url: None,
+        started_at: "2026-01-01T00:00:00Z".into(),
+        duration_ms: 1,
+        stages: vec![],
+        gate_passed: true,
+        published: true,
+        summary: "published".into(),
+        publisher_tenant_id: Some(tenant_id.into()),
+        publisher_project_id: Some(project_id.into()),
+    })
+    .unwrap();
 }

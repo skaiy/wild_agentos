@@ -89,6 +89,9 @@ scope and server fields → `400 field_not_allowed` (§3).
 - An invocation resolves and persists one immutable definition snapshot by
   `(agent_id, agent_revision)`. An omitted revision resolves the active
   revision at creation time; later activation does not change the invocation.
+- Create also records a public `resolution_manifest`: prompt hash, pinned
+  skill IRIs with content hashes, knowledge-pack hashes, and a combined
+  `resolution_sha256`. See [37-skill-packages.md](37-skill-packages.md).
 - `input_ref` content is fetched only by the execution bridge, with the
   creator's claims; the server checks its SHA-256 itself, and on a mismatch
   the invocation ends `failed` with `error.code = "input_digest_mismatch"`

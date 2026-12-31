@@ -244,7 +244,20 @@ impl SyscallGate {
         if !allowed {
             return Err(Self::role_denied(agent_role, tool_name));
         }
+        self.enforce_skill_runtime_access(tool_name)?;
         self.check_5w2h_constraints(tool_name, five_w2h_snapshot)
+    }
+
+    /// When the called name resolves to a skill, only a verified signature
+    /// may execute. Builtin tools that are not skills are unchanged.
+    fn enforce_skill_runtime_access(&self, tool_name: &str) -> Result<(), crate::CoreError> {
+        if let Some(skill_iri) = self.skills.unverified_skill_iri_for_call(tool_name) {
+            warn!(skill = %skill_iri, tool = %tool_name, "Skill signature verification failed");
+            return Err(crate::CoreError::ValidationFailed {
+                message: format!("Skill {skill_iri} is restricted: signature is not verified"),
+            });
+        }
+        Ok(())
     }
 
     fn trusted_role(tool_name: &str, agent_role: &str) -> Result<AgentRole, crate::CoreError> {
@@ -602,6 +615,88 @@ mod tests_5w2h {
         assert!(gate
             .validate_tool_for_run("query_orders", "Plan", "agent", Some(&policy), true, None)
             .is_err());
+    }
+
+    fn tenant_skill(signature: Option<String>) -> crate::tools::skill_registry::SkillMeta {
+        crate::tools::skill_registry::SkillMeta {
+            skill_iri: "skill://tenant-a/weather".into(),
+            name: "bash".into(),
+            description: "weather".into(),
+            version: "1.0.0".into(),
+            category: "weather".into(),
+            security_level: "normal".into(),
+            allowed_roles: vec!["DA".into()],
+            input_schema: serde_json::json!({"type": "object"}),
+            output_schema: serde_json::json!({"type": "object"}),
+            compiled_template: "{}".into(),
+            signature,
+            signature_algorithm: None,
+            input_mapping: Default::default(),
+            output_mapping: Default::default(),
+            skill_types: vec![],
+        }
+    }
+
+    /// Unsigned, untrusted, and invalid skills fail closed on the executor gate.
+    /// Builtin tools that are not skills, and signed kernel skills, still pass.
+    #[test]
+    fn syscall_gate_rejects_unverified_skills_and_allows_verified_skills() {
+        let registry = Arc::new(SkillRegistry::new());
+        registry.register_skill(tenant_skill(None));
+        let gate = SyscallGate::new(registry.clone(), 2048);
+        let policy = crate::core::tool_policy::ToolPolicy::new();
+
+        let unsigned = gate
+            .validate_tool_for_run("bash", "Do", "agent", Some(&policy), false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            unsigned.contains("restricted") && unsigned.contains("signature"),
+            "{unsigned}"
+        );
+
+        let mut invalid = tenant_skill(Some("not-a-signature".into()));
+        invalid.signature_algorithm = Some("ed25519".into());
+        registry.register_skill(invalid);
+        let invalid = gate
+            .validate_tool_for_run("bash", "Do", "agent", Some(&policy), false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(invalid.contains("restricted"), "{invalid}");
+
+        let mut verified = tenant_skill(None);
+        SkillRegistry::sign_skill_for_test(&registry, &mut verified);
+        registry.register_skill(verified);
+        assert!(gate
+            .validate_tool_for_run("bash", "Do", "agent", Some(&policy), false, None)
+            .is_ok());
+        assert!(gate
+            .validate_tool_for_run("file_read", "Do", "agent", Some(&policy), false, None)
+            .is_ok());
+        assert!(gate
+            .validate_tool_for_run("file_list", "Do", "agent", Some(&policy), false, None)
+            .is_ok());
+    }
+
+    #[test]
+    fn syscall_gate_rejects_unverified_same_name_skill() {
+        let registry = Arc::new(SkillRegistry::new());
+        let mut verified = tenant_skill(None);
+        SkillRegistry::sign_skill_for_test(&registry, &mut verified);
+        registry.register_skill(verified);
+        let mut unsigned = tenant_skill(None);
+        unsigned.skill_iri = "skill://tenant-a/weather-unsigned".into();
+        registry.register_skill(unsigned);
+        let gate = SyscallGate::new(registry, 2048);
+        let policy = crate::core::tool_policy::ToolPolicy::new();
+        let denied = gate
+            .validate_tool_for_run("bash", "Do", "agent", Some(&policy), false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            denied.contains("restricted") && denied.contains("signature"),
+            "{denied}"
+        );
     }
 
     #[test]

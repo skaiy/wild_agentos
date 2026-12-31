@@ -147,6 +147,25 @@ Run it locally with:
 cargo test --lib skill_package_gate_ --verbose
 ```
 
+Package SemVer, lockfiles, signatures, the `skill` CLI, and invocation
+resolution are described in [37-skill-packages.md](37-skill-packages.md).
+Existing v1 packages still load and emit warnings until they are migrated.
+Built-in `iri://skills/*` skills verify only against the committed kernel
+public key. Environment trust keys verify tenant and package skills only.
+Unsigned skills stay restricted at runtime. The tool executor refuses a
+skill whose signature is not verified. A call by name checks every skill
+that shares that name. MCP `tools/call` refuses an unverified signature on
+the skill IRI named by the exposure record and does not check other skills
+that share that name. When an invocation records a pin, the executor enforces
+it. An ordinary `POST /mcp` request has no recorded pin and runs the
+current signed revision. With no pin, a newly signed revision takes
+effect. A standalone executor with no registry refuses every skill call,
+including a custom skill name outside the default list, whether that skill
+was registered with `register` or `register_skill_handler`.
+Existing unsigned user skills remain listed but cannot execute until they
+are signed; the migration path is in
+[37-skill-packages.md](37-skill-packages.md).
+
 ### Published Skill MCP tools
 
 An external MCP client uses `POST /mcp` for JSON-RPC (`initialize`,

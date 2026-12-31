@@ -820,7 +820,23 @@ async fn run_invocation(
     // The terminal state comes only from what `execute` returns. Events on the
     // shared bus can come from other components (the memory scheduler emits
     // `TASK_COMPLETED`) or from callers, so the bridge never reads them (#337).
-    let mut execution = tokio::spawn(async move { executor.execute(spec).await });
+    let skill_pins = invocation
+        .resolution_manifest
+        .as_ref()
+        .map(|manifest| manifest.skills.clone());
+    if let Some(pins) = skill_pins.clone() {
+        crate::tools::tool_executor::bind_invocation_skill_pins(&task_iri, pins);
+    }
+    struct SkillPinGuard(String);
+    impl Drop for SkillPinGuard {
+        fn drop(&mut self) {
+            crate::tools::tool_executor::clear_invocation_skill_pins(&self.0);
+        }
+    }
+    let _pin_guard = SkillPinGuard(task_iri.clone());
+    let mut execution = tokio::spawn(async move {
+        crate::tools::tool_executor::scope_skill_pins(skill_pins, executor.execute(spec)).await
+    });
 
     let join = tokio::select! {
         biased;

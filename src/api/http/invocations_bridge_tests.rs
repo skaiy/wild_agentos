@@ -615,6 +615,7 @@ fn claims_from_invocation_round_trips_scope() {
         revision: 1,
         request: Default::default(),
         agent_definition: None,
+        resolution_manifest: None,
         task_iri: None,
         result: None,
         error: None,

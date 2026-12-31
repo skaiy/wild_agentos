@@ -693,6 +693,7 @@ fn test_skill_creator_two_skills_coexist() {
 #[test]
 fn test_tool_executor_convert_skill_static() {
     let executor = ToolExecutor::new();
+    executor.set_shared_skill_registry(Arc::new(SkillRegistry::new()));
 
     let input = serde_json::json!({
         "markdown_content": AXURE_TO_VUE2_SKILL_MD,
@@ -717,6 +718,7 @@ fn test_tool_executor_convert_skill_static() {
 #[test]
 fn test_tool_executor_convert_skill_refactor() {
     let executor = ToolExecutor::new();
+    executor.set_shared_skill_registry(Arc::new(SkillRegistry::new()));
 
     let input = serde_json::json!({
         "markdown_content": AXURE_VUE2_REFACTOR_SKILL_MD,

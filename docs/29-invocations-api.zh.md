@@ -71,6 +71,7 @@ Invocations API 原生建立在现有 claims-only 身份栈上（由已校验的
 - `agent_id` 在调用方 scope 内找不到对应定义 → `422 agent_not_found`，不存在的 id 与其他 scope 的 id 返回相同。
 - 没有 revision 的旧 agent 不是 invocation definition；将它作为 `agent_id` 使用同样返回 `422 agent_not_found`。
 - 调用按 `(agent_id, agent_revision)` 解析并持久化一个不可变定义快照。省略 revision 时，在创建时解析 active revision；之后切换 active revision 不会改变已有调用。
+- 创建时还会记录公开的 `resolution_manifest`：提示词哈希、钉扎的 Skill IRI 与内容哈希、知识包哈希，以及合并后的 `resolution_sha256`。见 [37-skill-packages.zh.md](37-skill-packages.zh.md)。
 - `input_ref` 的内容只由执行桥用创建者的 claims 拉取；SHA-256 由服务端自己核对，不一致时调用以 `failed` 结束，`error.code = "input_digest_mismatch"`（§4.2）。取到的文本和 prompt 一起交给任务。
 - 触达预算上限时停止执行，调用以 `failed` 结束，`error.code = "budget_exceeded"`。
 - 到达 `deadline` 时停止执行，调用以 `failed` 结束，`error.code = "deadline_exceeded"`。仍在 `queued` 的调用同样处理：`queued → failed` 是条件边，只有到期（`error.code = "deadline_exceeded"`）才能走；其他原因的 `queued → failed` 请求一律 `409 illegal_transition`。

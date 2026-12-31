@@ -331,6 +331,18 @@ CI 中的 `skill-package-gate` job 同时执行一个通过和一个故意失败
 cargo test --lib skill_package_gate_ --verbose
 ```
 
+软件包 SemVer、锁文件、签名、`skill` 命令行和 invocation 解析记录见
+[37-skill-packages.zh.md](37-skill-packages.zh.md)。现有 v1 软件包在迁移前仍可加载，并给出警告。
+内置 `iri://skills/*` 技能只用已提交的内核公钥核验签名。环境变量追加的信任
+密钥只核验租户或软件包技能。未签名技能在运行时保持 restricted。工具执行器
+会拒绝签名未核验的技能；按名称调用时核验同名的每一个技能。MCP `tools/call`
+会拒绝暴露记录所指技能 IRI 上未核验的签名，不检查其他同名技能。invocation
+记录了钉扎时，执行器会执行该钉扎。普通 `POST /mcp` 没有已记录的钉扎，按当前已签名版本执行。没有钉扎
+时，新签名的修订会生效。没有接 registry 的独立 executor 会拒绝所有技能调用，
+包括不在默认名单里的自定义技能名称，无论该技能是通过 `register` 还是
+`register_skill_handler` 登记。已有的未签名用户技能仍可列出，但在签名前不能执行；迁移步骤见
+[37-skill-packages.zh.md](37-skill-packages.zh.md)。
+
 ### 已发布 Skill 的 MCP 工具
 
 外部 MCP 客户端通过 `POST /mcp` 使用 JSON-RPC（`initialize`、`tools/list`、
