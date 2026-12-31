@@ -122,11 +122,22 @@ def validate_reports(reports: list[dict], reps: int) -> list[str]:
             f"report {index} storage.invocations_json_bytes_per_invocation",
         )
         if ok is not None:
-            ok_values.append(int(ok))
+            if ok < 0:
+                errors.append(f"report {index} concurrent.ok is negative")
+            else:
+                ok_values.append(int(ok))
         if rps is not None:
-            rps_values.append(rps)
+            if rps < 0:
+                errors.append(f"report {index} concurrent.throughput_rps is negative")
+            else:
+                rps_values.append(rps)
         if per is not None:
-            storage_values.append(per)
+            if per < 0:
+                errors.append(
+                    f"report {index} storage.invocations_json_bytes_per_invocation is negative"
+                )
+            else:
+                storage_values.append(per)
     if len(ok_values) == len(reports) and reports:
         ok = statistics.median(ok_values)
         need(errors, ok > 0, "concurrent creates all failed")

@@ -15,7 +15,7 @@ escape_name="perf-gate-sentinel-$$"
 sentinel="$(dirname "$repo_root")/$escape_name"
 selfcheck_out="$(mktemp)"
 selfcheck_err="$(mktemp)"
-target_backup=""
+target_backup_parent=""
 external_target=""
 mid_link="target/perf-gate-midlink-$$"
 
@@ -23,19 +23,21 @@ cleanup() {
   rm -f -- "$selfcheck_out" "$selfcheck_err"
   rm -rf -- "$sentinel" "$external_target"
   rm -f -- "$mid_link"
-  if [[ -n "$target_backup" && -d "$target_backup" ]]; then
+  if [[ -n "$target_backup_parent" && -d "$target_backup_parent" ]]; then
     if [[ -L target ]]; then
       rm -f -- target
     fi
-    if [[ ! -e target ]]; then
-      mv -- "$target_backup" target
+    if [[ ! -e target && -d "$target_backup_parent/target-backup" ]]; then
+      mv -- "$target_backup_parent/target-backup" target
     fi
+    rm -rf -- "$target_backup_parent"
   fi
 }
 trap cleanup EXIT
 
-mkdir -p "$sentinel"
+mkdir -p "$sentinel/out"
 echo keep >"$sentinel/keep"
+echo keep >"$sentinel/out/keep"
 
 assert_rejected() {
   local label="$1"
@@ -64,24 +66,34 @@ assert_rejected "runtime-perf-bench trailing slash" "$sentinel/keep" \
   "$bench_bin" --micro --output "target/../../$escape_name/"
 
 ln -s "$sentinel" "$mid_link"
-assert_rejected "intermediate symlink" "$sentinel/keep" \
+assert_rejected "intermediate symlink" "$sentinel/out/keep" \
   env RUNTIME_BENCH_OUTPUT_DIR="$mid_link/out" ./scripts/bench_runtime.sh --micro
-assert_rejected "runtime-perf-bench intermediate symlink" "$sentinel/keep" \
+assert_rejected "intermediate symlink trailing slash" "$sentinel/out/keep" \
+  env RUNTIME_BENCH_OUTPUT_DIR="$mid_link/out/" ./scripts/bench_runtime.sh --micro
+assert_rejected "runtime-perf-bench intermediate symlink" "$sentinel/out/keep" \
   "$bench_bin" --micro --output "$mid_link/out"
+assert_rejected "runtime-perf-bench intermediate symlink trailing slash" "$sentinel/out/keep" \
+  "$bench_bin" --micro --output "$mid_link/out/"
 rm -f -- "$mid_link"
 
 external_target="$(mktemp -d)"
-echo keep >"$external_target/keep"
-target_backup="$(mktemp -d)/target-backup"
-mv -- target "$target_backup"
+mkdir -p "$external_target/runtime-perf-bench"
+echo keep >"$external_target/runtime-perf-bench/keep"
+target_backup_parent="$(mktemp -d)"
+mv -- target "$target_backup_parent/target-backup"
 ln -s "$external_target" target
-assert_rejected "target symlink" "$external_target/keep" \
+assert_rejected "target symlink" "$external_target/runtime-perf-bench/keep" \
   env RUNTIME_BENCH_OUTPUT_DIR="target/runtime-perf-bench" ./scripts/bench_runtime.sh --micro
-assert_rejected "runtime-perf-bench target symlink" "$external_target/keep" \
+assert_rejected "target symlink trailing slash" "$external_target/runtime-perf-bench/keep" \
+  env RUNTIME_BENCH_OUTPUT_DIR="target/runtime-perf-bench/" ./scripts/bench_runtime.sh --micro
+assert_rejected "runtime-perf-bench target symlink" "$external_target/runtime-perf-bench/keep" \
   "$bench_bin" --micro --output "target/runtime-perf-bench"
+assert_rejected "runtime-perf-bench target symlink trailing slash" "$external_target/runtime-perf-bench/keep" \
+  "$bench_bin" --micro --output "target/runtime-perf-bench/"
 rm -f -- target
-mv -- "$target_backup" target
-target_backup=""
+mv -- "$target_backup_parent/target-backup" target
+rm -rf -- "$target_backup_parent"
+target_backup_parent=""
 
 python3 - "$repo_root" <<'PY'
 import json, subprocess, sys, tempfile
@@ -163,6 +175,22 @@ if bad_neg.returncode == 0:
     raise SystemExit("negative latency or samples passed the gate")
 if "negative" not in bad_neg.stdout:
     raise SystemExit(f"negative latency was not rejected:\n{bad_neg.stdout}")
+
+for field, mutate in (
+    ("concurrent.ok", lambda item: item["concurrent"].__setitem__("ok", -1)),
+    ("concurrent.throughput_rps", lambda item: item["concurrent"].__setitem__("throughput_rps", -1.0)),
+    (
+        "storage.invocations_json_bytes_per_invocation",
+        lambda item: item["storage"].__setitem__("invocations_json_bytes_per_invocation", -1.0),
+    ),
+):
+    bad_report = report()
+    mutate(bad_report)
+    result = run([bad_report, report(), report()])
+    if result.returncode == 0:
+        raise SystemExit(f"negative {field} passed the gate")
+    if "negative" not in result.stdout:
+        raise SystemExit(f"negative {field} was not rejected:\n{result.stdout}")
 
 print("perf gate self-check passed")
 PY

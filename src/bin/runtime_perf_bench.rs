@@ -66,18 +66,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let micro = args.iter().any(|arg| arg == "--micro");
     let repo_root = repo_root();
     let requested_output = arg_value(&args, "--output").unwrap_or("target/runtime-perf-bench");
-    let output_dir = constrain_output_dir(&repo_root, requested_output)?;
-    fs::create_dir_all(&output_dir)?;
+    let output_dir = prepare_output_dir(&repo_root, requested_output)?;
+    remove_work_dir(&repo_root, requested_output)?;
 
     let server_bin = server_binary(&repo_root)?;
     let work = output_dir.join("work");
-    constrain_output_dir(&repo_root, requested_output)?;
-    if let Ok(metadata) = work.symlink_metadata() {
-        if metadata.file_type().is_symlink() {
-            return Err("output path must not contain a symlink".into());
-        }
-        fs::remove_dir_all(&work)?;
-    }
     fs::create_dir_all(work.join("home"))?;
     fs::create_dir_all(work.join("data"))?;
     fs::create_dir_all(work.join("l0"))?;
@@ -563,29 +556,7 @@ fn strip_trailing_slashes(raw: &str) -> &str {
     trimmed
 }
 
-fn reject_symlink_components(
-    repo_root: &Path,
-    raw: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut current = repo_root.to_path_buf();
-    for component in Path::new(raw).components() {
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err("output path must not contain a symlink".into());
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
-}
-
-fn constrain_output_dir(
-    repo_root: &Path,
-    raw: &str,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn checked_parts(raw: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let raw = strip_trailing_slashes(raw);
     if raw.is_empty() {
         return Err("output path is empty".into());
@@ -605,13 +576,235 @@ fn constrain_output_dir(
     }) {
         return Err("output path must not contain ..".into());
     }
-    let mut parts = path.components();
-    let first = parts.next();
-    if first != Some(Component::Normal("target".as_ref())) || parts.next().is_none() {
+    let parts: Vec<String> = path
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => Ok(name.to_string_lossy().into_owned()),
+            _ => Err("output path must resolve below the repository target/ directory"),
+        })
+        .collect::<Result<_, _>>()?;
+    if parts.len() < 2 || parts[0] != "target" {
         return Err("output path must resolve below the repository target/ directory".into());
     }
-    reject_symlink_components(repo_root, raw)?;
-    Ok(repo_root.join(path))
+    Ok(parts)
+}
+
+#[cfg(unix)]
+mod dirfd {
+    use super::*;
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::RawFd;
+
+    fn c_name(name: &str) -> Result<CString, Box<dyn std::error::Error>> {
+        CString::new(name).map_err(|_| "output path contains an interior NUL".into())
+    }
+
+    fn open_dir_nofollow(
+        parent: Option<RawFd>,
+        name: &Path,
+    ) -> Result<RawFd, Box<dyn std::error::Error>> {
+        let c_name = CString::new(name.as_os_str().as_bytes())
+            .map_err(|_| "output path contains an interior NUL")?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let fd = unsafe {
+            match parent {
+                Some(parent) => libc::openat(parent, c_name.as_ptr(), flags),
+                None => libc::open(c_name.as_ptr(), flags),
+            }
+        };
+        if fd < 0 {
+            let error = std::io::Error::last_os_error();
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ELOOP) | Some(libc::ENOTDIR)
+            ) {
+                return Err("output path must not contain a symlink".into());
+            }
+            return Err(error.into());
+        }
+        Ok(fd)
+    }
+
+    fn close_fds(fds: &[RawFd]) {
+        for fd in fds {
+            unsafe {
+                libc::close(*fd);
+            }
+        }
+    }
+
+    fn mkdir_at(parent: RawFd, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let c_name = c_name(name)?;
+        let rc = unsafe { libc::mkdirat(parent, c_name.as_ptr(), 0o755) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Ok(());
+        }
+        Err(error.into())
+    }
+
+    fn open_or_create_dir(parent: RawFd, name: &str) -> Result<RawFd, Box<dyn std::error::Error>> {
+        match open_dir_nofollow(Some(parent), Path::new(name)) {
+            Ok(fd) => Ok(fd),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                mkdir_at(parent, name)?;
+                open_dir_nofollow(Some(parent), Path::new(name))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn prepare_output_dir(
+        repo_root: &Path,
+        raw: &str,
+    ) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let parts = checked_parts(raw)?;
+        let mut fds = vec![open_dir_nofollow(None, repo_root)?];
+        let result = (|| {
+            for part in &parts {
+                let fd = open_or_create_dir(*fds.last().unwrap(), part)?;
+                fds.push(fd);
+            }
+            Ok(repo_root.join(parts.iter().collect::<PathBuf>()))
+        })();
+        close_fds(&fds);
+        result
+    }
+
+    fn stat_at(parent: RawFd, name: &str) -> Result<libc::stat, Box<dyn std::error::Error>> {
+        let c_name = c_name(name)?;
+        let mut info = unsafe { std::mem::zeroed::<libc::stat>() };
+        let rc = unsafe {
+            libc::fstatat(
+                parent,
+                c_name.as_ptr(),
+                &mut info,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(info)
+    }
+
+    fn remove_at(parent: RawFd, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let info = stat_at(parent, name)?;
+        let c_name = c_name(name)?;
+        if (info.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            let rc = unsafe { libc::unlinkat(parent, c_name.as_ptr(), 0) };
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            return Ok(());
+        }
+        let child = open_dir_nofollow(Some(parent), Path::new(name))?;
+        let dir = unsafe { libc::fdopendir(child) };
+        if dir.is_null() {
+            unsafe {
+                libc::close(child);
+            }
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let mut names = Vec::new();
+        loop {
+            let entry = unsafe { libc::readdir(dir) };
+            if entry.is_null() {
+                break;
+            }
+            let raw = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let text = raw.to_string_lossy();
+            if text != "." && text != ".." {
+                names.push(text.into_owned());
+            }
+        }
+        for entry in &names {
+            if let Err(error) = remove_at(child, entry) {
+                unsafe {
+                    libc::closedir(dir);
+                }
+                return Err(error);
+            }
+        }
+        unsafe {
+            libc::closedir(dir);
+        }
+        let rc = unsafe { libc::unlinkat(parent, c_name.as_ptr(), libc::AT_REMOVEDIR) };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    pub fn remove_work_dir(repo_root: &Path, raw: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let parts = checked_parts(raw)?;
+        let mut fds = vec![open_dir_nofollow(None, repo_root)?];
+        let result = (|| {
+            for part in &parts {
+                fds.push(open_dir_nofollow(
+                    Some(*fds.last().unwrap()),
+                    Path::new(part),
+                )?);
+            }
+            let parent = *fds.last().unwrap();
+            match stat_at(parent, "work") {
+                Ok(info) if (info.st_mode & libc::S_IFMT) == libc::S_IFLNK => {
+                    Err("output path must not contain a symlink".into())
+                }
+                Ok(_) => {
+                    let temporary = format!(".perf-delete-{}", std::process::id());
+                    let from = c_name("work")?;
+                    let to = c_name(&temporary)?;
+                    let rc = unsafe { libc::renameat(parent, from.as_ptr(), parent, to.as_ptr()) };
+                    if rc != 0 {
+                        return Err(std::io::Error::last_os_error().into());
+                    }
+                    remove_at(parent, &temporary)
+                }
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        })();
+        close_fds(&fds);
+        result
+    }
+}
+
+#[cfg(unix)]
+fn prepare_output_dir(repo_root: &Path, raw: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    dirfd::prepare_output_dir(repo_root, raw)
+}
+
+#[cfg(unix)]
+fn remove_work_dir(repo_root: &Path, raw: &str) -> Result<(), Box<dyn std::error::Error>> {
+    dirfd::remove_work_dir(repo_root, raw)
+}
+
+#[cfg(not(unix))]
+fn prepare_output_dir(
+    _repo_root: &Path,
+    _raw: &str,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    Err("safe output directories require openat with O_NOFOLLOW".into())
+}
+
+#[cfg(not(unix))]
+fn remove_work_dir(_repo_root: &Path, _raw: &str) -> Result<(), Box<dyn std::error::Error>> {
+    Err("safe output directories require openat with O_NOFOLLOW".into())
 }
 
 fn server_binary(repo_root: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {

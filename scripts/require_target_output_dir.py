@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import errno
 import os
-import shutil
 import stat
 import sys
-import tempfile
+import time
 from pathlib import Path
+
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 def strip_trailing_slashes(raw: str) -> str:
@@ -17,19 +19,7 @@ def strip_trailing_slashes(raw: str) -> str:
     return raw
 
 
-def reject_symlink_components(repo_root: Path, raw: str) -> None:
-    current = repo_root
-    for part in Path(raw).parts:
-        current = current / part
-        try:
-            mode = current.lstat().st_mode
-        except FileNotFoundError:
-            break
-        if stat.S_ISLNK(mode):
-            raise ValueError("output path must not contain a symlink")
-
-
-def constrain_target_output_dir(repo_root: Path, raw: str) -> Path:
+def checked_parts(raw: str) -> tuple[str, ...]:
     raw = strip_trailing_slashes(raw)
     if not raw:
         raise ValueError("output path is empty")
@@ -40,29 +30,82 @@ def constrain_target_output_dir(repo_root: Path, raw: str) -> Path:
     parts = Path(raw).parts
     if len(parts) < 2 or parts[0] != "target":
         raise ValueError("output path must resolve below the repository target/ directory")
-    reject_symlink_components(repo_root, raw)
+    return parts
+
+
+def open_dir_nofollow(parent_fd: int | None, name: str | Path) -> int:
+    try:
+        if parent_fd is None:
+            return os.open(name, DIR_FLAGS)
+        return os.open(name, DIR_FLAGS, dir_fd=parent_fd)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ValueError("output path must not contain a symlink") from error
+        raise
+
+
+def close_fds(fds: list[int]) -> None:
+    for fd in fds:
+        os.close(fd)
+
+
+def walk_existing_dirs(repo_root: Path, parts: tuple[str, ...]) -> list[int]:
+    fds = [open_dir_nofollow(None, repo_root)]
+    try:
+        for part in parts:
+            try:
+                fds.append(open_dir_nofollow(fds[-1], part))
+            except FileNotFoundError:
+                break
+        return fds
+    except Exception:
+        close_fds(fds)
+        raise
+
+
+def constrain_target_output_dir(repo_root: Path, raw: str) -> Path:
+    parts = checked_parts(raw)
+    fds = walk_existing_dirs(repo_root, parts)
+    close_fds(fds)
     return repo_root.joinpath(*parts)
 
 
-def delete_output_dir(repo_root: Path, raw: str) -> None:
-    output_dir = constrain_target_output_dir(repo_root, raw)
-    try:
-        mode = output_dir.lstat().st_mode
-    except FileNotFoundError:
+def remove_at(parent_fd: int, name: str) -> None:
+    info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        os.unlink(name, dir_fd=parent_fd)
         return
-    if stat.S_ISLNK(mode):
-        raise ValueError("output path must not contain a symlink")
-    # Re-check immediately before the rename so a replaced path cannot be deleted.
-    constrain_target_output_dir(repo_root, raw)
-    fd, tmp_name = tempfile.mkstemp(prefix=".perf-delete-", dir=repo_root / "target")
-    os.close(fd)
-    tmp_path = Path(tmp_name)
-    tmp_path.unlink()
-    output_dir.rename(tmp_path)
-    if tmp_path.is_symlink() or tmp_path.is_file():
-        tmp_path.unlink()
-    else:
-        shutil.rmtree(tmp_path)
+    child_fd = open_dir_nofollow(parent_fd, name)
+    try:
+        for entry in os.listdir(child_fd):
+            remove_at(child_fd, entry)
+    finally:
+        os.close(child_fd)
+    os.rmdir(name, dir_fd=parent_fd)
+
+
+def delete_output_dir(repo_root: Path, raw: str) -> None:
+    parts = checked_parts(raw)
+    fds = [open_dir_nofollow(None, repo_root)]
+    try:
+        for part in parts[:-1]:
+            try:
+                fds.append(open_dir_nofollow(fds[-1], part))
+            except FileNotFoundError:
+                return
+        parent_fd = fds[-1]
+        name = parts[-1]
+        try:
+            info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError("output path must not contain a symlink")
+        temporary = f".perf-delete-{os.getpid()}-{time.time_ns()}"
+        os.rename(name, temporary, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        remove_at(parent_fd, temporary)
+    finally:
+        close_fds(fds)
 
 
 def main() -> int:
