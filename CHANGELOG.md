@@ -12,7 +12,9 @@
   `GET /ready` and `GET /health?deep=1` report per-dependency readiness
   without secrets.
 - Task create/stream JSON errors use a JSON envelope with `hint`. Unencoded
-  `iri://task_…` path segments are accepted.
+  `iri://task_…` path segments are accepted. Those bodies are scanned with a
+  byte cap, a nesting-depth cap, and duplicate-key rejection before the typed
+  request is built.
 - `GET /api/v1/tasks/trends` counts claims-scoped blackboard tasks.
 - Invocation persistence uses the fsyncing atomic writer. A persisted
   `cancel_requested` is honored as `cancelled` on startup.

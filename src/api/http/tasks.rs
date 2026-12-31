@@ -97,20 +97,6 @@ fn json_error(status: StatusCode, error: &str, hint: &str) -> axum::response::Re
         .into_response()
 }
 
-#[allow(clippy::result_large_err)]
-fn parse_json_body<T: serde::de::DeserializeOwned>(
-    body: &Bytes,
-    hint: &str,
-) -> Result<T, axum::response::Response> {
-    serde_json::from_slice(body).map_err(|error| {
-        json_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            &format!("invalid JSON body: {error}"),
-            hint,
-        )
-    })
-}
-
 pub(crate) async fn create_task_handler(
     State(state): State<Arc<AppState>>,
     identity: UserIdentity,
@@ -123,11 +109,13 @@ pub(crate) async fn create_task_handler(
             "Send a verified bearer token with tenant and project claims.",
         );
     }
-    let req: TaskRequest =
-        match parse_json_body(&body, "JSON body must include user_input as a string.") {
-            Ok(req) => req,
-            Err(response) => return response,
-        };
+    let req = match crate::api::http::task_body::parse_task_request(
+        &body,
+        "JSON body must include user_input as a string.",
+    ) {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     let claims = match authorize_task_write(
         &identity,
         req.tenant_id.as_deref(),
@@ -323,11 +311,13 @@ pub(crate) async fn stream_task_handler(
             "Send a verified bearer token with tenant and project claims.",
         );
     }
-    let req: StreamTaskRequest =
-        match parse_json_body(&body, "JSON body must include prompt as a string.") {
-            Ok(req) => req,
-            Err(response) => return response,
-        };
+    let req = match crate::api::http::task_body::parse_stream_task_request(
+        &body,
+        "JSON body must include prompt as a string.",
+    ) {
+        Ok(req) => req,
+        Err(response) => return response,
+    };
     // Authenticate and scope-check before subscribing or spawning anything,
     // so a rejected caller never gets an SSE stream or an execution.
     let claims = match authorize_task_write(
@@ -1231,6 +1221,9 @@ mod tests {
                 "/api/v1/tasks/stream",
                 axum::routing::post(stream_task_handler),
             )
+            .layer(axum::extract::DefaultBodyLimit::max(
+                crate::api::http::task_body::TASK_BODY_MAX_BYTES + 1,
+            ))
             .with_state(state)
     }
 
@@ -3157,6 +3150,88 @@ mod tests {
                 .unwrap();
         assert_eq!(body["found"], true);
         assert_eq!(body["task_iri"], task);
+        restore_env("AGENTOS_AUTH_MODE", saved_mode);
+        restore_env("AGENTOS_JWT_SECRET", saved_secret);
+    }
+
+    async fn post_raw_bytes(
+        router: &Router,
+        uri: &str,
+        token: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, Value) {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&bytes).into_owned()}));
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn task_create_rejects_oversized_too_deep_and_duplicate_key_bodies() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (saved_mode, saved_secret) = hs256_env();
+        let state = test_state();
+        let before = state.core.blackboard.list_task_summaries().len();
+        let router = task_router(state.clone());
+        let token = jwt("tenant-a", "project-a");
+        let hint = "JSON body must include user_input as a string.";
+
+        let oversized = vec![b'x'; crate::api::http::task_body::TASK_BODY_MAX_BYTES + 1];
+        let (status, body) = post_raw_bytes(&router, "/api/v1/tasks", &token, oversized).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(body["error"], "request body too large");
+        assert_eq!(body["hint"], hint);
+
+        let mut deep = String::from(r#"{"user_input":"x","extra":"#);
+        deep.push_str(&"{\"n\":".repeat(16));
+        deep.push('1');
+        deep.push_str(&"}".repeat(16));
+        deep.push('}');
+        let (status, body) =
+            post_raw_bytes(&router, "/api/v1/tasks", &token, deep.into_bytes()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"], "invalid JSON body");
+        assert_eq!(body["hint"], hint);
+
+        let (status, body) = post_raw_bytes(
+            &router,
+            "/api/v1/tasks",
+            &token,
+            br#"{"user_input":"a","user_input":"b"}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"], "invalid JSON body");
+        assert_eq!(body["hint"], hint);
+
+        let (status, body) = post_raw_bytes(
+            &router,
+            "/api/v1/tasks/stream",
+            &token,
+            br#"{"prompt":"a","prompt":"b"}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"], "invalid JSON body");
+        assert_eq!(body["hint"], "JSON body must include prompt as a string.");
+
+        assert_eq!(state.core.blackboard.list_task_summaries().len(), before);
         restore_env("AGENTOS_AUTH_MODE", saved_mode);
         restore_env("AGENTOS_JWT_SECRET", saved_secret);
     }
