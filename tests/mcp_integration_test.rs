@@ -98,13 +98,54 @@ async fn mock_mcp_handler_b(Json(body): Json<Value>) -> Json<Value> {
 }
 
 static EGRESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static EGRESS_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn allow_fixture_origins(origins: &str) -> std::sync::MutexGuard<'static, ()> {
-    let guard = EGRESS_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    std::env::set_var("AGENTOS_EGRESS_ALLOWED_ORIGINS", origins);
-    guard
+struct AllowlistGuard {
+    previous: Option<std::ffi::OsString>,
+}
+
+impl AllowlistGuard {
+    fn set(origins: &str) -> Self {
+        while EGRESS_BUSY
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            std::thread::yield_now();
+        }
+        let previous = {
+            let _lock = EGRESS_LOCK
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let previous = std::env::var_os("AGENTOS_EGRESS_ALLOWED_ORIGINS");
+            std::env::set_var("AGENTOS_EGRESS_ALLOWED_ORIGINS", origins);
+            previous
+        };
+        Self { previous }
+    }
+}
+
+impl Drop for AllowlistGuard {
+    fn drop(&mut self) {
+        {
+            let _lock = EGRESS_LOCK
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match self.previous.take() {
+                Some(value) => std::env::set_var("AGENTOS_EGRESS_ALLOWED_ORIGINS", value),
+                None => std::env::remove_var("AGENTOS_EGRESS_ALLOWED_ORIGINS"),
+            }
+        }
+        EGRESS_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn allow_fixture_origins(origins: &str) -> AllowlistGuard {
+    AllowlistGuard::set(origins)
 }
 
 /// Start a mock MCP server on a random port and return its address.

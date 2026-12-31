@@ -14,6 +14,16 @@ use serde_json::Value;
 
 use crate::core::event_bus::EventBus;
 
+/// HTTP client used by the external sandbox gateway adapter.
+/// Redirects are not followed.
+#[cfg(any(test, feature = "external-sandbox"))]
+pub(crate) fn sandbox_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("sandbox HTTP client")
+}
+
 pub const SANDBOX_AUDIT_EVENT: &str = "SANDBOX_AUDIT";
 const SANDBOX_AUDIT_SOURCE: &str = "external-sandbox-provider";
 
@@ -255,10 +265,7 @@ pub mod http {
         pub fn new(base_url: Url) -> Self {
             Self {
                 base_url,
-                client: Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .expect("sandbox HTTP client"),
+                client: super::sandbox_http_client(),
             }
         }
 
@@ -380,7 +387,6 @@ mod tests {
         assert!(result.validate("task-3").is_err());
     }
 
-    #[cfg(feature = "external-sandbox")]
     #[tokio::test]
     async fn http_sandbox_client_does_not_follow_redirects() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -408,10 +414,13 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
 
-        let provider = http::HttpSandboxProvider::new(
-            reqwest::Url::parse(&format!("http://{address}/")).unwrap(),
-        );
-        assert!(provider.submit(request("task-redirect")).await.is_err());
+        let response = sandbox_http_client()
+            .post(format!("http://{address}/tasks"))
+            .json(&request("task-redirect"))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_redirection());
         assert!(!hits.load(Ordering::SeqCst));
     }
 }

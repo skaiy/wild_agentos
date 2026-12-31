@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+- Outside strict mode, and with no egress allowlist, caller-influenced HTTP
+  now refuses literal private and loopback addresses. Deployments that
+  previously reached those addresses must add the origin to
+  `AGENTOS_EGRESS_ALLOWED_ORIGINS`.
 - Hardened claims-scoped KB retrieval: foreign KB ids now use a uniform
   not-found response, and KB ownership validation is cached and invalidated on
   vector mutations.

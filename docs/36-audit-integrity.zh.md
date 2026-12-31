@@ -129,7 +129,7 @@ API、guard 或特权动作审计写入若无法持久化，请求失败，而�
 `audit_chain.jsonl`、`guard_audit.jsonl`、`action_audit.jsonl` 与 `privileged_audit.jsonl`。原先会
 跟随重定向的工具抓取现在停在重定向响应。生产与严格模式部署必须列出出站
 origin。原先未列入名单就能访问字面量私网或回环地址的本地开发，需要把该
-origin 列入名单。原先不带凭证读取 `GET /metrics` 的抓取方，需要发送抓取令牌、使用
+origin 加入 `AGENTOS_EGRESS_ALLOWED_ORIGINS`。原先不带凭证读取 `GET /metrics` 的抓取方，需要发送抓取令牌、使用
 已验证凭证，或设置 `AGENTOS_METRICS_PUBLIC=true`。原先不带凭证读取技能
 列表、Prompt 列表、本体类型或统一统计的客户端，需要发送已验证 JWT，或
 临时设置 `AGENTOS_ALLOW_ANONYMOUS_READS=true`。

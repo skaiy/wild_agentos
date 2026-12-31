@@ -160,7 +160,8 @@ Existing query APIs and JSONL field sets are unchanged. Extra files
 after the first sealed write. Tool fetches that previously followed
 redirects now stop at the redirect. Production and strict deployments
 must list outbound origins. Local development that reached a literal
-private or loopback address without listing it must list that origin.
+private or loopback address without listing it must add that origin to
+`AGENTOS_EGRESS_ALLOWED_ORIGINS`.
 Scrapers that previously read `GET /metrics`
 without credentials must send a scrape token, use verified credentials,
 or set `AGENTOS_METRICS_PUBLIC=true`. Clients that previously read the
