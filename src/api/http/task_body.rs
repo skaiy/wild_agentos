@@ -49,6 +49,41 @@ fn too_large(hint: &str) -> Response {
     )
 }
 
+/// Reject a task body whose Content-Type is not JSON.
+///
+/// The previous `Json` extractor required `application/json`. A missing or
+/// different type is `415` with the same JSON error envelope.
+#[allow(clippy::result_large_err)]
+pub(crate) fn require_json_content_type(
+    headers: &axum::http::HeaderMap,
+    hint: &str,
+) -> Result<(), Response> {
+    let Some(value) = headers.get(axum::http::header::CONTENT_TYPE) else {
+        return Err(json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "content type must be application/json",
+            hint,
+        ));
+    };
+    let Ok(text) = value.to_str() else {
+        return Err(json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "content type must be application/json",
+            hint,
+        ));
+    };
+    let media = text.split(';').next().unwrap_or("").trim();
+    if media.eq_ignore_ascii_case("application/json") {
+        Ok(())
+    } else {
+        Err(json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "content type must be application/json",
+            hint,
+        ))
+    }
+}
+
 /// Parse a create body after the caller has already passed the claims gate.
 #[allow(clippy::result_large_err)]
 pub(crate) fn parse_task_request(body: &[u8], hint: &str) -> Result<TaskRequest, Response> {
@@ -221,7 +256,41 @@ impl<'a> JsonCursor<'a> {
         }
     }
 
-    fn parse_array(&mut self, depth: usize) -> Result<(), ()> {
+    fn skip_object(&mut self, depth: usize) -> Result<(), ()> {
+        if depth > TASK_JSON_MAX_DEPTH {
+            return Err(());
+        }
+        self.skip_ws();
+        if !self.eat('{') {
+            return Err(());
+        }
+        self.skip_ws();
+        let mut seen = BTreeSet::new();
+        if self.eat('}') {
+            return Ok(());
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            if !seen.insert(key) {
+                return Err(());
+            }
+            self.skip_ws();
+            if !self.eat(':') {
+                return Err(());
+            }
+            self.skip_value(depth)?;
+            self.skip_ws();
+            if self.eat('}') {
+                return Ok(());
+            }
+            if !self.eat(',') {
+                return Err(());
+            }
+        }
+    }
+
+    fn skip_array(&mut self, depth: usize) -> Result<(), ()> {
         if depth > TASK_JSON_MAX_DEPTH {
             return Err(());
         }
@@ -234,13 +303,44 @@ impl<'a> JsonCursor<'a> {
             return Ok(());
         }
         loop {
-            self.parse_value(depth)?;
+            self.skip_value(depth)?;
             self.skip_ws();
             if self.eat(']') {
                 return Ok(());
             }
             if !self.eat(',') {
                 return Err(());
+            }
+        }
+    }
+
+    fn skip_value(&mut self, parent_depth: usize) -> Result<(), ()> {
+        self.skip_ws();
+        match self.peek() {
+            Some('"') => self.skip_string(),
+            Some('n') => self.expect_literal("null"),
+            Some('t') => self.expect_literal("true"),
+            Some('f') => self.expect_literal("false"),
+            Some('-') | Some('0'..='9') => self.skip_number(),
+            Some('{') => self.skip_object(parent_depth + 1),
+            Some('[') => self.skip_array(parent_depth + 1),
+            _ => Err(()),
+        }
+    }
+
+    fn skip_string(&mut self) -> Result<(), ()> {
+        if !self.eat('"') {
+            return Err(());
+        }
+        loop {
+            match self.bump() {
+                Some('"') => return Ok(()),
+                Some('\\') => {
+                    self.parse_escape()?;
+                }
+                Some(ch) if ch <= '\u{001F}' => return Err(()),
+                Some(_) => {}
+                None => return Err(()),
             }
         }
     }
@@ -266,11 +366,11 @@ impl<'a> JsonCursor<'a> {
                 Ok(ScanValue::Other)
             }
             Some('{') => {
-                self.parse_object(parent_depth + 1)?;
+                self.skip_object(parent_depth + 1)?;
                 Ok(ScanValue::Other)
             }
             Some('[') => {
-                self.parse_array(parent_depth + 1)?;
+                self.skip_array(parent_depth + 1)?;
                 Ok(ScanValue::Other)
             }
             _ => Err(()),

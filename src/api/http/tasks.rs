@@ -100,6 +100,7 @@ fn json_error(status: StatusCode, error: &str, hint: &str) -> axum::response::Re
 pub(crate) async fn create_task_handler(
     State(state): State<Arc<AppState>>,
     identity: UserIdentity,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
     if identity.isolation_claims().is_none() {
@@ -108,6 +109,12 @@ pub(crate) async fn create_task_handler(
             "verified isolation claims are required",
             "Send a verified bearer token with tenant and project claims.",
         );
+    }
+    if let Err(response) = crate::api::http::task_body::require_json_content_type(
+        &headers,
+        "JSON body must include user_input as a string.",
+    ) {
+        return response;
     }
     let req = match crate::api::http::task_body::parse_task_request(
         &body,
@@ -302,6 +309,7 @@ pub(crate) async fn get_task_handler(
 pub(crate) async fn stream_task_handler(
     State(state): State<Arc<AppState>>,
     identity: UserIdentity,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> axum::response::Response {
     if identity.isolation_claims().is_none() {
@@ -310,6 +318,12 @@ pub(crate) async fn stream_task_handler(
             "verified isolation claims are required",
             "Send a verified bearer token with tenant and project claims.",
         );
+    }
+    if let Err(response) = crate::api::http::task_body::require_json_content_type(
+        &headers,
+        "JSON body must include prompt as a string.",
+    ) {
+        return response;
     }
     let req = match crate::api::http::task_body::parse_stream_task_request(
         &body,
@@ -407,6 +421,7 @@ pub(crate) async fn stream_task_handler(
             let finish_bus = event_bus.clone();
             let finish_task = task_iri.clone();
             let shutdown = state.shutdown.clone();
+            let blackboard = state.core.blackboard.clone();
             tokio::spawn(async move {
                 let execution = tokio::spawn(async move {
                     executor.execute(spec).await;
@@ -427,6 +442,14 @@ pub(crate) async fn stream_task_handler(
                                 error = %error,
                                 "HTTP task executor terminated unexpectedly"
                             );
+                            let summary =
+                                format!("task executor terminated unexpectedly: {error}");
+                            let _ = blackboard.write_task_terminal_status(
+                                &task_iri,
+                                "failed",
+                                Some("executor_panic"),
+                                Some(&summary),
+                            );
                             task_events
                                 .emit(
                                     &task_iri,
@@ -434,7 +457,7 @@ pub(crate) async fn stream_task_handler(
                                     "http",
                                     &json!({
                                         "status": "failed",
-                                        "summary": format!("task executor terminated unexpectedly: {error}"),
+                                        "summary": summary,
                                     })
                                     .to_string(),
                                 )
@@ -449,7 +472,14 @@ pub(crate) async fn stream_task_handler(
             // 未注入执行器（仅测试态）：即时推送失败事件，避免前端卡在「启动中」。
             let bus = event_bus.clone();
             let ti = task_iri.clone();
+            let blackboard = state.core.blackboard.clone();
             tokio::spawn(async move {
+                let _ = blackboard.write_task_terminal_status(
+                    &ti,
+                    "failed",
+                    Some("executor_missing"),
+                    Some("task executor not configured"),
+                );
                 bus.emit(
                     &ti,
                     "TASK_FAILED",
@@ -3230,6 +3260,20 @@ mod tests {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["error"], "invalid JSON body");
         assert_eq!(body["hint"], "JSON body must include prompt as a string.");
+
+        let missing_type = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/tasks")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(r#"{"user_input":"hello"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_type.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
         assert_eq!(state.core.blackboard.list_task_summaries().len(), before);
         restore_env("AGENTOS_AUTH_MODE", saved_mode);

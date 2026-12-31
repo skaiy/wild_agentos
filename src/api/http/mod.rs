@@ -379,6 +379,7 @@ pub fn open_vector_store(
 ) -> SharedVectorStore {
     let embed =
         crate::memory::embedding_service::create_embedding_service_from_config(embedding, 30);
+    crate::memory::embedding_service::record_created_embedding_health(embed.clone());
     let root = data_dir();
     let vdir = root.join("vector_store");
     if let Err(error) = secure_vector_data_root(&root) {

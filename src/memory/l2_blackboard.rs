@@ -1023,6 +1023,37 @@ impl Blackboard {
         self.node_count.load(Ordering::Relaxed)
     }
 
+    /// Lightweight readiness probe: take the terminal lock and read the store.
+    ///
+    /// Returns false when the lock cannot be acquired before `timeout` or the
+    /// store query fails. The query does not write task data.
+    pub fn probe_ready(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let guard = loop {
+            match self.terminal_lock.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= deadline {
+                        return false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        };
+        let readable = self.query("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1").is_ok();
+        drop(guard);
+        readable
+    }
+
+    /// Test helper: hold `terminal_lock` so a readiness probe can time out.
+    #[cfg(test)]
+    pub fn hold_terminal_lock_for_test(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.terminal_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
     pub fn total_bytes(&self) -> u64 {
         self.total_bytes.load(Ordering::Relaxed)
     }
@@ -2108,9 +2139,8 @@ impl Blackboard {
         let json = serde_json::to_string(&doc).map_err(|error| CoreError::InvalidJsonLd {
             message: error.to_string(),
         })?;
-        // Drop the lock before write_node: write_node does not take terminal_lock,
-        // but holding it across a graph sync would stall cancel.
-        drop(_terminal);
+        // Keep `_terminal` until the write and persist finish so a concurrent
+        // cancel cannot commit a different terminal status in between.
         self.write_node(
             task_iri,
             &json,

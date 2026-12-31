@@ -47,9 +47,16 @@ It requests `GET http://127.0.0.1:${AGENT_OS_HTTP_PORT:-8080}/health` with a
 3-second timeout, never follows redirects, and exits `0` on HTTP 200, `1` otherwise (non-200, connection
 failure, timeout). `/health` is liveness and reports the crate version.
 `GET /ready` (or `GET /health?deep=1`) is readiness and lists dependency
-status without secrets. It reads no secrets and prints no environment values. The
-`Dockerfile` `HEALTHCHECK` and `docker-compose.yml` use it in exec form.
-Kubernetes keeps liveness on `/health` and readiness on `/ready`
+status without secrets. Startup probes the embedding service. A configured
+backend that is unreachable, or a provider that falls back to unavailable,
+makes `/ready` return 503. Setting `embedding.enabled` to false, or
+`embedding.provider` to `fallback`, is a healthy optional local service and
+does not fail readiness. The blackboard check takes the terminal lock and
+reads the store, and times out if that cannot finish. The healthcheck
+command reads no secrets and prints no environment values. The
+`Dockerfile` `HEALTHCHECK` and `docker-compose.yml` use `/health` in exec
+form, so an empty data volume stays live when no remote embedding backend
+is running. Kubernetes keeps liveness on `/health` and readiness on `/ready`
 (`deploy/k8s/deployment.yaml`).
 
 ## Upgrading an existing deployment

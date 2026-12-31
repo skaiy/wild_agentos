@@ -10,7 +10,13 @@
   `llm_not_configured` stop PDCA immediately.
 - `GET /health` remains liveness and reports crate version `0.7.0`.
   `GET /ready` and `GET /health?deep=1` report per-dependency readiness
-  without secrets.
+  without secrets. Server startup probes the embedding service and records
+  the result. An unavailable or unreachable configured backend makes
+  readiness return 503. `embedding.enabled: false` and `provider: fallback`
+  are a healthy optional local service. The blackboard readiness check takes
+  the terminal lock and reads the store, with a timeout. Docker
+  `HEALTHCHECK` still calls `/health`, so an empty data volume stays live
+  when a remote embedding backend is absent.
 - Task create/stream JSON errors use a JSON envelope with `hint`. Unencoded
   `iri://task_…` path segments are accepted. Those bodies are scanned with a
   byte cap, a nesting-depth cap, and duplicate-key rejection before the typed

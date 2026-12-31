@@ -817,6 +817,7 @@ pub(crate) async fn hot_reload_embedding(
     let timeout = settings.agents.embedding_timeout_secs;
     let new_embed =
         crate::memory::embedding_service::create_embedding_service_from_config(&embedding, timeout);
+    crate::memory::embedding_service::record_created_embedding_health(new_embed.clone());
     let new_dim = new_embed.dimension();
     let old_dim = state.vector_store.load_full().map(|s| s.dimension());
     let dim_changed = old_dim != Some(new_dim);

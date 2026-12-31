@@ -364,6 +364,7 @@ impl SupervisorAgent {
         };
         let mut cycle_feedback: Option<String> = None;
         let mut final_result: Option<TaskResult> = None;
+        let mut verify_still_needs_execution = false;
 
         for cycle_num in 0..max_cycles {
             // Each PDCA cycle is its own checkpoint. A cancel observed
@@ -435,7 +436,7 @@ impl SupervisorAgent {
                     ctx.resumed_pdca_steps.clone(),
                 )
                 .await?;
-            if result.status == "cancelled" {
+            if result.status == "cancelled" || result.status == "canceled" {
                 return Ok(result);
             }
 
@@ -448,6 +449,11 @@ impl SupervisorAgent {
                 cycle_num == 0 && plan.verify_first && verify_aa_needs_execution(&result);
             if plan.verify_first && cycle_num == 0 {
                 super::record_verify_gate(needs_execution_after_verify);
+            }
+            if needs_execution_after_verify {
+                verify_still_needs_execution = true;
+            } else if crate::core::terminal_status::is_success_status(&result.status) {
+                verify_still_needs_execution = false;
             }
 
             if result.status == "success" && !needs_execution_after_verify {
@@ -532,6 +538,19 @@ impl SupervisorAgent {
             tracked_actions: Vec::new(),
             archive_iri: None,
         });
+        if verify_still_needs_execution
+            && crate::core::terminal_status::is_success_status(&result.status)
+        {
+            result.status = "failed".to_string();
+            result.summary = if result.summary.trim().is_empty() {
+                "Verify-first required execution and no later cycle completed".to_string()
+            } else {
+                format!(
+                    "Verify-first required execution and no later cycle completed: {}",
+                    result.summary
+                )
+            };
+        }
         if !crate::core::terminal_status::is_success_status(&result.status) {
             let evidence = format!("{} {}", result.status, result.summary);
             let error_class = crate::core::terminal_status::error_class_for_result(

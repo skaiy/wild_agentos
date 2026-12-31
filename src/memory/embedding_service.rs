@@ -152,6 +152,14 @@ impl EmbeddingService for UnavailableEmbeddingService {
     fn dimension(&self) -> usize {
         self.dimension
     }
+
+    fn provider(&self) -> &'static str {
+        "unavailable"
+    }
+
+    async fn health_check(&self) -> Result<(), String> {
+        Err("embedding provider configuration unavailable".into())
+    }
 }
 
 impl FallbackEmbeddingService {
@@ -350,19 +358,67 @@ pub fn create_embedding_service_from_config(
 
 static EMBEDDING_DEGRADED: AtomicBool = AtomicBool::new(false);
 static EMBEDDING_CHECKED: AtomicBool = AtomicBool::new(false);
-static EMBEDDING_PROVIDER: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+static EMBEDDING_PROVIDER: std::sync::Mutex<&'static str> = std::sync::Mutex::new("unknown");
 
 /// Record a health-probe result for Admin / TUI status panels (no secrets).
 pub fn record_embedding_health(provider: &'static str, ok: bool) {
-    let _ = EMBEDDING_PROVIDER.set(provider);
+    *EMBEDDING_PROVIDER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = provider;
     EMBEDDING_CHECKED.store(true, Ordering::Relaxed);
     EMBEDDING_DEGRADED.store(!ok, Ordering::Relaxed);
 }
 
+/// Probe a service created by the server and record the result.
+///
+/// `UnavailableEmbeddingService` is always degraded. Fallback is a local
+/// service and records healthy. Remote providers are probed with a timeout.
+/// The probe runs on its own thread so this can be called from the
+/// synchronous server constructor, including from inside a Tokio runtime.
+pub fn record_created_embedding_health(service: Arc<dyn EmbeddingService>) {
+    let provider = service.provider();
+    if provider == "unavailable" {
+        record_embedding_health(provider, false);
+        return;
+    }
+    if provider == "fallback" {
+        record_embedding_health(provider, true);
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let ok = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()
+            .map(|runtime| {
+                runtime.block_on(async {
+                    matches!(
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(3),
+                            service.health_check()
+                        )
+                        .await,
+                        Ok(Ok(()))
+                    )
+                })
+            })
+            .unwrap_or(false);
+        let _ = tx.send(ok);
+    });
+    let ok = rx
+        .recv_timeout(std::time::Duration::from_secs(4))
+        .unwrap_or(false);
+    record_embedding_health(provider, ok);
+}
+
 /// Cheap Admin snapshot of embedding health.
 pub fn embedding_health_snapshot() -> serde_json::Value {
+    let provider = *EMBEDDING_PROVIDER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     serde_json::json!({
-        "provider": EMBEDDING_PROVIDER.get().copied().unwrap_or("unknown"),
+        "provider": provider,
         "checked": EMBEDDING_CHECKED.load(Ordering::Relaxed),
         "degraded": EMBEDDING_DEGRADED.load(Ordering::Relaxed),
     })
