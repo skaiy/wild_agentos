@@ -215,7 +215,23 @@ impl InvocationsRuntime {
                         "invocation store recovered"
                     );
                 }
-                Self::new(Some(Arc::new(store)), execution_enabled)
+                let store = Arc::new(store);
+                if config.resume_on_restart {
+                    let data_dir = super::data_dir();
+                    let (durable_root, l0_root) =
+                        super::invocations_resume::resume_storage_roots(&data_dir);
+                    let resume_store = Arc::clone(&store);
+                    block_on_resume(async move {
+                        super::invocations_resume::resume_non_terminal_invocations(
+                            resume_store.as_ref(),
+                            config,
+                            &durable_root,
+                            &l0_root,
+                        )
+                        .await
+                    });
+                }
+                Self::new(Some(store), execution_enabled)
             }
             Err(error) => {
                 // A corrupt file must not be replaced by an empty store.
@@ -350,6 +366,9 @@ fn resource_view(invocation: &Invocation) -> Value {
         map.remove("audit_events");
         map.remove("idempotency");
         map.remove("agent_definition");
+        map.remove("claims_snapshot_digest");
+        map.remove("definition_digest");
+        map.remove("policy_digest");
     }
     value
 }
@@ -810,6 +829,36 @@ pub(crate) async fn create_invocation_handler(
         }
         Ok(CreateOutcome::Replayed(invocation)) => replay_response(&invocation),
         Err(error) => error.into_response(),
+    }
+}
+
+fn block_on_resume<F>(future: F)
+where
+    F: std::future::Future<Output = super::invocations_resume::ResumePassReport> + Send + 'static,
+{
+    let run = move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("resume runtime")
+            .block_on(future)
+    };
+    match std::thread::Builder::new()
+        .name("invocation-resume".into())
+        .spawn(run)
+    {
+        Ok(handle) => {
+            if let Ok(report) = handle.join() {
+                tracing::info!(
+                    resumed = report.resumed,
+                    refused = report.refused,
+                    "invocation restart resume finished"
+                );
+            }
+        }
+        Err(error) => {
+            tracing::error!(error = %error, "invocation restart resume thread failed");
+        }
     }
 }
 

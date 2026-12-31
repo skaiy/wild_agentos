@@ -625,6 +625,9 @@ fn claims_from_invocation_round_trips_scope() {
         started_at: None,
         completed_at: None,
         audit_events: vec![],
+        claims_snapshot_digest: None,
+        definition_digest: None,
+        policy_digest: None,
     };
     let claims = claims_from_invocation(&inv).unwrap();
     assert_eq!(claims.tenant_id(), "tenant-a");

@@ -49,7 +49,9 @@
 //! `running`, `cancel_requested`) to `failed` with `error.code =
 //! "interrupted"`, bumps its revision, records an audit event with actor
 //! `system` and persists the result before the store is returned. Nothing is
-//! re-run automatically.
+//! re-run automatically. When `resume_on_restart` is true, open leaves
+//! non-terminal records in place so qualified resume can move them to
+//! `queued` with reason `resume`. The switch defaults to false.
 //!
 //! Restart recovery is the single privileged write path: it is the only code
 //! that bypasses [`InvocationState::permits`] (for example `queued → failed`
@@ -159,6 +161,16 @@ pub(crate) const DEFAULT_IDEMPOTENCY_TTL_HOURS: u64 = 24;
 /// Env override for the idempotency TTL, in whole hours (≥ 1). Must not
 /// exceed [`RETENTION_DAYS_ENV`] × 24, otherwise startup fails.
 pub(crate) const IDEMPOTENCY_TTL_ENV: &str = "AGENTOS_INVOCATION_IDEMPOTENCY_TTL_HOURS";
+/// Env override for qualified resume after restart. Default false.
+pub(crate) const RESUME_ON_RESTART_ENV: &str = "AGENTOS_INVOCATION_RESUME_ON_RESTART";
+/// Env override for `invocations.resume_max_age`, in whole hours (≥ 1).
+pub(crate) const RESUME_MAX_AGE_HOURS_ENV: &str = "AGENTOS_INVOCATION_RESUME_MAX_AGE_HOURS";
+/// Default resume window (`24h`).
+pub(crate) const DEFAULT_RESUME_MAX_AGE_HOURS: u64 = 24;
+/// Error code when a resume gate fails closed.
+pub(crate) const NEEDS_ATTENTION_ERROR_CODE: &str = "needs_attention";
+/// Audit reason for `interrupted → queued`.
+pub(crate) const RESUME_AUDIT_REASON: &str = "resume";
 /// `Retry-After` seconds sent with `409 idempotency_key_in_progress`.
 pub(crate) const IDEMPOTENCY_IN_PROGRESS_RETRY_AFTER_SECS: u64 = 1;
 
@@ -173,6 +185,11 @@ pub(crate) struct InvocationStoreConfig {
     pub max_active_per_scope: usize,
     /// How long an idempotency binding stays live after the create.
     pub idempotency_ttl: jiff::SignedDuration,
+    /// Qualified resume after restart. Defaults to false until every v0.10.0
+    /// gate passes.
+    pub resume_on_restart: bool,
+    /// Interrupted records older than this are not resumed.
+    pub resume_max_age: jiff::SignedDuration,
 }
 
 impl Default for InvocationStoreConfig {
@@ -181,6 +198,8 @@ impl Default for InvocationStoreConfig {
             retention: jiff::SignedDuration::from_hours((DEFAULT_RETENTION_DAYS as i64) * 24),
             max_active_per_scope: DEFAULT_MAX_ACTIVE_PER_SCOPE,
             idempotency_ttl: jiff::SignedDuration::from_hours(DEFAULT_IDEMPOTENCY_TTL_HOURS as i64),
+            resume_on_restart: false,
+            resume_max_age: jiff::SignedDuration::from_hours(DEFAULT_RESUME_MAX_AGE_HOURS as i64),
         }
     }
 }
@@ -251,6 +270,15 @@ impl InvocationStoreConfig {
         }
         config.idempotency_ttl =
             jiff::SignedDuration::from_hours(ttl_hours.min(i64::MAX as u64) as i64);
+        if let Some(raw) = lookup(RESUME_ON_RESTART_ENV) {
+            config.resume_on_restart = matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Some(hours) = positive(RESUME_MAX_AGE_HOURS_ENV) {
+            config.resume_max_age = jiff::SignedDuration::from_hours(hours.min(24 * 365) as i64);
+        }
         Ok(config)
     }
 }
@@ -671,6 +699,9 @@ pub(crate) struct InvocationAuditEvent {
     pub to: InvocationState,
     pub revision: u64,
     pub actor_id: String,
+    /// Resume and fail-closed reasons. Absent on ordinary lifecycle edges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -708,6 +739,15 @@ pub(crate) struct Invocation {
     pub completed_at: Option<String>,
     #[serde(default)]
     pub audit_events: Vec<InvocationAuditEvent>,
+    /// Digest of the verified claims snapshot captured at create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claims_snapshot_digest: Option<String>,
+    /// Definition digest pinned at create, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_digest: Option<String>,
+    /// Policy digest pinned at create, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_digest: Option<String>,
 }
 
 impl Invocation {
@@ -1089,7 +1129,8 @@ impl InvocationStore {
     }
 
     /// Loads `path` (missing file = empty store), marks every non-terminal
-    /// record as `failed/interrupted`, then sweeps expired terminal records.
+    /// record as `failed/interrupted` unless [`InvocationStoreConfig::resume_on_restart`]
+    /// is true, then sweeps expired terminal records.
     /// A corrupt file is an error rather than an empty store, so a later
     /// write can never silently discard records.
     pub(crate) fn open_with_config(
@@ -1105,25 +1146,28 @@ impl InvocationStore {
         };
         let now = now_rfc3339();
         let mut interrupted = 0;
-        for record in records.iter_mut().filter(|r| !r.state.is_terminal()) {
-            let from = record.state;
-            record.state = InvocationState::Failed;
-            record.revision = record.revision.saturating_add(1);
-            record.error = Some(InvocationErrorInfo::new(
-                INTERRUPTED_ERROR_CODE,
-                "the process restarted before the invocation finished",
-            ));
-            record.updated_at = now.clone();
-            record.completed_at = Some(now.clone());
-            let revision = record.revision;
-            record.push_audit(InvocationAuditEvent {
-                at: now.clone(),
-                from: Some(from),
-                to: InvocationState::Failed,
-                revision,
-                actor_id: SYSTEM_ACTOR_ID.to_string(),
-            });
-            interrupted += 1;
+        if !config.resume_on_restart {
+            for record in records.iter_mut().filter(|r| !r.state.is_terminal()) {
+                let from = record.state;
+                record.state = InvocationState::Failed;
+                record.revision = record.revision.saturating_add(1);
+                record.error = Some(InvocationErrorInfo::new(
+                    INTERRUPTED_ERROR_CODE,
+                    "the process restarted before the invocation finished",
+                ));
+                record.updated_at = now.clone();
+                record.completed_at = Some(now.clone());
+                let revision = record.revision;
+                record.push_audit(InvocationAuditEvent {
+                    at: now.clone(),
+                    from: Some(from),
+                    to: InvocationState::Failed,
+                    revision,
+                    actor_id: SYSTEM_ACTOR_ID.to_string(),
+                    reason: None,
+                });
+                interrupted += 1;
+            }
         }
         let loaded = records.len();
         let started = jiff::Timestamp::now();
@@ -1272,6 +1316,11 @@ impl InvocationStore {
             ),
             None => (None, None),
         };
+        let definition_digest = new.agent_definition.as_ref().map(|definition| {
+            crate::core::durable::ContentDigest::sha256(definition.revision.as_bytes())
+                .as_str()
+                .to_string()
+        });
         let mut invocation = Invocation {
             id: format!("inv_{}", uuid::Uuid::new_v4().simple()),
             object: "invocation".to_string(),
@@ -1292,6 +1341,13 @@ impl InvocationStore {
             started_at: None,
             completed_at: None,
             audit_events: Vec::new(),
+            claims_snapshot_digest: Some(
+                crate::core::durable::claims_snapshot_digest(claims)
+                    .as_str()
+                    .to_string(),
+            ),
+            definition_digest,
+            policy_digest: None,
         };
         invocation.push_audit(InvocationAuditEvent {
             at: now,
@@ -1299,6 +1355,7 @@ impl InvocationStore {
             to: InvocationState::Queued,
             revision: 1,
             actor_id: claims.actor_id().to_string(),
+            reason: None,
         });
         next.push(invocation.clone());
         // One write for record + binding: never split into two.
@@ -1563,6 +1620,7 @@ impl InvocationStore {
             to: next_state,
             revision,
             actor_id: claims.actor_id().to_string(),
+            reason: None,
         });
         let updated = record.clone();
         self.persist(&next)?;
@@ -1599,6 +1657,107 @@ fn sweep_expired_records(
         }
     });
     before - records.len()
+}
+
+impl InvocationStore {
+    /// Non-terminal records. Used by qualified resume after a restart that
+    /// left them in place.
+    pub(crate) async fn non_terminal_records(&self) -> Vec<Invocation> {
+        self.records
+            .read()
+            .await
+            .iter()
+            .filter(|record| !record.state.is_terminal())
+            .cloned()
+            .collect()
+    }
+
+    /// Move a non-terminal record to `queued` with audit reason `resume`.
+    /// This is a privileged restart path: `running → queued` is not a public
+    /// lifecycle edge.
+    pub(crate) async fn mark_queued_for_resume(
+        &self,
+        claims: &IsolationClaims,
+        id: &str,
+    ) -> Result<Invocation, InvocationStoreError> {
+        let mut records = self.records.write().await;
+        let index = records
+            .iter()
+            .position(|record| record.id == id && record.is_in_scope(claims))
+            .ok_or(InvocationStoreError::NotFound)?;
+        if records[index].actor_id != claims.actor_id() {
+            return Err(InvocationStoreError::NotFound);
+        }
+        if records[index].state.is_terminal() {
+            return Err(InvocationStoreError::IllegalTransition {
+                from: records[index].state,
+                to: InvocationState::Queued,
+            });
+        }
+        let mut next = records.clone();
+        let now = now_rfc3339();
+        let record = &mut next[index];
+        let from = record.state;
+        record.state = InvocationState::Queued;
+        record.revision = record.revision.saturating_add(1);
+        record.updated_at = now.clone();
+        record.error = None;
+        record.completed_at = None;
+        let revision = record.revision;
+        record.push_audit(InvocationAuditEvent {
+            at: now,
+            from: Some(from),
+            to: InvocationState::Queued,
+            revision,
+            actor_id: SYSTEM_ACTOR_ID.to_string(),
+            reason: Some(RESUME_AUDIT_REASON.to_string()),
+        });
+        let updated = record.clone();
+        self.persist(&next)?;
+        *records = next;
+        Ok(updated)
+    }
+
+    /// Fail a resume closed: keep an audit record and mark the invocation
+    /// `failed/needs_attention`. The audit is written even when the gate
+    /// refuses the transition to `queued`.
+    pub(crate) async fn refuse_resume(
+        &self,
+        claims: &IsolationClaims,
+        id: &str,
+        reason: &str,
+    ) -> Result<Invocation, InvocationStoreError> {
+        let mut records = self.records.write().await;
+        let index = records
+            .iter()
+            .position(|record| record.id == id && record.is_in_scope(claims))
+            .ok_or(InvocationStoreError::NotFound)?;
+        let mut next = records.clone();
+        let now = now_rfc3339();
+        let record = &mut next[index];
+        let from = record.state;
+        record.state = InvocationState::Failed;
+        record.revision = record.revision.saturating_add(1);
+        record.updated_at = now.clone();
+        record.completed_at = Some(now.clone());
+        record.error = Some(InvocationErrorInfo::new(
+            NEEDS_ATTENTION_ERROR_CODE,
+            "restart resume failed closed",
+        ));
+        let revision = record.revision;
+        record.push_audit(InvocationAuditEvent {
+            at: now,
+            from: Some(from),
+            to: InvocationState::Failed,
+            revision,
+            actor_id: SYSTEM_ACTOR_ID.to_string(),
+            reason: Some(reason.to_string()),
+        });
+        let updated = record.clone();
+        self.persist(&next)?;
+        *records = next;
+        Ok(updated)
+    }
 }
 
 /// Drops idempotency bindings that are no longer live at `now`. The public

@@ -42,6 +42,7 @@ pub(crate) mod invocations;
 pub(crate) mod invocations_enforcement;
 pub(crate) mod invocations_execution;
 pub mod invocations_input_ref;
+pub(crate) mod invocations_resume;
 pub(crate) mod invocations_store;
 pub mod kb;
 pub mod market;

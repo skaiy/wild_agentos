@@ -15,10 +15,13 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 use super::activity::{
-    execute_checkpoint, execute_llm_call, execute_pdca_step, planned_activities,
+    commit_checkpoint_envelope, execute_llm_call, execute_pdca_step, planned_activities,
     usage_from_llm_outputs, DurableLlmGateway, DurablePdcaProgram, DurableUsage,
-    LlmCallActivityOutput, LlmResultLedger, PlannedActivity, LLM_CALL_ACTIVITY,
+    LlmCallActivityOutput, LlmResultLedger, PlannedActivity, COMMIT_CHECKPOINT_ACTIVITY,
+    LLM_CALL_ACTIVITY,
 };
+use super::audit::DurableAuditLog;
+use super::checkpoint_envelope::{checkpoint_step_from_input, CheckpointEnvelopeLog};
 use super::side_effect::{
     execute_tool_call, DurableToolRuntime, SideEffectLedger, ToolCallDecision, ToolCallFault,
 };
@@ -58,6 +61,9 @@ struct MockInner {
     side_effects: Option<SideEffectLedger>,
     interrupt_after: Option<u64>,
     tool_fault: Option<ToolCallFault>,
+    claims: Option<IsolationClaims>,
+    envelopes: CheckpointEnvelopeLog,
+    audit: DurableAuditLog,
     #[cfg(test)]
     resume_calls: u64,
 }
@@ -164,6 +170,7 @@ struct Fold {
     activity_count: u64,
     usage: DurableUsage,
     completed_activity_ids: Vec<String>,
+    completed_checkpoint_steps: Vec<crate::core::sa::PdcaStepKind>,
 }
 
 impl MockDurableExecutor {
@@ -197,6 +204,9 @@ impl MockDurableExecutor {
                 side_effects: None,
                 interrupt_after: None,
                 tool_fault: None,
+                claims: None,
+                envelopes: CheckpointEnvelopeLog::memory(),
+                audit: DurableAuditLog::memory(),
                 #[cfg(test)]
                 resume_calls: 0,
             })),
@@ -261,6 +271,42 @@ impl MockDurableExecutor {
     /// Install the claims-scoped L0 side-effect ledger.
     pub fn set_side_effect_ledger(&self, ledger: SideEffectLedger) {
         self.inner.lock().side_effects = Some(ledger);
+    }
+
+    /// Bind verified claims used to write checkpoint envelopes.
+    pub fn bind_claims(&self, claims: &IsolationClaims) {
+        self.inner.lock().claims = Some(claims.clone());
+    }
+
+    /// Envelope log written by `commit_checkpoint`.
+    pub fn checkpoint_envelopes(&self) -> CheckpointEnvelopeLog {
+        self.inner.lock().envelopes.clone()
+    }
+
+    /// Audit log written on fail-closed replay and resume gates.
+    pub fn audit_log(&self) -> DurableAuditLog {
+        self.inner.lock().audit.clone()
+    }
+
+    /// Test hook: drop one envelope so history and envelopes disagree.
+    #[cfg(test)]
+    pub fn drop_checkpoint_envelope(
+        &self,
+        invocation_id: &str,
+        step: crate::core::sa::PdcaStepKind,
+    ) {
+        let envelopes = self.inner.lock().envelopes.clone();
+        let remaining: Vec<_> = envelopes
+            .list(invocation_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|envelope| envelope.step != step)
+            .collect();
+        let replacement = CheckpointEnvelopeLog::memory();
+        for envelope in remaining {
+            replacement.insert_raw(envelope).unwrap();
+        }
+        self.inner.lock().envelopes = replacement;
     }
 
     /// Stop the next tool call after intent or after execution, without
@@ -368,7 +414,16 @@ impl MockDurableExecutor {
             let payload = activity.payload()?;
             let output = match &activity {
                 PlannedActivity::PdcaStep(input) => execute_pdca_step(input),
-                PlannedActivity::Checkpoint(input) => execute_checkpoint(input),
+                PlannedActivity::Checkpoint(input) => {
+                    let (envelopes, claims) = {
+                        let guard = self.inner.lock();
+                        (guard.envelopes.clone(), guard.claims.clone())
+                    };
+                    let Some(claims) = claims else {
+                        return Err(DurableError::MissingClaims);
+                    };
+                    commit_checkpoint_envelope(input, &envelopes, &claims)?
+                }
                 PlannedActivity::LlmCall(input) => {
                     let result = execute_llm_call(&ledger, gateway.as_deref(), input).await?;
                     serde_json::to_string(&result).map_err(|_| DurableError::Engine {
@@ -538,6 +593,7 @@ impl DurableExecutor for MockDurableExecutor {
         claims: &IsolationClaims,
     ) -> Result<ResumeReport, DurableError> {
         self.ensure(true)?;
+        self.bind_claims(claims);
         #[cfg(test)]
         {
             let mut guard = self.inner.lock();
@@ -600,6 +656,30 @@ impl DurableExecutor for MockDurableExecutor {
         if let Some(pause) = pause {
             pause.entered.notify_one();
             pause.release.notified().await;
+        }
+        {
+            let envelopes = self.inner.lock().envelopes.clone();
+            let audit = self.inner.lock().audit.clone();
+            for id in &ids {
+                let status = {
+                    let guard = self.inner.lock();
+                    let instance = guard
+                        .instances
+                        .get(id)
+                        .ok_or_else(|| DurableError::NotFound { id: id.clone() })?;
+                    status_of(id, instance)
+                };
+                if let Err(error) =
+                    super::resume::require_history_envelope_agreement(&status, &envelopes, claims)
+                {
+                    let mut guard = self.inner.lock();
+                    if let Some(instance) = guard.instances.get_mut(id) {
+                        instance.attention = Some(AttentionReason::HistoryEnvelopeMismatch);
+                    }
+                    let _ = audit.append(id.as_str(), "history_envelope_mismatch");
+                    return Err(error);
+                }
+            }
         }
         let replayed = {
             let mut guard = self.inner.lock();
@@ -737,6 +817,10 @@ impl MockInner {
                 }
             }
             // Matching plans are left untouched. The drifted projection is not stored.
+            let audit = self.audit.clone();
+            for bad in &diverged {
+                let _ = audit.append(bad.as_str(), "nondeterministic_replay");
+            }
             return Err(DurableError::NondeterministicReplay { id });
         }
         let mut pairs = Vec::with_capacity(plans.len());
@@ -907,6 +991,7 @@ fn fold(events: &[HistoryEvent]) -> Fold {
         activity_count: 0,
         usage: DurableUsage::default(),
         completed_activity_ids: Vec::new(),
+        completed_checkpoint_steps: Vec::new(),
     };
     let mut llm_outputs = Vec::new();
     for event in events.iter().skip(1) {
@@ -939,6 +1024,7 @@ fn fold(events: &[HistoryEvent]) -> Fold {
             EventKind::ActivityCompleted {
                 name,
                 activity_id,
+                input,
                 output,
                 ..
             } => {
@@ -948,6 +1034,11 @@ fn fold(events: &[HistoryEvent]) -> Fold {
                     if name == LLM_CALL_ACTIVITY {
                         if let Ok(result) = serde_json::from_str::<LlmCallActivityOutput>(output) {
                             llm_outputs.push(result);
+                        }
+                    }
+                    if name == COMMIT_CHECKPOINT_ACTIVITY {
+                        if let Some(step) = checkpoint_step_from_input(input) {
+                            fold.completed_checkpoint_steps.push(step);
                         }
                     }
                 }
@@ -991,6 +1082,7 @@ fn status_of(id: &InvocationId, instance: &Instance) -> DurableStatus {
         lease_held: instance.lease_held,
         input_ref_digest: current.input_ref_digest,
         usage: current.usage,
+        completed_checkpoint_steps: current.completed_checkpoint_steps,
     }
 }
 

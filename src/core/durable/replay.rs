@@ -51,6 +51,7 @@ async fn mock_gateway_counts_usage_once_after_resume() {
     let gateway = Arc::new(MockLlmGateway::new("planned", 11, 7));
     exec.set_llm_gateway(gateway.clone());
     let owner = claims();
+    exec.bind_claims(&owner);
     let start = request("inv_usage_once", &owner);
     exec.start_pdca(start.clone(), program()).await.unwrap();
     let first = exec.query_status(&start.invocation_id).await.unwrap();
@@ -81,6 +82,7 @@ async fn llm_replay_returns_the_recorded_result_without_a_second_call() {
     let gateway = Arc::new(MockLlmGateway::new("planned", 11, 7));
     exec.set_llm_gateway(gateway.clone());
     let owner = claims();
+    exec.bind_claims(&owner);
     let start = request("inv_replay_llm", &owner);
     exec.interrupt_after_activities(2);
     exec.start_pdca(start.clone(), program()).await.unwrap();
@@ -106,6 +108,7 @@ async fn replay_of_recorded_history_is_stable() {
     let gateway = Arc::new(MockLlmGateway::new("planned", 11, 7));
     exec.set_llm_gateway(gateway.clone());
     let owner = claims();
+    exec.bind_claims(&owner);
     let start = request("inv_replay_stable", &owner);
     exec.start_pdca(start.clone(), program()).await.unwrap();
     let before = exec.query_status(&start.invocation_id).await.unwrap();
