@@ -310,8 +310,21 @@ fn inject_correlation_ids(line: &str, trace_id: &str, span_id: &str) -> String {
             if let Some(obj) = value.as_object_mut() {
                 obj.entry("trace_id")
                     .or_insert_with(|| serde_json::json!(trace_id));
-                obj.entry("span_id")
-                    .or_insert_with(|| serde_json::json!(span_id));
+                // Child step logs carry the step span in `fields.span_id`.
+                // Promote that id to the top level so a timeline `span_id`
+                // search hits the log line, and keep the invocation span as
+                // `parent_span_id`.
+                let child_span = obj
+                    .get("fields")
+                    .and_then(|fields| fields.get("span_id"))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string);
+                let current_span = child_span.as_deref().unwrap_or(span_id);
+                obj.insert("span_id".into(), serde_json::json!(current_span));
+                if child_span.as_deref().is_some_and(|child| child != span_id) {
+                    obj.entry("parent_span_id")
+                        .or_insert_with(|| serde_json::json!(span_id));
+                }
                 let mut out = value.to_string();
                 if line.ends_with('\n') {
                     out.push('\n');
@@ -400,5 +413,30 @@ mod tests {
         assert!(line.contains("inv_log"), "{line}");
         assert!(!line.contains("sk-abcdefghijklmnopqrstuvwxyz"), "{line}");
         assert!(line.contains("[REDACTED]"), "{line}");
+    }
+
+    #[test]
+    fn json_log_promotes_child_span_id_and_keeps_parent() {
+        let parent = crate::observability::ObsContext::invocation(
+            "inv_span",
+            "tenant-a",
+            "project-a",
+            None,
+            None,
+        );
+        let parent_span = parent.span_id.clone();
+        let child_span = "childspan0000001";
+        let raw = format!(
+            r#"{{"fields":{{"message":"llm call","span_id":"{child_span}"}},"level":"INFO"}}"#
+        );
+        let correlated = crate::observability::context::scope_sync(parent, || {
+            inject_correlation_ids(&raw, "trace-span-test", &parent_span)
+        });
+        let parsed: serde_json::Value =
+            serde_json::from_str(correlated.trim()).expect("correlated JSON");
+        assert_eq!(parsed["span_id"], child_span);
+        assert_eq!(parsed["parent_span_id"], parent_span);
+        assert_eq!(parsed["trace_id"], "trace-span-test");
+        assert_eq!(parsed["fields"]["span_id"], child_span);
     }
 }

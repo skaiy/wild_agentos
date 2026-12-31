@@ -17,7 +17,9 @@ use std::sync::OnceLock;
 
 use crate::config::settings::ObservabilitySettings;
 
-pub use context::{current_context, ObsContext};
+pub use context::{
+    current_context, mark_permanent_llm_config_error, permanent_llm_config_error_seen, ObsContext,
+};
 pub use explain::{explain_invocation, render_explain_text, ExplainReport};
 pub use metrics::{encode_prometheus, MetricsRegistry};
 pub use spans::{record_llm_call, record_skill_execution, record_tool_call, InvocationGuard};

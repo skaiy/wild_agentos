@@ -565,6 +565,13 @@ Output the summary report directly, not in JSON format."#,
         {
             Ok(resp) => Ok(resp),
             Err(e) => {
+                if !crate::gateway::should_fallback_stream_to_non_streaming(&e.to_string()) {
+                    warn!(
+                        "[stream] streaming LLM failed ({}), permanent configuration error; not falling back",
+                        e
+                    );
+                    return Err(e);
+                }
                 warn!(
                     "[stream] streaming LLM failed ({}), falling back to non-streaming",
                     e

@@ -340,6 +340,30 @@ impl TaskResult {
     ///
     /// The value carries no output and no archive IRI, so the caller does not
     /// treat it as a successful write.
+    /// Failed task with one error and no output. Used when a permanent
+    /// configuration error makes further PDCA cycles pointless.
+    pub fn failed(
+        task_iri: impl Into<String>,
+        summary: impl Into<String>,
+        error: impl Into<String>,
+    ) -> Self {
+        Self {
+            task_iri: task_iri.into(),
+            status: "failed".to_string(),
+            verdict: None,
+            summary: summary.into(),
+            output: None,
+            jsonld_output: None,
+            artifacts: Vec::new(),
+            errors: vec![error.into()],
+            turn_count: 0,
+            tool_call_count: 0,
+            five_w2h_updates: None,
+            tracked_actions: Vec::new(),
+            archive_iri: None,
+        }
+    }
+
     pub fn cancelled(task_iri: impl Into<String>) -> Self {
         Self {
             task_iri: task_iri.into(),

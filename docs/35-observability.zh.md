@@ -28,9 +28,25 @@
 
 ## 日志
 
-当 `logging.format: json` 且当前有关联上下文时，JSON 日志带有 `trace_id` 和
-`span_id`。配置的敏感字段以及看起来像凭据的值，会在写出前替换成 `[REDACTED]`。
-原有文本日志字段保持不变，脱敏同样生效。
+随发行的 `config.yaml` 仍使用 `logging.format: text`，已有文本日志消费方不用改。
+要打开 JSON 日志，改格式后重启进程：
+
+```yaml
+logging:
+  format: "json"
+```
+
+也可以把同一项写进 `<data_dir>/config_override.json`。`logging.format` 没有对应的
+环境变量映射。
+
+当前有关联上下文时，JSON 日志带有 `trace_id` 和 `span_id`。`span_id` 是当前步骤
+的 span。该步骤有父 span 时，调用 span 还会写在 `parent_span_id`。先用
+`explain invocation` 给出的 `trace_id` 搜 JSON 日志，再搜失败步骤的 `span_id`。
+配置的敏感字段以及看起来像凭据的值，会在写出前替换成 `[REDACTED]`。原有文本
+日志字段保持不变，脱敏同样生效。
+
+网关 API key 缺失是永久性配置错误（`llm_not_configured`）。这次运行只记录一次
+该 LLM 失败，不会从流式回退到非流式，也不会再开下一轮 PDCA。调用保持失败。
 
 ## 指标
 
@@ -110,6 +126,8 @@ wild-agent-os-core explain invocation <id> --data-dir ./data --json
 3. 读 `failing_step`。测试夹具里这一行是
    `failing_step: tool … name=http_request error_class=upstream_5xx`。
 4. 复制该步的 `span_id`，在 JSON 日志里搜同一个 `trace_id` / `span_id`。
+   需要先打开 JSON 日志；随发行的配置仍写文本。匹配行的顶层就是该步骤的
+   `span_id`。
 5. 若已开启 OTLP，在采集器里打开同一个 `trace_id`。
 
 夹具时间线是：计划成功、LLM 成功、技能 `file_read@1.0.0` 成功、工具

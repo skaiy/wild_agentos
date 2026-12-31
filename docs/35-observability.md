@@ -28,11 +28,30 @@ Writes are atomic and owner-only. A timeline keeps at most 2,000 steps.
 
 ## Logs
 
-JSON logs (`logging.format: json`) include `trace_id` and `span_id` when a
-correlation context is active. Configured sensitive fields and
-credential-shaped values are replaced with `[REDACTED]` before the line is
-written. Existing text logs keep the same fields they had before; redaction
-still applies.
+The shipped `config.yaml` keeps `logging.format: text` so existing text-log
+consumers stay unchanged. To turn on JSON logs, set the format and restart
+the process:
+
+```yaml
+logging:
+  format: "json"
+```
+
+The same key can be set in `<data_dir>/config_override.json`. There is no
+environment mapping for `logging.format`.
+
+JSON logs include `trace_id` and `span_id` when a correlation context is
+active. `span_id` is the current step span. When that step has a parent, the
+invocation span is also written as `parent_span_id`. Search the JSON logs for
+the `trace_id` from `explain invocation`, then for the failing step's
+`span_id`. Configured sensitive fields and credential-shaped values are
+replaced with `[REDACTED]` before the line is written. Existing text logs
+keep the same fields they had before; redaction still applies.
+
+A missing gateway API key is a permanent configuration error
+(`llm_not_configured`). The run records that LLM failure once, does not fall
+back from streaming to non-streaming, and does not start another PDCA cycle.
+The invocation stays failed.
 
 ## Metrics
 
@@ -121,7 +140,9 @@ This walkthrough is the same sequence as the test
 3. Read `failing_step`. In the tested fixture that line is
    `failing_step: tool … name=http_request error_class=upstream_5xx`.
 4. Copy `span_id` from that step and search JSON logs for the same
-   `trace_id` / `span_id`.
+   `trace_id` / `span_id`. JSON logs must be enabled first; the shipped
+   config still writes text. The matching line carries that step `span_id`
+   at the top level.
 5. If OTLP is on, open the same `trace_id` in the collector.
 
 The fixture timeline is: plan ok, LLM ok, skill `file_read@1.0.0` ok, tool

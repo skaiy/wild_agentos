@@ -494,6 +494,13 @@ Output only JSON, no other content."#,
                 }
             }
             Err(e) => {
+                if crate::gateway::is_permanent_llm_config_error(&e.to_string()) {
+                    tracing::warn!(
+                        "5W2H extraction failed: {}, permanent LLM configuration error",
+                        e
+                    );
+                    return Task5W2H::new(user_input, "User task");
+                }
                 tracing::warn!("5W2H extraction failed: {}, using defaults", e);
             }
         }

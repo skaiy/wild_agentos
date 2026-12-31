@@ -95,6 +95,13 @@ impl SupervisorAgent {
         let cycle_id = self.start_cycle(user_input, task_iri).await?;
 
         let mut five_w2h = self.extract_5w2h_from_input(user_input).await;
+        if crate::observability::permanent_llm_config_error_seen() {
+            return Ok(TaskResult::failed(
+                task_iri,
+                "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped",
+                "llm_not_configured",
+            ));
+        }
         let task_id = task_iri
             .strip_prefix("iri://task/")
             .unwrap_or_else(|| task_iri.strip_prefix("iri://").unwrap_or(task_iri));
@@ -188,6 +195,13 @@ impl SupervisorAgent {
             self.analyze_task_with_llm(user_input, &five_w2h, &perception_hints)
                 .await
         };
+        if crate::observability::permanent_llm_config_error_seen() {
+            return Ok(TaskResult::failed(
+                task_iri,
+                "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped",
+                "llm_not_configured",
+            ));
+        }
 
         // ── Verify-first optimization ──
         // When workspace has existing files and plan is non-trivial:
@@ -455,6 +469,21 @@ impl SupervisorAgent {
                 cycle_num == 0 && plan.verify_first && verify_aa_needs_execution(&result);
             if plan.verify_first && cycle_num == 0 {
                 super::record_verify_gate(needs_execution_after_verify);
+            }
+
+            if result.status == "failed"
+                && !crate::gateway::should_retry_pdca_after_failure(
+                    &result.status,
+                    &result.summary,
+                    &result.errors,
+                )
+            {
+                info!(
+                    task_iri = %task_iri,
+                    cycle_num = cycle_num + 1,
+                    "PDCA stopped after a permanent LLM configuration error"
+                );
+                return Ok(result);
             }
 
             if result.status == "success" && !needs_execution_after_verify {

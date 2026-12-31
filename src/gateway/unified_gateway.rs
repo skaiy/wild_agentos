@@ -12,6 +12,38 @@ use crate::gateway::usage_meter::{CallUsage, RunUsageMeter};
 use crate::llm::stream_processor::MessageStream;
 use crate::CoreError;
 
+/// Permanent configuration failure: a missing gateway key will not succeed on retry.
+pub fn is_permanent_llm_config_error(text: &str) -> bool {
+    text.contains("llm_not_configured")
+}
+
+fn llm_not_configured_error() -> CoreError {
+    CoreError::Internal {
+        message: "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped"
+            .to_string(),
+    }
+}
+
+/// Stream fallback is useful for a transient stream failure. A missing key fails
+/// the non-streaming call the same way, so that fallback is not a retry.
+pub fn should_fallback_stream_to_non_streaming(error: &str) -> bool {
+    !is_permanent_llm_config_error(error)
+}
+
+/// PDCA may retry a failed cycle. A permanent LLM configuration error cannot
+/// pass on the next cycle, so the task stays failed after the first one.
+pub fn should_retry_pdca_after_failure(status: &str, summary: &str, errors: &[String]) -> bool {
+    if status != "failed" {
+        return true;
+    }
+    if is_permanent_llm_config_error(summary) {
+        return false;
+    }
+    !errors
+        .iter()
+        .any(|error| is_permanent_llm_config_error(error))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
@@ -482,10 +514,8 @@ impl UnifiedGateway {
             warn!(
                 "llm_not_configured: gateway/provider API key is empty or blank; skipping outbound LLM HTTP"
             );
-            return Err(CoreError::Internal {
-                message: "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped"
-                    .to_string(),
-            });
+            crate::observability::mark_permanent_llm_config_error();
+            return Err(llm_not_configured_error());
         }
         Ok(())
     }
@@ -530,6 +560,9 @@ impl UnifiedGateway {
             .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_string();
+        if crate::observability::permanent_llm_config_error_seen() {
+            return Err(llm_not_configured_error());
+        }
         let result = self.send_with_retry_inner(url, api_key, body, parse).await;
         let latency_ms = started.elapsed().as_millis() as u64;
         match &result {
@@ -1163,6 +1196,9 @@ impl UnifiedGateway {
             .and_then(Value::as_str)
             .unwrap_or("unknown")
             .to_string();
+        if crate::observability::permanent_llm_config_error_seen() {
+            return Err(llm_not_configured_error());
+        }
         let result = self.send_stream_request_inner(url, api_key, body).await;
         if result.is_err() {
             crate::observability::record_llm_call(
@@ -2085,5 +2121,76 @@ mod tests {
         assert!(!gateway.api_key_configured());
         gateway.set_api_key("sk-x".to_string());
         assert!(gateway.api_key_configured());
+    }
+
+    #[test]
+    fn permanent_llm_config_error_is_not_retried() {
+        let error =
+            "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped";
+        assert!(super::is_permanent_llm_config_error(error));
+        assert!(!super::should_fallback_stream_to_non_streaming(error));
+        assert!(!super::should_retry_pdca_after_failure(
+            "failed",
+            error,
+            &["llm_not_configured".to_string()]
+        ));
+        assert!(super::should_fallback_stream_to_non_streaming(
+            "stream error: connection reset"
+        ));
+        assert!(super::should_retry_pdca_after_failure(
+            "failed",
+            "Agent Do failed at step step_1",
+            &["tool timeout".to_string()]
+        ));
+        let failed = crate::core::agent_runner::TaskResult::failed(
+            "iri://task/config",
+            error,
+            "llm_not_configured",
+        );
+        assert_eq!(failed.status, "failed");
+        assert_ne!(failed.status, "success");
+    }
+
+    #[tokio::test]
+    async fn missing_api_key_records_one_llm_failure_in_an_invocation() {
+        let gateway = gateway_with("http://127.0.0.1:9", "", 3);
+        let guard = crate::observability::InvocationGuard::start(
+            "inv_missing_key",
+            "tenant-a",
+            "project-a",
+            None,
+            None,
+        );
+        crate::observability::spans::scope_invocation(&guard, async {
+            let first = gateway
+                .chat_with_model("test-model", vec![user_msg("hi")])
+                .await
+                .unwrap_err();
+            let second = gateway
+                .chat_with_model("test-model", vec![user_msg("again")])
+                .await
+                .unwrap_err();
+            assert!(first.to_string().contains("llm_not_configured"));
+            assert!(second.to_string().contains("llm_not_configured"));
+        })
+        .await;
+        guard.finish("error", Some("llm_not_configured"));
+        let timeline = crate::observability::runtime()
+            .timelines
+            .load("inv_missing_key")
+            .expect("timeline");
+        let llm_failures = timeline
+            .steps
+            .iter()
+            .filter(|step| step.kind == "llm" && step.outcome == "error")
+            .count();
+        assert_eq!(
+            llm_failures, 1,
+            "permanent config error must record one LLM failure"
+        );
+        assert!(timeline
+            .steps
+            .iter()
+            .any(|step| { step.kind == "invocation" && step.outcome == "error" }));
     }
 }
