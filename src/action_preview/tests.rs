@@ -648,6 +648,13 @@ fn reject_reason_is_stored_as_written_and_secrets_are_refused() {
         "github_pat_11AAAA",
         "pass word",
         "cGFzc3dvcmQ=",
+        "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=",
+        "sk-abcdefghijkl",
+        "token=placeholder123",
+        "secret=placeholder123",
+        "client_secret=placeholder123",
+        "access_token=placeholder123",
+        "ｓｅｃｒｅｔ",
         "ｐｗｄ",
         "ａｐｉ　ｋｅｙ",
     ] {

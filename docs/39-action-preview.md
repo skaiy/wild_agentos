@@ -67,8 +67,10 @@ client that only recognizes `rejected` must also recognize `withdrawn`.
 include a `reason` string. The reason is stored as written and is readable
 by callers in the same tenant and project. A reason that looks like a key,
 token, `Authorization` header, or password is refused with HTTP 400 and is
-not stored. The check uses whole words and explicit secret shapes, so
-ordinary words such as `secretary` or `tokenize` are accepted. An
+not stored. The check refuses credential assignments such as `token=...`,
+`secret=...`, `client_secret`, and `access_token`, key prefixes such as
+`sk-`, and long base64. Ordinary phrases such as `token bucket resized`,
+`secret santa`, `secretary`, and `tokenize` are accepted. An
 empty body stays valid for older clients. Any other same-scope caller
 receives HTTP 403 and the proposal stays unchanged. Closing drops the
 branch and leaves production unchanged. If the proposal was approved,

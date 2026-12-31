@@ -817,10 +817,49 @@ fn reason_looks_sensitive(reason: &str) -> bool {
 }
 
 fn text_looks_sensitive(normalized: &str) -> bool {
-    if secret_shape(normalized) {
+    if secret_shape(normalized) || credential_label(normalized) {
         return true;
     }
     credential_words(&reason_words(normalized))
+}
+
+fn credential_label(normalized: &str) -> bool {
+    let trimmed = normalized.trim();
+    if trimmed == "secret" || trimmed == "token" {
+        return true;
+    }
+    let bytes = normalized.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if !is_label_byte(bytes[index]) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && is_label_byte(bytes[index]) {
+            index += 1;
+        }
+        let label = &normalized[start..index];
+        let parts_sensitive = label
+            .split(['_', '-'])
+            .any(|part| part == "secret" || part == "token");
+        if !parts_sensitive {
+            continue;
+        }
+        let compound = label.contains('_') || label.contains('-');
+        let assigned = normalized[index..]
+            .chars()
+            .find(|ch| !ch.is_whitespace())
+            .is_some_and(|ch| ch == '=' || ch == ':');
+        if compound || assigned {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_label_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
 
 fn credential_words(words: &[String]) -> bool {
@@ -893,6 +932,7 @@ fn secret_shape(normalized: &str) -> bool {
     if normalized.contains("github_pat_")
         || normalized.contains("ghp_")
         || normalized.contains("authorization:")
+        || has_key_prefix(normalized)
     {
         return true;
     }
@@ -908,13 +948,28 @@ fn secret_shape(normalized: &str) -> bool {
             index += 1;
         }
         let token = &normalized[start..index];
-        if (token.starts_with("akia") && token.len() >= 16)
-            || (token.starts_with("sk-") && token.len() >= 12)
-        {
+        if looks_like_base64_secret(token) || (token.starts_with("akia") && token.len() >= 16) {
             return true;
         }
     }
     false
+}
+
+fn has_key_prefix(normalized: &str) -> bool {
+    normalized
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+        .any(|token| token.starts_with("sk-") && token.len() >= 12)
+}
+
+fn looks_like_base64_secret(token: &str) -> bool {
+    if token.len() < 24 {
+        return false;
+    }
+    let has_digit = token.bytes().any(|byte| byte.is_ascii_digit());
+    let has_letter = token.bytes().any(|byte| byte.is_ascii_alphabetic());
+    let padded = token.contains('=');
+    let special = token.bytes().any(|byte| matches!(byte, b'+' | b'/'));
+    has_digit && has_letter && (padded || special || token.len() >= 32)
 }
 
 fn is_base64_byte(byte: u8) -> bool {

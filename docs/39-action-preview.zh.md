@@ -52,8 +52,9 @@ actor 就不能自行批准；在另一位持有 `DA` 角色的主体批准之�
 记为 `rejected`。关闭终态现在有 `rejected` 和 `withdrawn` 两种。只认识 `rejected` 的客户端
 需要同时认识 `withdrawn`。`/reject` 继续作为这两种操作的路由。可选 JSON 正文可以带 `reason`
 文本。reason 按原文保存，同一租户同一项目的调用方可以读取。如果 reason 看起来像密钥、token、
-`Authorization` 头或密码，则以 HTTP 400 拒绝，并且不会保存。检查按整词和明确的密钥形态进行，
-因此 `secretary`、`tokenize` 这类普通词可以通过。空正文对旧客户端仍然有效。同一作用域内的其他
+`Authorization` 头或密码，则以 HTTP 400 拒绝，并且不会保存。检查会拒绝 `token=...`、
+`secret=...`、`client_secret`、`access_token` 这类赋值，以及 `sk-` 前缀和长 base64。
+`token bucket resized`、`secret santa`、`secretary`、`tokenize` 这类普通说明可以通过。空正文对旧客户端仍然有效。同一作用域内的其他
 调用方会收到 HTTP 403，提案保持不变。关闭会丢弃分支，生产图保持不变。若提案已经批准，
 `decided_by` 仍是批准人。若在批准前关闭，`decided_by` 保持为空。关闭操作人另存在
 `closed_by`。撤回或驳回之后再 apply 返回 HTTP 409。
