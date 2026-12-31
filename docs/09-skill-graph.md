@@ -151,7 +151,9 @@ Package SemVer, lockfiles, signatures, the `skill` CLI, and invocation
 resolution are described in [37-skill-packages.md](37-skill-packages.md).
 Existing v1 packages still load and emit warnings until they are migrated.
 Built-in skills are signed against the committed kernel public key; unsigned
-skills stay restricted at runtime.
+skills stay restricted at runtime. Existing unsigned user skills remain listed
+but cannot execute until they are signed; the migration path is in
+[37-skill-packages.md](37-skill-packages.md).
 
 ### Published Skill MCP tools
 

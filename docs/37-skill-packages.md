@@ -76,6 +76,47 @@ Never commit a private key.
 with `runtime_access: allowed`. Unsigned, untrusted, or invalid skills stay
 `restricted` and cannot execute.
 
+Admission lint also checks `compiled_template` before the skill is trusted:
+the text must stay within 512 KiB and JSON depth 64. The lint scan does not
+deserialize the template into a parse tree. Input and output schemas are
+compiled in the same lint stage, and the security stage must verify the
+Ed25519 signature before publish.
+
+## Compatibility: unsigned user skills
+
+Skills that were stored before this trust rule may still be in the catalog
+with `signature_status: unsigned`. They remain listed, but they are
+`restricted` and cannot execute. Built-in `iri://skills/*` skills are already
+signed against the committed kernel public key.
+
+To publish an existing unsigned user skill:
+
+1. Generate a local publisher keypair. Never commit the private key.
+
+```bash
+cargo run --locked --bin skill -- trust-init
+```
+
+2. Trust the public key and point the kernel at the private key, then restart
+   so the process loads the new trust root:
+
+```bash
+export AGENTOS_SKILL_TRUSTED_KEYS_FILE=data/skill-trust/publisher.pub
+export AGENTOS_SKILL_SIGNING_KEY_FILE=data/skill-trust/publisher.key
+```
+
+3. Re-admit the skill so admission can sign it. Register it again with
+   `POST /api/v1/skills`, or rerun the gate with
+   `POST /api/v1/skills/pipeline-rerun` and `{"skill_iri":"<iri>"}`.
+   Admission signs only when the skill has no signature and
+   `AGENTOS_SKILL_SIGNING_KEY_FILE` is set.
+
+4. Confirm `GET /api/v1/skills` reports `signature_status: verified`,
+   `publication_status: published`, and `runtime_access: allowed`.
+
+A package directory can also carry `skill.sig.json`. Verify it with
+`skill verify <dir> --trusted-key <base64> --require-signature` before import.
+
 ## Signatures
 
 Optional `skill.sig.json` uses the existing Ed25519 verifier:

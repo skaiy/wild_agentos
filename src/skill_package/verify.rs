@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::lockfile::{contained_path, SkillLockfile, SIGNATURE_NAME};
+use super::lockfile::{contained_path, SkillLockfile, MAX_FILE_BYTES, SIGNATURE_NAME};
 use super::manifest::SkillPackageDocument;
 use super::sha256_hex;
 
@@ -37,7 +37,10 @@ impl InspectReport {
     }
 }
 
+const MAX_SIGNATURE_BYTES: u64 = 8 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SignatureFile {
     algorithm: String,
     public_key: String,
@@ -285,6 +288,14 @@ pub fn test_skill_dir(dir: &Path) -> Result<InspectReport, String> {
             }
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+            if text.len() as u64 > MAX_FILE_BYTES {
+                return Err(format!(
+                    "{} exceeds the {MAX_FILE_BYTES} byte package file limit",
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("fixture")
+                ));
+            }
             serde_json::from_str::<Value>(&text).map_err(|e| {
                 format!(
                     "{} is not valid JSON: {e}",
@@ -301,6 +312,12 @@ pub fn test_skill_dir(dir: &Path) -> Result<InspectReport, String> {
 
 fn read_json(dir: &Path, rel: &str, label: &str) -> Result<Value, String> {
     let path = contained_path(dir, rel)?;
+    let meta = std::fs::metadata(&path).map_err(|e| format!("{label} cannot be read: {e}"))?;
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "{label} exceeds the {MAX_FILE_BYTES} byte package file limit"
+        ));
+    }
     let bytes = std::fs::read(&path).map_err(|e| format!("{label} cannot be read: {e}"))?;
     serde_json::from_slice(&bytes).map_err(|e| format!("{label} is not valid JSON: {e}"))
 }
@@ -312,6 +329,12 @@ fn verify_digest(dir: &Path, rel: &str, expected: &str, label: &str) -> Result<(
         ));
     }
     let path = contained_path(dir, rel)?;
+    let meta = std::fs::metadata(&path).map_err(|e| format!("{label} cannot be read: {e}"))?;
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "{label} exceeds the {MAX_FILE_BYTES} byte package file limit"
+        ));
+    }
     let bytes = std::fs::read(&path).map_err(|e| format!("{label} cannot be read: {e}"))?;
     let actual = sha256_hex(&bytes);
     if !actual.eq_ignore_ascii_case(expected) {
@@ -358,6 +381,13 @@ fn verify_signature(
     let path = contained_path(dir, &sig_name)?;
     if !path.is_file() {
         return Ok("unsigned".into());
+    }
+    let meta =
+        std::fs::metadata(&path).map_err(|e| format!("signature file cannot be read: {e}"))?;
+    if meta.len() > MAX_SIGNATURE_BYTES {
+        return Err(format!(
+            "signature file exceeds the {MAX_SIGNATURE_BYTES} byte limit"
+        ));
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("signature file cannot be read: {e}"))?;
     let sig: SignatureFile = serde_json::from_slice(&bytes)

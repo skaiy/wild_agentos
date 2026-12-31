@@ -411,6 +411,11 @@ const SECRET_ASSIGNMENT_HINTS: &[&str] = &["api_key=", "apikey=", "password=", "
 /// 单文件扫描上限（字节），避免大文件拖慢流水线。
 const MAX_SCAN_FILE_BYTES: u64 = 512 * 1024;
 
+/// `compiled_template` is caller-controlled. Cap the lint scan so a huge
+/// payload cannot force unbounded work.
+const MAX_COMPILED_TEMPLATE_BYTES: usize = 512 * 1024;
+const MAX_COMPILED_TEMPLATE_DEPTH: usize = 64;
+
 // ────────────────────────────────────────────────────────────────────────────
 // 阶段 1：Lint —— 清单/元数据规范 + Schema 可编译性
 // ────────────────────────────────────────────────────────────────────────────
@@ -510,12 +515,31 @@ fn lint_stage(skill: &SkillMeta, ctx: &PipelineContext) -> StageResult {
     }
 
     // compiled_template 若非空须为合法 JSON（模板占位符 "___" 仍是合法 JSON 字符串值）
+    // The template is caller-controlled. Main already treats
+    // `serde_json::from_str` as a CodeQL sink (`rust/unsafe-deserialization`)
+    // even after a length check (`src/api/http/task_cancel.rs`), so lint
+    // validates size, depth, and JSON well-formedness without building a
+    // parse tree. `deny_unknown_fields` does not apply: the template is a
+    // free-form JSON value, not a fixed struct. Input/output schemas are
+    // compiled above, and `security_stage` verifies the Ed25519 signature
+    // before the pipeline may publish or execute the skill.
     if skill.compiled_template.trim().is_empty() {
         b.warn("compiled_template 为空");
-    } else if serde_json::from_str::<serde_json::Value>(&skill.compiled_template).is_ok() {
-        b.pass("compiled_template 为合法 JSON");
     } else {
-        b.warn("compiled_template 非合法 JSON（将按原样存储）");
+        match check_compiled_template(&skill.compiled_template) {
+            CompiledTemplateCheck::Valid => b.pass("compiled_template 为合法 JSON"),
+            CompiledTemplateCheck::TooLarge => b.fail(format!(
+                "compiled_template 超过 {} 字节上限",
+                MAX_COMPILED_TEMPLATE_BYTES
+            )),
+            CompiledTemplateCheck::TooDeep => b.fail(format!(
+                "compiled_template JSON 深度超过 {}",
+                MAX_COMPILED_TEMPLATE_DEPTH
+            )),
+            CompiledTemplateCheck::Invalid => {
+                b.warn("compiled_template 非合法 JSON（将按原样存储）")
+            }
+        }
     }
 
     let summary = format!(
@@ -524,6 +548,252 @@ fn lint_stage(skill: &SkillMeta, ctx: &PipelineContext) -> StageResult {
         b.details.iter().filter(|d| d.starts_with('✓')).count()
     );
     b.finish(summary)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompiledTemplateCheck {
+    Valid,
+    Invalid,
+    TooLarge,
+    TooDeep,
+}
+
+/// Validate caller-controlled template text without serde deserialization.
+fn check_compiled_template(text: &str) -> CompiledTemplateCheck {
+    if text.len() > MAX_COMPILED_TEMPLATE_BYTES {
+        return CompiledTemplateCheck::TooLarge;
+    }
+    let mut scanner = JsonWellFormed::new(text);
+    if scanner.check() {
+        CompiledTemplateCheck::Valid
+    } else if scanner.too_deep {
+        CompiledTemplateCheck::TooDeep
+    } else {
+        CompiledTemplateCheck::Invalid
+    }
+}
+
+/// Byte scanner for one JSON value. It does not allocate a parse tree.
+struct JsonWellFormed<'a> {
+    bytes: &'a [u8],
+    index: usize,
+    too_deep: bool,
+}
+
+impl<'a> JsonWellFormed<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            bytes: text.as_bytes(),
+            index: 0,
+            too_deep: false,
+        }
+    }
+
+    fn check(&mut self) -> bool {
+        self.skip_ws();
+        if !self.parse_value(0) {
+            return false;
+        }
+        self.skip_ws();
+        self.index == self.bytes.len()
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.index).copied()
+    }
+
+    fn bump(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.index += 1;
+        Some(byte)
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            self.index += 1;
+        }
+    }
+
+    fn eat(&mut self, expected: u8) -> bool {
+        if self.peek() == Some(expected) {
+            self.index += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_value(&mut self, depth: usize) -> bool {
+        if depth > MAX_COMPILED_TEMPLATE_DEPTH {
+            self.too_deep = true;
+            return false;
+        }
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.parse_object(depth),
+            Some(b'[') => self.parse_array(depth),
+            Some(b'"') => self.parse_string(),
+            Some(b't') => self.parse_literal(b"true"),
+            Some(b'f') => self.parse_literal(b"false"),
+            Some(b'n') => self.parse_literal(b"null"),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
+            _ => false,
+        }
+    }
+
+    fn parse_object(&mut self, depth: usize) -> bool {
+        if !self.eat(b'{') {
+            return false;
+        }
+        self.skip_ws();
+        if self.eat(b'}') {
+            return true;
+        }
+        loop {
+            self.skip_ws();
+            if !self.parse_string() {
+                return false;
+            }
+            self.skip_ws();
+            if !self.eat(b':') {
+                return false;
+            }
+            if !self.parse_value(depth + 1) {
+                return false;
+            }
+            self.skip_ws();
+            if self.eat(b'}') {
+                return true;
+            }
+            if !self.eat(b',') {
+                return false;
+            }
+        }
+    }
+
+    fn parse_array(&mut self, depth: usize) -> bool {
+        if !self.eat(b'[') {
+            return false;
+        }
+        self.skip_ws();
+        if self.eat(b']') {
+            return true;
+        }
+        loop {
+            if !self.parse_value(depth + 1) {
+                return false;
+            }
+            self.skip_ws();
+            if self.eat(b']') {
+                return true;
+            }
+            if !self.eat(b',') {
+                return false;
+            }
+        }
+    }
+
+    fn parse_string(&mut self) -> bool {
+        if !self.eat(b'"') {
+            return false;
+        }
+        loop {
+            match self.bump() {
+                Some(b'"') => return true,
+                Some(b'\\') => {
+                    if !self.parse_escape() {
+                        return false;
+                    }
+                }
+                Some(byte) if byte < 0x20 => return false,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    }
+
+    fn parse_escape(&mut self) -> bool {
+        match self.bump() {
+            Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => true,
+            Some(b'u') => self.parse_hex4().is_some_and(|unit| {
+                if (0xD800..=0xDBFF).contains(&unit) {
+                    self.eat(b'\\')
+                        && self.eat(b'u')
+                        && self
+                            .parse_hex4()
+                            .is_some_and(|low| (0xDC00..=0xDFFF).contains(&low))
+                } else {
+                    !(0xDC00..=0xDFFF).contains(&unit)
+                }
+            }),
+            _ => false,
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Option<u16> {
+        let mut value = 0u16;
+        for _ in 0..4 {
+            let digit = match self.bump()? {
+                b'0'..=b'9' => u16::from(self.bytes[self.index - 1] - b'0'),
+                b'a'..=b'f' => u16::from(self.bytes[self.index - 1] - b'a' + 10),
+                b'A'..=b'F' => u16::from(self.bytes[self.index - 1] - b'A' + 10),
+                _ => return None,
+            };
+            value = (value << 4) | digit;
+        }
+        Some(value)
+    }
+
+    fn parse_literal(&mut self, literal: &[u8]) -> bool {
+        if self.bytes[self.index..].starts_with(literal) {
+            self.index += literal.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_number(&mut self) -> bool {
+        if self.eat(b'-') && !matches!(self.peek(), Some(b'0'..=b'9')) {
+            return false;
+        }
+        match self.peek() {
+            Some(b'0') => {
+                self.index += 1;
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return false;
+                }
+            }
+            Some(b'1'..=b'9') => {
+                self.index += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.index += 1;
+                }
+            }
+            _ => return false,
+        }
+        if self.eat(b'.') {
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return false;
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.index += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.index += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.index += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return false;
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.index += 1;
+            }
+        }
+        true
+    }
 }
 
 fn load_package_manifest(ctx: &PipelineContext) -> Result<(PathBuf, SkillPackageManifest), String> {
@@ -812,6 +1082,15 @@ fn test_stage(registry: &SkillRegistry, skill: &SkillMeta, ctx: &PipelineContext
                         Ok(t) => t,
                         Err(_) => continue,
                     };
+                    if text.len() as u64 > MAX_SCAN_FILE_BYTES {
+                        example_total += 1;
+                        b.warn(format!(
+                            "示例 {} 超过 {} 字节上限",
+                            entry.file_name().to_string_lossy(),
+                            MAX_SCAN_FILE_BYTES
+                        ));
+                        continue;
+                    }
                     let val: serde_json::Value = match serde_json::from_str(&text) {
                         Ok(v) => v,
                         Err(_) => {
@@ -911,6 +1190,11 @@ fn tenant_rule_review_stage(ctx: &PipelineContext) -> StageResult {
 
 fn read_json_fixture(path: &Path, label: &str) -> Result<serde_json::Value, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("{label} cannot be read: {e}"))?;
+    if raw.len() as u64 > MAX_SCAN_FILE_BYTES {
+        return Err(format!(
+            "{label} exceeds the {MAX_SCAN_FILE_BYTES} byte fixture limit"
+        ));
+    }
     serde_json::from_str(&raw).map_err(|e| format!("{label} is invalid JSON: {e}"))
 }
 
@@ -1100,6 +1384,79 @@ mod tests {
         let mut skill = sample_skill();
         SkillRegistry::sign_skill_for_test(registry, &mut skill);
         skill
+    }
+
+    #[test]
+    fn compiled_template_json_scan_matches_serde_on_common_cases() {
+        let cases = [
+            r#"{"x":"___"}"#,
+            r#"  {"path":"___","encoding":"utf-8"}  "#,
+            r#"[1, -2, 3.5, 1e-2, true, false, null]"#,
+            r#""___""#,
+            r#""\uD83D\uDE00""#,
+            r#"{"nested":{"ok":[true]}}"#,
+            "{{x}}",
+            r#"{"x":}"#,
+            r#"{"x":1,}"#,
+            "01",
+            r#""\uD800""#,
+            r#""\uDC00""#,
+            "",
+        ];
+        for case in cases {
+            let serde_ok = serde_json::from_str::<serde_json::Value>(case).is_ok();
+            let scanned_ok = check_compiled_template(case) == CompiledTemplateCheck::Valid;
+            assert_eq!(scanned_ok, serde_ok, "mismatch for {case:?}");
+        }
+    }
+
+    #[test]
+    fn compiled_template_json_scan_rejects_oversize_and_deep_nesting() {
+        let oversized = format!("\"{}\"", "a".repeat(MAX_COMPILED_TEMPLATE_BYTES));
+        assert_eq!(
+            check_compiled_template(&oversized),
+            CompiledTemplateCheck::TooLarge
+        );
+
+        let mut deep = String::from("true");
+        for _ in 0..=MAX_COMPILED_TEMPLATE_DEPTH {
+            deep = format!("[{deep}]");
+        }
+        assert_eq!(
+            check_compiled_template(&deep),
+            CompiledTemplateCheck::TooDeep
+        );
+
+        let mut skill = sample_skill();
+        skill.compiled_template = oversized;
+        let ctx = PipelineContext::local(PipelineSource::Manual, "tester");
+        let stage = lint_stage(&skill, &ctx);
+        assert_eq!(stage.status, StageStatus::Failed);
+        assert!(stage
+            .details
+            .iter()
+            .any(|detail| detail.contains("compiled_template 超过")));
+
+        let mut deep_skill = sample_skill();
+        deep_skill.compiled_template = deep;
+        let deep_stage = lint_stage(&deep_skill, &ctx);
+        assert_eq!(deep_stage.status, StageStatus::Failed);
+        assert!(deep_stage
+            .details
+            .iter()
+            .any(|detail| detail.contains("compiled_template JSON 深度超过")));
+    }
+
+    #[test]
+    fn lint_warns_when_compiled_template_is_not_json() {
+        let mut skill = sample_skill();
+        skill.compiled_template = "{{x}}".into();
+        let ctx = PipelineContext::local(PipelineSource::Manual, "tester");
+        let stage = lint_stage(&skill, &ctx);
+        assert!(stage
+            .details
+            .iter()
+            .any(|detail| detail.contains("compiled_template 非合法 JSON")));
     }
 
     #[test]

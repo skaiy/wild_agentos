@@ -14,15 +14,17 @@ pub const SIGNATURE_NAME: &str = "skill.sig.json";
 pub const LOCK_SCHEMA: &str = "agentos.dev/skill-lock/v1";
 
 const MAX_FILES: usize = 256;
-const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LockedFile {
     pub path: String,
     pub sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SkillLockfile {
     pub schema: String,
     pub iri: String,
@@ -54,6 +56,19 @@ impl SkillLockfile {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
+        let meta = std::fs::metadata(path).map_err(|e| {
+            format!(
+                "lockfile {} cannot be read: {e}",
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("skill.lock.json")
+            )
+        })?;
+        if meta.len() > MAX_FILE_BYTES {
+            return Err(format!(
+                "lockfile exceeds the {MAX_FILE_BYTES} byte package file limit"
+            ));
+        }
         let bytes = std::fs::read(path).map_err(|e| {
             format!(
                 "lockfile {} cannot be read: {e}",

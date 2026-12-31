@@ -70,6 +70,41 @@ cargo run --locked --bin skill -- trust-init
 `runtime_access: allowed`。未签名、无信任锚或签名无效的技能保持 `restricted`，
 不能执行。
 
+准入 Lint 在信任技能之前还会检查 `compiled_template`：文本不得超过 512 KiB，
+JSON 深度不得超过 64。该扫描不把模板反序列化成解析树。同一 Lint 阶段会编译
+输入/输出 Schema；安全阶段必须核验 Ed25519 签名后，流水线才能发布或执行该技能。
+
+## 兼容性：未签名的用户技能
+
+信任规则生效前入库的技能可能仍以 `signature_status: unsigned` 留在目录中。
+它们仍可列出，但是 `restricted`，在获得可核验签名之前不能执行。内置
+`iri://skills/*` 技能已用提交的内核公钥签名。
+
+发布已有的未签名用户技能：
+
+1. 生成本地发布者密钥对。不要提交私钥。
+
+```bash
+cargo run --locked --bin skill -- trust-init
+```
+
+2. 信任该公钥，并把内核指向私钥，然后重启进程以加载新的信任根：
+
+```bash
+export AGENTOS_SKILL_TRUSTED_KEYS_FILE=data/skill-trust/publisher.pub
+export AGENTOS_SKILL_SIGNING_KEY_FILE=data/skill-trust/publisher.key
+```
+
+3. 重新准入该技能，使准入流程为其签名。再次调用 `POST /api/v1/skills` 注册，
+   或调用 `POST /api/v1/skills/pipeline-rerun` 并提交 `{"skill_iri":"<iri>"}`。
+   仅当技能尚无签名且已设置 `AGENTOS_SKILL_SIGNING_KEY_FILE` 时，准入才会签名。
+
+4. 确认 `GET /api/v1/skills` 返回 `signature_status: verified`、
+   `publication_status: published` 和 `runtime_access: allowed`。
+
+软件包目录也可以携带 `skill.sig.json`。导入前用
+`skill verify <dir> --trusted-key <base64> --require-signature` 核验。
+
 ## 签名
 
 可选的 `skill.sig.json` 使用现有 Ed25519 校验：
