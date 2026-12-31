@@ -16,8 +16,8 @@ pub use consistency_engine::{ConsistencyEngine, WriteStrategy};
 pub use context_recall::{SemanticQuery, SemanticQueryError, TaskIri};
 pub use embedding_service::{
     create_embedding_service_from_config, embedding_health_snapshot,
-    record_created_embedding_health, record_embedding_health, EmbeddingService,
-    FallbackEmbeddingService, OneApiEmbeddingService,
+    record_created_embedding_health, record_embedding_health, refresh_embedding_health_if_stale,
+    EmbeddingService, FallbackEmbeddingService, OneApiEmbeddingService,
 };
 pub use hyperspace_store::{HybridSearchFilter, HyperspaceStore, ScoredEntry};
 pub use l0_store::{L0Store, MesiState};

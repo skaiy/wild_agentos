@@ -51,8 +51,9 @@ fn too_large(hint: &str) -> Response {
 
 /// Reject a task body whose Content-Type is not JSON.
 ///
-/// The previous `Json` extractor required `application/json`. A missing or
-/// different type is `415` with the same JSON error envelope.
+/// The previous `Json` extractor accepted `application/json` and
+/// `application/*+json`. A missing or different type is `415` with the same
+/// JSON error envelope.
 #[allow(clippy::result_large_err)]
 pub(crate) fn require_json_content_type(
     headers: &axum::http::HeaderMap,
@@ -73,7 +74,12 @@ pub(crate) fn require_json_content_type(
         ));
     };
     let media = text.split(';').next().unwrap_or("").trim();
-    if media.eq_ignore_ascii_case("application/json") {
+    let json_type = media.split_once('/').is_some_and(|(kind, subtype)| {
+        kind.eq_ignore_ascii_case("application")
+            && (subtype.eq_ignore_ascii_case("json")
+                || subtype.to_ascii_lowercase().ends_with("+json"))
+    });
+    if json_type {
         Ok(())
     } else {
         Err(json_error(
@@ -519,5 +525,25 @@ mod tests {
 
         assert!(parse_task_request(br#"{"user_input":"a","user_input":"b"}"#, HINT).is_err());
         assert!(parse_task_request(br#"{"user_input":"a","extra":{"k":1,"k":2}}"#, HINT).is_err());
+    }
+
+    #[test]
+    fn accepts_json_and_plus_json_content_types() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            "application/cloudevents+json".parse().unwrap(),
+        );
+        assert!(require_json_content_type(&headers, HINT).is_ok());
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            "application/json; charset=utf-8".parse().unwrap(),
+        );
+        assert!(require_json_content_type(&headers, HINT).is_ok());
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain".parse().unwrap(),
+        );
+        assert!(require_json_content_type(&headers, HINT).is_err());
     }
 }

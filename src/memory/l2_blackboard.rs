@@ -1023,27 +1023,19 @@ impl Blackboard {
         self.node_count.load(Ordering::Relaxed)
     }
 
-    /// Lightweight readiness probe: take the terminal lock and read the store.
+    /// Lightweight readiness probe: confirm the terminal lock is free, then
+    /// read the store without holding that lock.
     ///
-    /// Returns false when the lock cannot be acquired before `timeout` or the
-    /// store query fails. The query does not write task data.
-    pub fn probe_ready(&self, timeout: std::time::Duration) -> bool {
-        let deadline = std::time::Instant::now() + timeout;
-        let guard = loop {
-            match self.terminal_lock.try_lock() {
-                Ok(guard) => break guard,
-                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    if std::time::Instant::now() >= deadline {
-                        return false;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            }
-        };
-        let readable = self.query("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1").is_ok();
-        drop(guard);
-        readable
+    /// A busy lock means a cancel or terminal write is in progress, so the
+    /// probe reports not ready. The store query does not keep `terminal_lock`,
+    /// so a slow query cannot block cancel or a terminal write.
+    pub fn probe_ready(&self) -> bool {
+        match self.terminal_lock.try_lock() {
+            Ok(guard) => drop(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => drop(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        }
+        self.query("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1").is_ok()
     }
 
     /// Test helper: hold `terminal_lock` so a readiness probe can time out.

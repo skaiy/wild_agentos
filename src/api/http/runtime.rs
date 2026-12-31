@@ -50,19 +50,18 @@ pub(crate) async fn health_handler(
 /// `/health` stays a liveness probe and does not call this. Dependency
 /// details never include secrets, keys, or tokens.
 pub(crate) async fn ready_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    crate::memory::refresh_embedding_health_if_stale().await;
     let embedding = crate::memory::embedding_health_snapshot();
     let embedding_checked = embedding.get("checked").and_then(Value::as_bool) == Some(true);
     let embedding_degraded = embedding.get("degraded").and_then(Value::as_bool) == Some(true);
-    // Startup records the probe. An unchecked or degraded backend is not ready.
-    // `enabled: false` and `provider: fallback` record a healthy local service.
+    // `/ready` re-probes a stale embedding result. An unchecked or degraded
+    // backend is not ready. `enabled: false` and `provider: fallback` stay healthy.
     let embedding_ok = embedding_checked && !embedding_degraded;
     let llm_configured = state.gateway.api_key_configured();
     let blackboard = state.core.blackboard.clone();
     let blackboard_ok = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        tokio::task::spawn_blocking(move || {
-            blackboard.probe_ready(std::time::Duration::from_secs(1))
-        }),
+        tokio::task::spawn_blocking(move || blackboard.probe_ready()),
     )
     .await
     .ok()
@@ -331,6 +330,46 @@ mod tests {
         }
     }
 
+    fn ollama_embedding(base_url: &str) -> EmbeddingSettings {
+        let mut settings = EmbeddingSettings {
+            enabled: true,
+            provider: "ollama".into(),
+            ..EmbeddingSettings::default()
+        };
+        settings.ollama.base_url = base_url.to_string();
+        settings
+    }
+
+    async fn spawn_ollama_stub(
+        listener: tokio::net::TcpListener,
+    ) -> (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut socket, _)) = accepted else { break };
+                        tokio::spawn(async move {
+                            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                            let mut buf = [0u8; 1024];
+                            let _ = socket.read(&mut buf).await;
+                            let _ = socket
+                                .write_all(
+                                    b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                                )
+                                .await;
+                        });
+                    }
+                }
+            }
+        });
+        (stop_tx, handle)
+    }
+
     #[tokio::test]
     async fn ready_is_200_when_server_init_records_healthy_dependencies() {
         let _guard = TEST_ENV_LOCK
@@ -410,6 +449,70 @@ mod tests {
         assert_eq!(body["dependencies"]["blackboard"]["status"], "unavailable");
         held.join().unwrap();
 
+        match saved {
+            Some(value) => std::env::set_var("AGENTOS_DATA_DIR", value),
+            None => std::env::remove_var("AGENTOS_DATA_DIR"),
+        }
+    }
+
+    #[tokio::test]
+    async fn ready_is_503_when_configured_embedding_backend_is_unreachable() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let saved = std::env::var("AGENTOS_DATA_DIR").ok();
+        let (router, _) =
+            router_after_embedding_init(dir.path(), &ollama_embedding("http://127.0.0.1:1"));
+
+        let (status, body) = get(&router, "/ready").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["status"], "not_ready");
+        assert_eq!(body["dependencies"]["embedding"]["checked"], true);
+        assert_eq!(body["dependencies"]["embedding"]["provider"], "ollama");
+        assert_eq!(body["dependencies"]["embedding"]["status"], "degraded");
+
+        match saved {
+            Some(value) => std::env::set_var("AGENTOS_DATA_DIR", value),
+            None => std::env::remove_var("AGENTOS_DATA_DIR"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ready_follows_embedding_backend_after_probe_cache_expires() {
+        let _guard = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let saved = std::env::var("AGENTOS_DATA_DIR").ok();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, server) = spawn_ollama_stub(listener).await;
+        let (router, _) =
+            router_after_embedding_init(dir.path(), &ollama_embedding(&format!("http://{addr}")));
+
+        let (status, body) = get(&router, "/ready").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["dependencies"]["embedding"]["status"], "ready");
+
+        let _ = stop.send(());
+        server.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+
+        let (status, body) = get(&router, "/ready").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["dependencies"]["embedding"]["status"], "degraded");
+
+        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+        let (stop, server) = spawn_ollama_stub(listener).await;
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+
+        let (status, body) = get(&router, "/ready").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["dependencies"]["embedding"]["status"], "ready");
+
+        let _ = stop.send(());
+        server.await.unwrap();
         match saved {
             Some(value) => std::env::set_var("AGENTOS_DATA_DIR", value),
             None => std::env::remove_var("AGENTOS_DATA_DIR"),

@@ -1,5 +1,6 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -359,6 +360,27 @@ pub fn create_embedding_service_from_config(
 static EMBEDDING_DEGRADED: AtomicBool = AtomicBool::new(false);
 static EMBEDDING_CHECKED: AtomicBool = AtomicBool::new(false);
 static EMBEDDING_PROVIDER: std::sync::Mutex<&'static str> = std::sync::Mutex::new("unknown");
+static EMBEDDING_SERVICE: std::sync::Mutex<Option<Arc<dyn EmbeddingService>>> =
+    std::sync::Mutex::new(None);
+static EMBEDDING_PROBED_AT_MS: AtomicU64 = AtomicU64::new(0);
+
+/// How long a readiness probe result is reused before `/ready` probes again.
+const EMBEDDING_PROBE_CACHE: Duration = Duration::from_secs(5);
+/// Upper bound for one remote embedding health probe.
+const EMBEDDING_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn remember_embedding_service(service: Arc<dyn EmbeddingService>) {
+    *EMBEDDING_SERVICE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(service);
+}
 
 /// Record a health-probe result for Admin / TUI status panels (no secrets).
 pub fn record_embedding_health(provider: &'static str, ok: bool) {
@@ -367,6 +389,7 @@ pub fn record_embedding_health(provider: &'static str, ok: bool) {
         .unwrap_or_else(|error| error.into_inner()) = provider;
     EMBEDDING_CHECKED.store(true, Ordering::Relaxed);
     EMBEDDING_DEGRADED.store(!ok, Ordering::Relaxed);
+    EMBEDDING_PROBED_AT_MS.store(now_ms(), Ordering::Relaxed);
 }
 
 /// Probe a service created by the server and record the result.
@@ -376,6 +399,7 @@ pub fn record_embedding_health(provider: &'static str, ok: bool) {
 /// The probe runs on its own thread so this can be called from the
 /// synchronous server constructor, including from inside a Tokio runtime.
 pub fn record_created_embedding_health(service: Arc<dyn EmbeddingService>) {
+    remember_embedding_service(service.clone());
     let provider = service.provider();
     if provider == "unavailable" {
         record_embedding_health(provider, false);
@@ -394,11 +418,7 @@ pub fn record_created_embedding_health(service: Arc<dyn EmbeddingService>) {
             .map(|runtime| {
                 runtime.block_on(async {
                     matches!(
-                        tokio::time::timeout(
-                            std::time::Duration::from_secs(3),
-                            service.health_check()
-                        )
-                        .await,
+                        tokio::time::timeout(EMBEDDING_PROBE_TIMEOUT, service.health_check()).await,
                         Ok(Ok(()))
                     )
                 })
@@ -409,6 +429,38 @@ pub fn record_created_embedding_health(service: Arc<dyn EmbeddingService>) {
     let ok = rx
         .recv_timeout(std::time::Duration::from_secs(4))
         .unwrap_or(false);
+    record_embedding_health(provider, ok);
+}
+
+/// Re-probe the active embedding service when the cached result is older than
+/// [`EMBEDDING_PROBE_CACHE`]. Remote probes are bounded by a timeout.
+pub async fn refresh_embedding_health_if_stale() {
+    let probed_at = EMBEDDING_PROBED_AT_MS.load(Ordering::Relaxed);
+    if probed_at != 0
+        && now_ms().saturating_sub(probed_at) < EMBEDDING_PROBE_CACHE.as_millis() as u64
+    {
+        return;
+    }
+    let service = EMBEDDING_SERVICE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let Some(service) = service else {
+        return;
+    };
+    let provider = service.provider();
+    if provider == "unavailable" {
+        record_embedding_health(provider, false);
+        return;
+    }
+    if provider == "fallback" {
+        record_embedding_health(provider, true);
+        return;
+    }
+    let ok = matches!(
+        tokio::time::timeout(EMBEDDING_PROBE_TIMEOUT, service.health_check()).await,
+        Ok(Ok(()))
+    );
     record_embedding_health(provider, ok);
 }
 

@@ -817,7 +817,6 @@ pub(crate) async fn hot_reload_embedding(
     let timeout = settings.agents.embedding_timeout_secs;
     let new_embed =
         crate::memory::embedding_service::create_embedding_service_from_config(&embedding, timeout);
-    crate::memory::embedding_service::record_created_embedding_health(new_embed.clone());
     let new_dim = new_embed.dimension();
     let old_dim = state.vector_store.load_full().map(|s| s.dimension());
     let dim_changed = old_dim != Some(new_dim);
@@ -851,6 +850,7 @@ pub(crate) async fn hot_reload_embedding(
     // release build has no fixture.
     #[cfg(test)]
     plant_embedding_reload_fixture(&vdir);
+    let embed_for_health = new_embed.clone();
     let new_store = match HyperspaceStore::open(&vdir, new_embed) {
         Ok(store) => store,
         Err(error) => {
@@ -860,6 +860,12 @@ pub(crate) async fn hot_reload_embedding(
         }
     };
     state.vector_store.store(Some(Arc::new(new_store)));
+    // Record health only after the replacement store is live. The probe can
+    // wait on the network, so it runs off the async runtime.
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::memory::embedding_service::record_created_embedding_health(embed_for_health);
+    })
+    .await;
     tracing::info!(old_dim = ?old_dim, new_dim, dim_changed, "embedding 已热切换，向量库原子换入");
     let reindex_queued = spawn_reindex_all_vector_kbs(state.clone()).await;
     Ok((old_dim.unwrap_or(0), new_dim, dim_changed, reindex_queued))
