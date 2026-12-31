@@ -25,6 +25,7 @@ pub enum ProposalStatus {
     Approved,
     Applied,
     Rejected,
+    Withdrawn,
     Conflicted,
     Reverted,
     Failed,
@@ -164,6 +165,16 @@ pub struct ProposalRecord {
     pub created_at: String,
     pub decided_at: Option<String>,
     pub decided_by: Option<String>,
+    /// Actor who withdrew or rejected the proposal. Separate from `decided_by`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<String>,
+    /// `withdrawn` when the proposer closed it, `rejected` when a DA closed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reason: Option<String>,
     pub branch_graph: String,
     pub base_fingerprint: String,
     pub statements: Vec<String>,

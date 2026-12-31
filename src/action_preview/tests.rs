@@ -543,8 +543,12 @@ fn reject_drops_the_branch_and_leaves_production_unchanged() {
             },
         )
         .unwrap();
-    let rejected = engine.reject(&actor, &preview.proposal_id, &[]).unwrap();
-    assert_eq!(rejected.status, ProposalStatus::Rejected);
+    let rejected = engine
+        .reject(&actor, &preview.proposal_id, &[], None)
+        .unwrap();
+    assert_eq!(rejected.status, ProposalStatus::Withdrawn);
+    assert_eq!(rejected.close_kind.as_deref(), Some("withdrawn"));
+    assert_eq!(rejected.closed_by.as_deref(), Some("agent-1"));
     assert_eq!(production_count(&store, &actor), before);
     let branch = graph::list_triples(&store, &preview.branch_graph).unwrap();
     assert!(branch.is_empty());
@@ -577,22 +581,57 @@ fn reject_requires_the_proposer_or_a_different_da() {
 
     let pending = pending_high_risk(&engine, &proposer);
     assert_eq!(pending.status, ProposalStatus::PendingApproval);
-    let unauthorized = engine.reject(&other, &pending.proposal_id, &[]);
+    let unauthorized = engine.reject(&other, &pending.proposal_id, &[], None);
     assert!(matches!(unauthorized, Err(PreviewError::Forbidden(_))));
     let unchanged = engine.get(&proposer, &pending.proposal_id).unwrap();
     assert_eq!(unchanged.status, ProposalStatus::PendingApproval);
     assert_eq!(production_count(&store, &proposer), before);
 
     let rejected = engine
-        .reject(&reviewer, &pending.proposal_id, &da_roles())
+        .reject(
+            &reviewer,
+            &pending.proposal_id,
+            &da_roles(),
+            Some("not ready"),
+        )
         .unwrap();
     assert_eq!(rejected.status, ProposalStatus::Rejected);
+    assert_eq!(rejected.close_kind.as_deref(), Some("rejected"));
+    assert_eq!(rejected.closed_by.as_deref(), Some("reviewer-1"));
+    assert_eq!(rejected.close_reason.as_deref(), Some("not ready"));
     assert_eq!(production_count(&store, &proposer), before);
 
     let own = pending_high_risk(&engine, &proposer);
-    let withdrawn = engine.reject(&proposer, &own.proposal_id, &[]).unwrap();
-    assert_eq!(withdrawn.status, ProposalStatus::Rejected);
+    let withdrawn = engine
+        .reject(&proposer, &own.proposal_id, &[], None)
+        .unwrap();
+    assert_eq!(withdrawn.status, ProposalStatus::Withdrawn);
+    assert_eq!(withdrawn.closed_by.as_deref(), Some("agent-1"));
     assert_eq!(production_count(&store, &proposer), before);
+}
+
+#[test]
+fn withdrawing_an_approved_proposal_keeps_the_approver() {
+    let proposer = claims("tenant-a", "agent-1");
+    let reviewer = claims("tenant-a", "reviewer-1");
+    let (engine, store) = engine_with_seed(&proposer);
+    let before = production_count(&store, &proposer);
+    let pending = pending_high_risk(&engine, &proposer);
+    let approved = engine
+        .approve(&reviewer, &pending.proposal_id, &da_roles())
+        .unwrap();
+    assert_eq!(approved.decided_by.as_deref(), Some("reviewer-1"));
+    let withdrawn = engine
+        .reject(&proposer, &pending.proposal_id, &[], None)
+        .unwrap();
+    assert_eq!(withdrawn.status, ProposalStatus::Withdrawn);
+    assert_eq!(withdrawn.decided_by.as_deref(), Some("reviewer-1"));
+    assert_eq!(withdrawn.closed_by.as_deref(), Some("agent-1"));
+    let apply = engine.apply(&proposer, &pending.proposal_id);
+    assert!(matches!(apply, Err(PreviewError::Conflict(_))));
+    assert_eq!(production_count(&store, &proposer), before);
+    let after = engine.get(&proposer, &pending.proposal_id).unwrap();
+    assert_eq!(after.status, ProposalStatus::Withdrawn);
 }
 
 #[test]

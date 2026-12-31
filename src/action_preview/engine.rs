@@ -38,6 +38,8 @@ pub(crate) fn fail_next_audit_for_test() {
     FAIL_NEXT_AUDIT.with(|flag| flag.set(true));
 }
 
+/// Process-local proposal locks. They do not coordinate writers that share a
+/// store from another process.
 static SCOPE_LOCKS: Lazy<DashMap<String, Arc<Mutex<()>>>> = Lazy::new(DashMap::new);
 
 /// Claims-scoped engine over a shared Oxigraph store.
@@ -171,6 +173,10 @@ impl ActionPreviewEngine {
             created_at: now,
             decided_at: None,
             decided_by: None,
+            closed_by: None,
+            closed_at: None,
+            close_kind: None,
+            close_reason: None,
             branch_graph: branch,
             base_fingerprint: graph::fingerprint_subjects(&before, &change_set.touched_subjects()),
             statements: built
@@ -267,6 +273,7 @@ impl ActionPreviewEngine {
         claims: &IsolationClaims,
         proposal_id: &str,
         roles: &[String],
+        reason: Option<&str>,
     ) -> Result<ProposalRecord, PreviewError> {
         let lock = scope_mutex(claims);
         let _guard = lock.lock();
@@ -281,12 +288,23 @@ impl ActionPreviewEngine {
             )));
         }
         require_reject_authority(&record, claims, roles)?;
+        let withdrawn = record.actor_id == claims.actor_id();
+        let close_kind = if withdrawn { "withdrawn" } else { "rejected" };
         let _ = graph::drop_graph(&self.store, &record.branch_graph);
-        record.status = ProposalStatus::Rejected;
-        record.decided_by = Some(claims.actor_id().to_string());
-        record.decided_at = Some(timestamp());
+        record.status = if withdrawn {
+            ProposalStatus::Withdrawn
+        } else {
+            ProposalStatus::Rejected
+        };
+        record.closed_by = Some(claims.actor_id().to_string());
+        record.closed_at = Some(timestamp());
+        record.close_kind = Some(close_kind.to_string());
+        record.close_reason = reason
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string);
         record.result_handle = view::render_preview(&record)?;
-        record.audit_id = self.audit_best_effort(claims, &record, "rejected")?;
+        record.audit_id = self.audit_best_effort(claims, &record, close_kind)?;
         self.save_proposal(claims, &record)?;
         Ok(record)
     }

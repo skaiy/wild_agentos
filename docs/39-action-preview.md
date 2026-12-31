@@ -51,13 +51,23 @@ before/after snapshot, appends a journal entry, and writes an audit record
 through the existing action-audit provenance path. If bookkeeping fails after
 the production write, the engine applies the inverse change set so production
 does not keep a half-recorded apply. Apply, approve, and revert fail closed
-if the audit record cannot be written. Preview and reject still log a
-provenance write failure and continue.
+if the audit record cannot be written. Preview writes still log a provenance
+failure and continue. Reject and withdraw audit writes are best-effort: a
+provenance failure is logged and the close still succeeds.
 
-Reject drops the branch and leaves production unchanged. The proposing actor
-may withdraw their own proposal. A different actor may reject only with the
-`DA` role. Any other same-scope caller receives HTTP 403 and the proposal
-stays unchanged.
+The proposing actor may withdraw their own proposal, including one that is
+already `Approved` and not yet applied. That close is recorded as
+`withdrawn`. A different actor may reject only with the `DA` role, including
+an `Approved` proposal that has not been applied. That close is recorded as
+`rejected`. `/reject` remains the route for both actions. An optional JSON
+body may include a `reason` string. An empty body stays valid for older
+clients. Any other same-scope caller receives HTTP 403 and the proposal
+stays unchanged. Closing drops the branch and leaves production unchanged.
+The original approver stays in `decided_by`. The closer is stored in
+`closed_by`. After a withdraw or reject, apply returns HTTP 409.
+
+Proposal locks are held inside one process. They do not coordinate writers
+that share the same store from another process.
 
 Revert applies the inverse change set only when the touched objects still
 match the post-apply state. Otherwise it refuses with HTTP 409. If
@@ -86,7 +96,7 @@ All routes require verified JWT isolation claims.
 | `GET` | `/api/v1/ontology/action-proposals` | List proposals in the caller's scope |
 | `GET` | `/api/v1/ontology/action-proposals/:id` | Read one proposal and its ResultHandle |
 | `POST` | `/api/v1/ontology/action-proposals/:id/approve` | Approve; requires the `DA` role and a different actor |
-| `POST` | `/api/v1/ontology/action-proposals/:id/reject` | Withdraw as the proposer, or reject as a different `DA` |
+| `POST` | `/api/v1/ontology/action-proposals/:id/reject` | Withdraw as the proposer (`withdrawn`), or reject as a different `DA` (`rejected`) |
 | `POST` | `/api/v1/ontology/action-proposals/:id/apply` | Apply a previewed or approved proposal |
 | `POST` | `/api/v1/ontology/action-proposals/:id/revert` | Revert an applied proposal |
 | `POST` | `/api/v1/ontology/action-proposals/:id/replay` | Replay a past proposal |
@@ -136,3 +146,6 @@ live server. The printed walkthrough is:
   unchanged.
 - Permission checks confirm verified claims, ontology vocabulary, and known
   object types. They are not a full per-object access-control list.
+- Proposal locks are in-process only. They do not cover a store shared by
+  more than one process.
+- Reject and withdraw audit writes are best-effort.

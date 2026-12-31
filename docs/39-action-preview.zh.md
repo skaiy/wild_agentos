@@ -43,10 +43,17 @@ actor 就不能自行批准；在另一位持有 `DA` 角色的主体批准之�
 
 落地把已保存的变更集一次性写入生产图，记录落地前后快照，追加日志，并通过现有动作审计
 溯源路径写入审计记录。若生产写入之后的记账失败，引擎会写入反向变更集，避免留下只写了一半
-的落地。落地、审批和回滚在审计记录无法写入时失败关闭。预览和拒绝仍会记录溯源写入失败并继续。
+的落地。落地、审批和回滚在审计记录无法写入时失败关闭。预览写入失败仍会记录并继续。拒绝和撤回
+的审计是尽力写入：溯源失败只记日志，关闭仍然成功。
 
-拒绝会丢弃分支，生产图保持不变。提出该提案的 actor 可以撤回自己的提案。其他 actor 只有持有
-`DA` 角色时才能拒绝。同一作用域内的其他调用方会收到 HTTP 403，提案保持不变。
+提出该提案的 actor 可以撤回自己的提案，包括已经 `Approved` 但尚未落地的提案。这次关闭记为
+`withdrawn`。其他 actor 只有持有 `DA` 角色时才能驳回，包括已批准但尚未落地的提案。这次关闭
+记为 `rejected`。`/reject` 继续作为这两种操作的路由。可选 JSON 正文可以带 `reason` 文本。
+空正文对旧客户端仍然有效。同一作用域内的其他调用方会收到 HTTP 403，提案保持不变。关闭会丢弃
+分支，生产图保持不变。原来的批准人留在 `decided_by`。关闭操作人另存在 `closed_by`。撤回或
+驳回之后再 apply 返回 HTTP 409。
+
+提案锁只在单个进程内生效，不能协调从其他进程共享同一存储的写入方。
 
 回滚仅在被改对象仍与落地后状态一致时写入反向变更集。否则以 HTTP 409 拒绝。若反向写入之后
 的记账或审计失败，引擎会恢复落地后的生产状态。提案和日志记录在一次图更新中替换，失败写入
@@ -70,7 +77,7 @@ actor 就不能自行批准；在另一位持有 `DA` 角色的主体批准之�
 | `GET` | `/api/v1/ontology/action-proposals` | 列出调用方作用域内的提案 |
 | `GET` | `/api/v1/ontology/action-proposals/:id` | 读取一条提案及其 ResultHandle |
 | `POST` | `/api/v1/ontology/action-proposals/:id/approve` | 审批；要求 `DA` 角色且审批人与提出者不同 |
-| `POST` | `/api/v1/ontology/action-proposals/:id/reject` | 提出者可撤回；其他拒绝者须为持有 `DA` 的不同 actor |
+| `POST` | `/api/v1/ontology/action-proposals/:id/reject` | 提出者撤回记为 `withdrawn`；另一位 `DA` 驳回记为 `rejected` |
 | `POST` | `/api/v1/ontology/action-proposals/:id/apply` | 落地一条已预览或已批准提案 |
 | `POST` | `/api/v1/ontology/action-proposals/:id/revert` | 回滚一条已落地提案 |
 | `POST` | `/api/v1/ontology/action-proposals/:id/replay` | 重放一条过去的提案 |
@@ -107,3 +114,5 @@ actor 就不能自行批准；在另一位持有 `DA` 角色的主体批准之�
 - 重放用已保存语句对照落地前快照，不会重新铸造生成标识。
 - 原有的 `POST /api/v1/ontology/actions/:id/invoke` 仍然可用，行为不变。
 - 权限检查确认已验证声明、本体词汇和已知对象类型，还不是完整的逐对象访问控制列表。
+- 提案锁只在进程内生效，不覆盖多进程共享存储。
+- 拒绝和撤回的审计是尽力写入。

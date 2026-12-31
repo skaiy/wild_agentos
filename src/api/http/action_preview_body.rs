@@ -42,6 +42,22 @@ fn too_large() -> Box<Response> {
     )
 }
 
+const MAX_REASON_CHARS: usize = 512;
+
+/// Parse an optional reject body after the caller has already passed the claims gate.
+/// An empty object is accepted. Unknown fields and duplicate keys are rejected.
+pub(super) fn parse_reject_reason(body: &[u8]) -> Result<Option<String>, Box<Response>> {
+    if body.len() > BODY_MAX_BYTES {
+        return Err(too_large());
+    }
+    let text = std::str::from_utf8(body).map_err(|_| invalid_json())?;
+    if text.starts_with('\u{feff}') {
+        return Err(invalid_json());
+    }
+    let mut cursor = JsonCursor::new(text);
+    cursor.parse_reject_object().map_err(|_| invalid_json())
+}
+
 /// Parse a proposal body after the caller has already passed the claims gate.
 pub(super) fn parse_propose_request(body: &[u8]) -> Result<ProposeRequest, Box<Response>> {
     if body.len() > BODY_MAX_BYTES {
@@ -113,6 +129,51 @@ impl<'a> JsonCursor<'a> {
         } else {
             false
         }
+    }
+
+    fn parse_reject_object(&mut self) -> Result<Option<String>, ()> {
+        self.skip_ws();
+        if !self.eat('{') {
+            return Err(());
+        }
+        self.skip_ws();
+        let mut reason = None;
+        let mut seen = std::collections::BTreeSet::new();
+        if !self.eat('}') {
+            loop {
+                self.skip_ws();
+                let key = self.parse_string()?;
+                if !seen.insert(key.clone()) {
+                    return Err(());
+                }
+                self.skip_ws();
+                if !self.eat(':') {
+                    return Err(());
+                }
+                match key.as_str() {
+                    "reason" => {
+                        let value = self.parse_string_value()?;
+                        if value.chars().count() > MAX_REASON_CHARS {
+                            return Err(());
+                        }
+                        reason = Some(value);
+                    }
+                    _ => return Err(()),
+                }
+                self.skip_ws();
+                if self.eat('}') {
+                    break;
+                }
+                if !self.eat(',') {
+                    return Err(());
+                }
+            }
+        }
+        self.skip_ws();
+        if !self.done() {
+            return Err(());
+        }
+        Ok(reason)
     }
 
     fn parse_propose_object(&mut self) -> Result<ProposeRequest, ()> {
@@ -435,5 +496,16 @@ mod tests {
         }
         too_many.push_str("}}");
         assert!(parse_propose_request(too_many.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn parses_an_optional_reject_reason_and_rejects_duplicate_keys() {
+        assert_eq!(parse_reject_reason(br#"{}"#).unwrap(), None);
+        assert_eq!(
+            parse_reject_reason(br#"{"reason":"scope changed"}"#).unwrap(),
+            Some("scope changed".into())
+        );
+        assert!(parse_reject_reason(br#"{"reason":"a","reason":"b"}"#).is_err());
+        assert!(parse_reject_reason(br#"{"extra":true}"#).is_err());
     }
 }
