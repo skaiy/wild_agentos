@@ -266,6 +266,7 @@ impl ActionPreviewEngine {
         &self,
         claims: &IsolationClaims,
         proposal_id: &str,
+        roles: &[String],
     ) -> Result<ProposalRecord, PreviewError> {
         let lock = scope_mutex(claims);
         let _guard = lock.lock();
@@ -279,6 +280,7 @@ impl ActionPreviewEngine {
                 proposal_id
             )));
         }
+        require_reject_authority(&record, claims, roles)?;
         let _ = graph::drop_graph(&self.store, &record.branch_graph);
         record.status = ProposalStatus::Rejected;
         record.decided_by = Some(claims.actor_id().to_string());
@@ -729,6 +731,22 @@ fn require_approver_role(roles: &[String]) -> Result<(), PreviewError> {
             "approval requires the DA role".into(),
         ))
     }
+}
+
+fn require_reject_authority(
+    record: &ProposalRecord,
+    claims: &IsolationClaims,
+    roles: &[String],
+) -> Result<(), PreviewError> {
+    if record.actor_id == claims.actor_id() {
+        return Ok(());
+    }
+    if roles.iter().any(|role| role == APPROVER_ROLE) {
+        return Ok(());
+    }
+    Err(PreviewError::Forbidden(
+        "rejecting another actor's proposal requires the DA role".into(),
+    ))
 }
 
 fn scope_mutex(claims: &IsolationClaims) -> Arc<Mutex<()>> {

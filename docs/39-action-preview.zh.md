@@ -45,7 +45,8 @@ actor 就不能自行批准；在另一位持有 `DA` 角色的主体批准之�
 溯源路径写入审计记录。若生产写入之后的记账失败，引擎会写入反向变更集，避免留下只写了一半
 的落地。落地、审批和回滚在审计记录无法写入时失败关闭。预览和拒绝仍会记录溯源写入失败并继续。
 
-拒绝会丢弃分支，生产图保持不变。
+拒绝会丢弃分支，生产图保持不变。提出该提案的 actor 可以撤回自己的提案。其他 actor 只有持有
+`DA` 角色时才能拒绝。同一作用域内的其他调用方会收到 HTTP 403，提案保持不变。
 
 回滚仅在被改对象仍与落地后状态一致时写入反向变更集。否则以 HTTP 409 拒绝。若反向写入之后
 的记账或审计失败，引擎会恢复落地后的生产状态。提案和日志记录在一次图更新中替换，失败写入
@@ -69,7 +70,7 @@ actor 就不能自行批准；在另一位持有 `DA` 角色的主体批准之�
 | `GET` | `/api/v1/ontology/action-proposals` | 列出调用方作用域内的提案 |
 | `GET` | `/api/v1/ontology/action-proposals/:id` | 读取一条提案及其 ResultHandle |
 | `POST` | `/api/v1/ontology/action-proposals/:id/approve` | 审批；要求 `DA` 角色且审批人与提出者不同 |
-| `POST` | `/api/v1/ontology/action-proposals/:id/reject` | 拒绝并丢弃分支 |
+| `POST` | `/api/v1/ontology/action-proposals/:id/reject` | 提出者可撤回；其他拒绝者须为持有 `DA` 的不同 actor |
 | `POST` | `/api/v1/ontology/action-proposals/:id/apply` | 落地一条已预览或已批准提案 |
 | `POST` | `/api/v1/ontology/action-proposals/:id/revert` | 回滚一条已落地提案 |
 | `POST` | `/api/v1/ontology/action-proposals/:id/replay` | 重放一条过去的提案 |

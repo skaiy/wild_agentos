@@ -6,7 +6,7 @@ use serde_json::json;
 use super::engine::ActionPreviewEngine;
 use super::error::PreviewError;
 use super::graph;
-use super::types::{ApplyPolicy, ProposalStatus, ProposeRequest};
+use super::types::{ApplyPolicy, ProposalRecord, ProposalStatus, ProposeRequest};
 use super::view::{ViewNode, COMPONENT_WHITELIST};
 use crate::isolation::IsolationClaims;
 use crate::knowledge_graph::provenance::prov_graph_iri_for_claims;
@@ -543,11 +543,56 @@ fn reject_drops_the_branch_and_leaves_production_unchanged() {
             },
         )
         .unwrap();
-    let rejected = engine.reject(&actor, &preview.proposal_id).unwrap();
+    let rejected = engine.reject(&actor, &preview.proposal_id, &[]).unwrap();
     assert_eq!(rejected.status, ProposalStatus::Rejected);
     assert_eq!(production_count(&store, &actor), before);
     let branch = graph::list_triples(&store, &preview.branch_graph).unwrap();
     assert!(branch.is_empty());
+}
+
+fn pending_high_risk(engine: &ActionPreviewEngine, proposer: &IsolationClaims) -> ProposalRecord {
+    engine
+        .propose(
+            proposer,
+            ProposeRequest {
+                action_id: "MarkRecall".into(),
+                target: None,
+                params: json!({"model_id": "M-001", "recall_reason": "cell batch drift"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::PreviewOnly,
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn reject_requires_the_proposer_or_a_different_da() {
+    let proposer = claims("tenant-a", "agent-1");
+    let other = claims("tenant-a", "agent-2");
+    let reviewer = claims("tenant-a", "reviewer-1");
+    let (engine, store) = engine_with_seed(&proposer);
+    let before = production_count(&store, &proposer);
+
+    let pending = pending_high_risk(&engine, &proposer);
+    assert_eq!(pending.status, ProposalStatus::PendingApproval);
+    let unauthorized = engine.reject(&other, &pending.proposal_id, &[]);
+    assert!(matches!(unauthorized, Err(PreviewError::Forbidden(_))));
+    let unchanged = engine.get(&proposer, &pending.proposal_id).unwrap();
+    assert_eq!(unchanged.status, ProposalStatus::PendingApproval);
+    assert_eq!(production_count(&store, &proposer), before);
+
+    let rejected = engine
+        .reject(&reviewer, &pending.proposal_id, &da_roles())
+        .unwrap();
+    assert_eq!(rejected.status, ProposalStatus::Rejected);
+    assert_eq!(production_count(&store, &proposer), before);
+
+    let own = pending_high_risk(&engine, &proposer);
+    let withdrawn = engine.reject(&proposer, &own.proposal_id, &[]).unwrap();
+    assert_eq!(withdrawn.status, ProposalStatus::Rejected);
+    assert_eq!(production_count(&store, &proposer), before);
 }
 
 #[test]

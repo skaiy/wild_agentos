@@ -172,7 +172,7 @@ async fn decide(
     let result = if approve {
         engine.approve(claims, &proposal_id, &identity.roles)
     } else {
-        engine.reject(claims, &proposal_id)
+        engine.reject(claims, &proposal_id, &identity.roles)
     };
     match result {
         Ok(record) => {

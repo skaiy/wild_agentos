@@ -54,7 +54,10 @@ does not keep a half-recorded apply. Apply, approve, and revert fail closed
 if the audit record cannot be written. Preview and reject still log a
 provenance write failure and continue.
 
-Reject drops the branch and leaves production unchanged.
+Reject drops the branch and leaves production unchanged. The proposing actor
+may withdraw their own proposal. A different actor may reject only with the
+`DA` role. Any other same-scope caller receives HTTP 403 and the proposal
+stays unchanged.
 
 Revert applies the inverse change set only when the touched objects still
 match the post-apply state. Otherwise it refuses with HTTP 409. If
@@ -83,7 +86,7 @@ All routes require verified JWT isolation claims.
 | `GET` | `/api/v1/ontology/action-proposals` | List proposals in the caller's scope |
 | `GET` | `/api/v1/ontology/action-proposals/:id` | Read one proposal and its ResultHandle |
 | `POST` | `/api/v1/ontology/action-proposals/:id/approve` | Approve; requires the `DA` role and a different actor |
-| `POST` | `/api/v1/ontology/action-proposals/:id/reject` | Reject and drop the branch |
+| `POST` | `/api/v1/ontology/action-proposals/:id/reject` | Withdraw as the proposer, or reject as a different `DA` |
 | `POST` | `/api/v1/ontology/action-proposals/:id/apply` | Apply a previewed or approved proposal |
 | `POST` | `/api/v1/ontology/action-proposals/:id/revert` | Revert an applied proposal |
 | `POST` | `/api/v1/ontology/action-proposals/:id/replay` | Replay a past proposal |
