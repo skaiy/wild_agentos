@@ -1,0 +1,119 @@
+# 34. Ontology model
+
+> *A Chinese version is available in [34-ontology-model.zh.md](34-ontology-model.zh.md).*
+
+This document compares the Wild AgentOS (WAO) ontology model with a Foundry-style
+ontology and records what this milestone implements. It sits beside
+[Knowledge Graph](07-knowledge-graph.md),
+[Ontology Action data sandbox](15-ontology-action-sandbox.md),
+[Ontology KE pipeline](21-ontology-knowledge-engineering-pipeline.md), and
+[Ontology accountability](27-ontology-accountability.md).
+
+The public types live in `src/knowledge_graph/ontology_layer.rs` and
+`src/knowledge_graph/ontology_schema.rs`. Ontology branches and proposals are
+out of scope here.
+
+## Gap matrix
+
+| Concept | Foundry-style expectation | WAO before this change | This milestone |
+|---|---|---|---|
+| Object types | Schema for a real-world entity, primary key, title, properties | `ObjectType` with properties, primary key, title | Unchanged shape; optional `implements` and `shared_properties` |
+| Link types | Directed links with cardinality, including many-to-many | `LinkType` with `one_to_one` / `one_to_many` / `many_to_one` / `many_to_many` | Same; schema validation rejects unknown endpoints |
+| Properties | Named typed fields, required flags, enums | `PropertySpec` with base types and enums | Optional `value_type`, `shared_property`, `struct_type` |
+| Shared properties | One property definition reused on many object types | Not modeled | `SharedProperty` on the ontology; object types import by id |
+| Value types | Reusable constrained wrappers around a base type | Enums only, no min/max/pattern | `ValueType` with min/max, length, pattern, allowed values |
+| Structs | One property holding several typed fields | Not modeled | `StructType`; nested structs rejected |
+| Interfaces | Polymorphic contracts; object types implement them | Not modeled | `InterfaceType` with `extends`; implementers must match properties |
+| Action types | Parameters, rules, submission criteria, side effects | Parameters, free-text preconditions, side effects, guardrails | Structured `submission_criteria` checked before invoke |
+| Functions | Executable ontology logic | Declarative `FunctionDef` with an expression string | Unchanged; expressions are still not executed here |
+| Ontology permissions | Resource and instance permissioning | Isolation claims on runtime graphs; type CRUD requires JWT claims | Schema validation does not replace isolation; see remaining gaps |
+| Pack / schema load | Invalid ontology fails with a field-level error | Example pack checked anchors and SHACL only | Optional `ontology/schema.json` is parsed and validated on pack load |
+| Branching / proposals | Ontology branches and proposal review | Not in this line | Left to the branches/proposals work |
+
+## What is implemented
+
+### Typed schema validation
+
+`validate_ontology` checks duplicate ids, unknown value-type / struct / interface /
+shared-property references, interface implementation, action `applies_to`,
+function `applies_to`, and submission-criteria shape. Failures return a path,
+a stable code, and a sentence that names the field to fix.
+
+Legacy JSON that omits the new collections still deserializes. Empty lists are
+the default.
+
+### Value types and instance checks
+
+A value type wraps `string`, `text`, `integer`, `number`, `boolean`, `date_time`,
+or `enum` and may add:
+
+- numeric `min` / `max`
+- string `min_length` / `max_length`
+- a regular-expression `pattern`
+- `allowed_values`
+
+`validate_object_instance` checks required properties, base types, enums, value
+types, and struct fields.
+
+### Shared properties, structs, interfaces
+
+- Shared properties store metadata once. Object types list shared-property ids.
+- Structs group fields. A struct field cannot itself be a struct.
+- Interfaces declare properties. An object type lists `implements`. The
+  implementer must provide each interface property with the same base type, and
+  required interface properties must be required on the object type.
+
+### Action submission criteria
+
+An action type may declare `submission_criteria`:
+
+- `param` comparisons: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `matches`, `in`,
+  `is_empty`, `is_not_empty`
+- `all`, `any`, and `not` combinators
+- a `failure_message` shown when the criterion fails
+
+`POST /api/v1/ontology/actions/:id/invoke` evaluates these criteria, and any
+parameter value types, **before** the executable-action check, dry-run SPARQL,
+or staging writes. The seeded `UpdateBatterySoh` action requires `soh` between
+0 and 100. A submission that fails those checks returns HTTP 400 even when the
+action is not yet executable.
+
+Free-text `preconditions` remain descriptive. Runtime object-existence checks
+stay in the existing action handlers.
+
+### Pack load
+
+The EV-repair example pack adds `ontology/schema.json` and
+`package.ontology_schema`. The pack gate:
+
+1. Validates the seeded `ev-repair` ontology.
+2. If `package.ontology_schema` is present, parses that JSON as an
+   `OntologyDefinition` and rejects the pack with the schema error text.
+3. Keeps the existing anchor, SHACL, Skill, and golden-fixture checks.
+
+Packs that omit `ontology_schema` still load. The showcase pack includes the
+file so the new model is visible in CI.
+
+## Compatibility
+
+- Existing object, link, action, and function JSON remains valid.
+- Existing knowledge-pack v1 manifests remain valid when they omit
+  `ontology_schema`.
+- `GET /api/v1/ontology/types` adds `value_types`, `shared_properties`,
+  `interfaces`, and `structs`. Older clients that ignore unknown fields keep
+  working.
+- Stored meta snapshots without the new domain predicates load as empty lists.
+
+## Remaining gaps
+
+- Functions are still declarations; there is no isolated function runtime.
+- Ontology resource permissions are not a Foundry-style project/role model.
+  Runtime data access continues to use verified isolation claims.
+- Interface link constraints and interface-targeted actions are not implemented.
+- Submission criteria currently inspect parameters only, not current-user groups
+  or live object properties.
+- Ontology branching and proposals are not part of this document's
+  implementation.
+- Graph instance writes are not yet re-validated against value types on every
+  SPARQL update; action submission and explicit instance validation are the
+  current enforcement points.

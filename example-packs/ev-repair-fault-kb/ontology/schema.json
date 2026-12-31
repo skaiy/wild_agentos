@@ -1,0 +1,396 @@
+{
+  "domain": "ev-repair",
+  "object_types": [
+    {
+      "id": "Brand",
+      "iri": "https://agentos.ontology/ev/Brand",
+      "label": "Brand",
+      "description": "Fictional vehicle brand",
+      "icon": "Building2",
+      "color": "blue",
+      "primary_key": "name",
+      "title_property": "name",
+      "properties": [
+        { "name": "name", "label": "Name", "prop_type": "string", "required": true }
+      ]
+    },
+    {
+      "id": "VehicleModel",
+      "iri": "https://agentos.ontology/ev/VehicleModel",
+      "label": "Vehicle model",
+      "description": "Fictional model under a brand",
+      "icon": "Car",
+      "color": "indigo",
+      "primary_key": "model_id",
+      "title_property": "name",
+      "properties": [
+        { "name": "model_id", "label": "Model id", "prop_type": "string", "required": true },
+        { "name": "name", "label": "Name", "prop_type": "string", "required": true }
+      ]
+    },
+    {
+      "id": "System",
+      "iri": "https://agentos.ontology/ev/System",
+      "label": "System",
+      "description": "Vehicle functional system",
+      "icon": "Cpu",
+      "color": "violet",
+      "primary_key": "system_id",
+      "title_property": "name",
+      "properties": [
+        { "name": "system_id", "label": "System id", "prop_type": "string", "required": true },
+        { "name": "name", "label": "Name", "prop_type": "string", "required": true }
+      ]
+    },
+    {
+      "id": "FaultCode",
+      "iri": "https://agentos.ontology/ev/FaultCode",
+      "label": "Fault code",
+      "description": "Diagnostic trouble code",
+      "icon": "AlertTriangle",
+      "color": "amber",
+      "primary_key": "code",
+      "title_property": "title",
+      "implements": ["Diagnosable"],
+      "properties": [
+        {
+          "name": "code",
+          "label": "Code",
+          "prop_type": "string",
+          "required": true,
+          "value_type": "FaultCodeToken"
+        },
+        { "name": "title", "label": "Title", "prop_type": "string", "required": true }
+      ]
+    },
+    {
+      "id": "SeverityLevel",
+      "iri": "https://agentos.ontology/ev/SeverityLevel",
+      "label": "Severity",
+      "description": "Fault severity",
+      "icon": "Gauge",
+      "color": "rose",
+      "primary_key": "level",
+      "title_property": "level",
+      "properties": [
+        {
+          "name": "level",
+          "label": "Level",
+          "prop_type": "enum",
+          "required": true,
+          "enum_values": ["info", "minor", "warning", "severe", "critical"]
+        }
+      ]
+    },
+    {
+      "id": "Cause",
+      "iri": "https://agentos.ontology/ev/Cause",
+      "label": "Cause",
+      "description": "Likely cause",
+      "icon": "Search",
+      "color": "orange",
+      "primary_key": "cause_id",
+      "title_property": "description",
+      "properties": [
+        { "name": "cause_id", "label": "Cause id", "prop_type": "string", "required": true },
+        { "name": "description", "label": "Description", "prop_type": "text", "required": true }
+      ]
+    },
+    {
+      "id": "DiagnosticStep",
+      "iri": "https://agentos.ontology/ev/DiagnosticStep",
+      "label": "Diagnostic step",
+      "description": "Troubleshooting step",
+      "icon": "ListChecks",
+      "color": "cyan",
+      "primary_key": "step_id",
+      "title_property": "instruction",
+      "properties": [
+        { "name": "step_id", "label": "Step id", "prop_type": "string", "required": true },
+        { "name": "instruction", "label": "Instruction", "prop_type": "text", "required": true }
+      ]
+    },
+    {
+      "id": "HandlingMeasure",
+      "iri": "https://agentos.ontology/ev/HandlingMeasure",
+      "label": "Handling measure",
+      "description": "Recommended action",
+      "icon": "Wrench",
+      "color": "emerald",
+      "primary_key": "measure_id",
+      "title_property": "title",
+      "properties": [
+        { "name": "measure_id", "label": "Measure id", "prop_type": "string", "required": true },
+        { "name": "title", "label": "Title", "prop_type": "string", "required": true }
+      ]
+    },
+    {
+      "id": "FAQ",
+      "iri": "https://agentos.ontology/ev/FAQ",
+      "label": "FAQ",
+      "description": "Frequently asked question",
+      "icon": "MessageCircleQuestion",
+      "color": "teal",
+      "primary_key": "faq_id",
+      "title_property": "question",
+      "properties": [
+        { "name": "faq_id", "label": "FAQ id", "prop_type": "string", "required": true },
+        { "name": "question", "label": "Question", "prop_type": "text", "required": true }
+      ]
+    },
+    {
+      "id": "DataSource",
+      "iri": "https://agentos.ontology/ev/DataSource",
+      "label": "Data source",
+      "description": "Provenance of a knowledge fact",
+      "icon": "Database",
+      "color": "zinc",
+      "primary_key": "source_id",
+      "title_property": "name",
+      "shared_properties": ["captured_at"],
+      "properties": [
+        { "name": "source_id", "label": "Source id", "prop_type": "string", "required": true },
+        { "name": "name", "label": "Name", "prop_type": "string", "required": true }
+      ]
+    },
+    {
+      "id": "Battery",
+      "iri": "https://agentos.ontology/ev/Battery",
+      "label": "Battery",
+      "description": "Traction battery",
+      "icon": "BatteryCharging",
+      "color": "green",
+      "primary_key": "battery_id",
+      "title_property": "battery_id",
+      "kind": "business",
+      "properties": [
+        { "name": "battery_id", "label": "Battery id", "prop_type": "string", "required": true },
+        {
+          "name": "soh",
+          "label": "SOH percent",
+          "prop_type": "number",
+          "value_type": "SohPercent"
+        }
+      ]
+    },
+    {
+      "id": "CostReference",
+      "iri": "https://agentos.ontology/ev/CostReference",
+      "label": "Cost reference",
+      "description": "Repair cost range",
+      "icon": "Banknote",
+      "color": "lime",
+      "primary_key": "cost_id",
+      "title_property": "item",
+      "properties": [
+        { "name": "cost_id", "label": "Cost id", "prop_type": "string", "required": true },
+        { "name": "item", "label": "Item", "prop_type": "string", "required": true },
+        {
+          "name": "range",
+          "label": "Cost range",
+          "prop_type": "string",
+          "struct_type": "CostRange"
+        }
+      ]
+    }
+  ],
+  "link_types": [
+    {
+      "id": "hasModel",
+      "iri": "https://agentos.ontology/ev/hasModel",
+      "label": "has model",
+      "description": "Brand to model",
+      "source": "Brand",
+      "target": "VehicleModel",
+      "cardinality": "one_to_many"
+    },
+    {
+      "id": "hasSystem",
+      "iri": "https://agentos.ontology/ev/hasSystem",
+      "label": "has system",
+      "description": "Model to system",
+      "source": "VehicleModel",
+      "target": "System",
+      "cardinality": "one_to_many"
+    },
+    {
+      "id": "affectsSystem",
+      "iri": "https://agentos.ontology/ev/affectsSystem",
+      "label": "affects system",
+      "description": "Fault to system",
+      "source": "FaultCode",
+      "target": "System",
+      "cardinality": "many_to_many"
+    },
+    {
+      "id": "hasSeverity",
+      "iri": "https://agentos.ontology/ev/hasSeverity",
+      "label": "has severity",
+      "description": "Fault to severity",
+      "source": "FaultCode",
+      "target": "SeverityLevel",
+      "cardinality": "many_to_one"
+    },
+    {
+      "id": "hasCause",
+      "iri": "https://agentos.ontology/ev/hasCause",
+      "label": "has cause",
+      "description": "Fault to cause",
+      "source": "FaultCode",
+      "target": "Cause",
+      "cardinality": "one_to_many"
+    },
+    {
+      "id": "hasDiagnosticStep",
+      "iri": "https://agentos.ontology/ev/hasDiagnosticStep",
+      "label": "has diagnostic step",
+      "description": "Fault to step",
+      "source": "FaultCode",
+      "target": "DiagnosticStep",
+      "cardinality": "one_to_many"
+    },
+    {
+      "id": "recommends",
+      "iri": "https://agentos.ontology/ev/recommends",
+      "label": "recommends",
+      "description": "Fault to measure",
+      "source": "FaultCode",
+      "target": "HandlingMeasure",
+      "cardinality": "one_to_many"
+    },
+    {
+      "id": "relatedFaq",
+      "iri": "https://agentos.ontology/ev/relatedFaq",
+      "label": "related FAQ",
+      "description": "Fault to FAQ",
+      "source": "FaultCode",
+      "target": "FAQ",
+      "cardinality": "one_to_many"
+    },
+    {
+      "id": "sourcedFrom",
+      "iri": "https://agentos.ontology/ev/sourcedFrom",
+      "label": "sourced from",
+      "description": "Fact to source",
+      "source": "FaultCode",
+      "target": "DataSource",
+      "cardinality": "many_to_one"
+    }
+  ],
+  "action_types": [
+    {
+      "id": "UpdateBatterySoh",
+      "iri": "https://agentos.ontology/ev/action/UpdateBatterySoh",
+      "label": "Update battery SOH",
+      "description": "Write back a measured state-of-health percentage.",
+      "applies_to": "Battery",
+      "parameters": [
+        {
+          "name": "battery_id",
+          "label": "Battery id",
+          "prop_type": "string",
+          "required": true
+        },
+        {
+          "name": "soh",
+          "label": "SOH percent",
+          "prop_type": "number",
+          "required": true,
+          "value_type": "SohPercent"
+        }
+      ],
+      "preconditions": ["Battery object exists"],
+      "side_effects": [
+        {
+          "kind": "update_property",
+          "target_object_type": "Battery",
+          "description": "Update Battery.soh"
+        }
+      ],
+      "icon": "BatteryCharging",
+      "submission_criteria": [
+        {
+          "kind": "all",
+          "failure_message": "SOH must be between 0 and 100",
+          "criteria": [
+            {
+              "kind": "param",
+              "param": "soh",
+              "op": "gte",
+              "value": 0,
+              "failure_message": "SOH must be at least 0"
+            },
+            {
+              "kind": "param",
+              "param": "soh",
+              "op": "lte",
+              "value": 100,
+              "failure_message": "SOH must be at most 100"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "functions": [],
+  "value_types": [
+    {
+      "id": "SohPercent",
+      "label": "SOH percent",
+      "description": "Battery state of health from 0 to 100.",
+      "base_type": "number",
+      "constraints": { "min": 0, "max": 100 }
+    },
+    {
+      "id": "FaultCodeToken",
+      "label": "Fault code token",
+      "description": "Non-empty fault-code identifier.",
+      "base_type": "string",
+      "constraints": {
+        "min_length": 1,
+        "max_length": 32,
+        "pattern": "^[A-Za-z0-9:_-]+$"
+      }
+    }
+  ],
+  "shared_properties": [
+    {
+      "id": "captured_at",
+      "spec": {
+        "name": "captured_at",
+        "label": "Captured at",
+        "prop_type": "date_time"
+      }
+    }
+  ],
+  "interfaces": [
+    {
+      "id": "Diagnosable",
+      "iri": "https://agentos.ontology/ev/interface/Diagnosable",
+      "label": "Diagnosable",
+      "description": "Objects that carry a fault code and title.",
+      "properties": [
+        {
+          "name": "code",
+          "label": "Code",
+          "prop_type": "string",
+          "required": true,
+          "value_type": "FaultCodeToken"
+        },
+        { "name": "title", "label": "Title", "prop_type": "string", "required": true }
+      ]
+    }
+  ],
+  "structs": [
+    {
+      "id": "CostRange",
+      "label": "Cost range",
+      "description": "Minimum price, maximum price, and currency.",
+      "fields": [
+        { "name": "min_price", "label": "Min price", "prop_type": "number", "required": true },
+        { "name": "max_price", "label": "Max price", "prop_type": "number", "required": true },
+        { "name": "currency", "label": "Currency", "prop_type": "string" }
+      ]
+    }
+  ]
+}

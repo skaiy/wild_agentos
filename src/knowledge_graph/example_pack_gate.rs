@@ -96,6 +96,7 @@ struct KnowledgePackManifest {
     named_graph: String,
     vector_namespace: String,
     ontology_anchors: String,
+    ontology_schema: Option<String>,
     shacl_shapes: String,
     sample_data: String,
     skills_dir: String,
@@ -252,6 +253,8 @@ pub fn run_knowledge_pack_gate(pack_dir: &Path) -> Result<KnowledgePackGateRepor
     }
 
     verify_isolation_namespace_targets(&manifest)?;
+    verify_seed_ontology_schema()?;
+    verify_pack_ontology_schema(pack_dir, &manifest)?;
     let ontology_anchors_ok = verify_ontology_anchors(pack_dir, &manifest)?;
     let shacl_outcome = if golden_input.validate_shacl {
         let conforms = verify_shacl_sample(pack_dir, &manifest)?;
@@ -371,6 +374,7 @@ fn load_pack_manifest(pack_dir: &Path) -> Result<KnowledgePackManifest, String> 
         named_graph: field(&values, "spec.named_graph")?,
         vector_namespace: field(&values, "spec.vector_namespace")?,
         ontology_anchors: field(&values, "package.ontology_anchors")?,
+        ontology_schema: values.get("package.ontology_schema").cloned(),
         shacl_shapes: field(&values, "package.shacl_shapes")?,
         sample_data: field(&values, "package.sample_data")?,
         skills_dir: field(&values, "package.skills_dir")?,
@@ -385,6 +389,43 @@ fn load_pack_manifest(pack_dir: &Path) -> Result<KnowledgePackManifest, String> 
 fn load_golden_input(path: &Path) -> Result<GoldenInputContract, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("golden input unreadable: {e}"))?;
     serde_json::from_slice(&bytes).map_err(|e| format!("golden input invalid JSON: {e}"))
+}
+
+fn verify_seed_ontology_schema() -> Result<(), String> {
+    let report = crate::knowledge_graph::ontology_schema::validate_ontology(&ev_repair_ontology());
+    if report.valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "seeded ontology failed schema validation:\n{}",
+            report.error_message()
+        ))
+    }
+}
+
+fn verify_pack_ontology_schema(
+    pack_dir: &Path,
+    manifest: &KnowledgePackManifest,
+) -> Result<(), String> {
+    let Some(schema_rel) = manifest.ontology_schema.as_deref() else {
+        return Ok(());
+    };
+    let path = resolve_contained_pack_path(pack_dir, schema_rel)?;
+    let json = std::fs::read_to_string(&path).map_err(|e| {
+        format!(
+            "ontology schema `{}` unreadable: {e}. Provide a readable JSON OntologyDefinition.",
+            schema_rel
+        )
+    })?;
+    let def = crate::knowledge_graph::ontology_schema::parse_and_validate_ontology(&json)
+        .map_err(|e| format!("ontology schema `{}` failed validation:\n{e}", schema_rel))?;
+    if def.domain != manifest.domain {
+        return Err(format!(
+            "ontology schema domain `{}` does not match pack domain `{}`",
+            def.domain, manifest.domain
+        ));
+    }
+    Ok(())
 }
 
 fn verify_ontology_anchors(
@@ -1082,5 +1123,65 @@ package:
         .unwrap();
         let err = run_knowledge_pack_gate(&root).unwrap_err();
         assert!(err.contains("isolation_verified"), "got: {err}");
+    }
+
+    #[test]
+    fn knowledge_pack_gate_rejects_invalid_ontology_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("bad-schema");
+        write_minimal_showcase_pack(&root, ShowcasePackOverrides::default()).unwrap();
+        std::fs::create_dir_all(root.join("ontology")).unwrap();
+        std::fs::write(
+            root.join("ontology/schema.json"),
+            r#"{
+              "domain": "ev-repair",
+              "object_types": [],
+              "link_types": [],
+              "action_types": [],
+              "functions": [],
+              "value_types": [{
+                "id": "Broken",
+                "label": "Broken",
+                "base_type": "number",
+                "constraints": { "min": 10, "max": 1 }
+              }]
+            }"#,
+        )
+        .unwrap();
+        let yaml = std::fs::read_to_string(root.join("pack.yaml")).unwrap();
+        std::fs::write(
+            root.join("pack.yaml"),
+            yaml.replace(
+                "ontology_anchors: ontology/anchors.json",
+                "ontology_anchors: ontology/anchors.json\n  ontology_schema: ontology/schema.json",
+            ),
+        )
+        .unwrap();
+        let err = run_knowledge_pack_gate(&root).unwrap_err();
+        assert!(
+            err.contains("ontology schema") && err.contains("min"),
+            "expected actionable schema error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn example_pack_ontology_schema_demonstrates_typed_model() {
+        let path = default_ev_repair_pack_dir().join("ontology/schema.json");
+        let json = std::fs::read_to_string(&path).expect("example pack schema");
+        let def = crate::knowledge_graph::ontology_schema::parse_and_validate_ontology(&json)
+            .expect("example pack schema should validate");
+        assert!(def.value_types.iter().any(|item| item.id == "SohPercent"));
+        assert!(def.interfaces.iter().any(|item| item.id == "Diagnosable"));
+        assert!(def
+            .shared_properties
+            .iter()
+            .any(|item| item.id == "captured_at"));
+        assert!(def.structs.iter().any(|item| item.id == "CostRange"));
+        let action = def
+            .action_types
+            .iter()
+            .find(|item| item.id == "UpdateBatterySoh")
+            .expect("demo action");
+        assert!(!action.submission_criteria.is_empty());
     }
 }

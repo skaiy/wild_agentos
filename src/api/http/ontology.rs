@@ -396,11 +396,19 @@ pub(crate) async fn ontology_types_handler(
             "link_types": ont.link_types.len(),
             "action_types": ont.action_types.len(),
             "functions": ont.functions.len(),
+            "value_types": ont.value_types.len(),
+            "shared_properties": ont.shared_properties.len(),
+            "interfaces": ont.interfaces.len(),
+            "structs": ont.structs.len(),
         },
         "object_types": ont.object_types,
         "link_types": ont.link_types,
         "action_types": ont.action_types,
         "functions": ont.functions,
+        "value_types": ont.value_types,
+        "shared_properties": ont.shared_properties,
+        "interfaces": ont.interfaces,
+        "structs": ont.structs,
     }))
 }
 
@@ -3035,19 +3043,8 @@ pub(crate) async fn invoke_action_handler(
         }
     };
 
-    // 自定义动作暂不可执行：声明已存于本体，但无内置执行逻辑（待阶段3 通用执行器）。
-    if !BUILTIN_EXECUTABLE_ACTIONS.contains(&action_id.as_str()) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({
-                "error": format!("动作「{}」为自定义声明，暂不可执行", action.label),
-                "executable": false,
-                "reason": "custom_action_not_executable",
-            })),
-        );
-    }
-
-    // 1. 参数校验：必填项存在且非空。
+    // 1. 参数校验：必填项存在且非空。提交条件与值类型也在执行分派之前检查，
+    // 这样非法参数不会因为动作暂不可执行而被 422 掩盖。
     let missing: Vec<String> = action
         .parameters
         .iter()
@@ -3058,6 +3055,34 @@ pub(crate) async fn invoke_action_handler(
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "缺少必填参数", "missing": missing })),
+        );
+    }
+
+    let submission = crate::knowledge_graph::ontology_schema::validate_action_submission(
+        &ont,
+        &action,
+        &req.params,
+    );
+    if !submission.valid {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "action submission criteria failed",
+                "issues": submission.issues,
+                "detail": submission.error_message(),
+            })),
+        );
+    }
+
+    // 自定义动作暂不可执行：声明已存于本体，但无内置执行逻辑（待阶段3 通用执行器）。
+    if !BUILTIN_EXECUTABLE_ACTIONS.contains(&action_id.as_str()) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": format!("动作「{}」为自定义声明，暂不可执行", action.label),
+                "executable": false,
+                "reason": "custom_action_not_executable",
+            })),
         );
     }
 
@@ -3515,6 +3540,8 @@ mod ontology_crud_tests {
                         title_property: "id".into(),
                         kind: Default::default(),
                         properties: vec![],
+                        implements: vec![],
+                        shared_properties: vec![],
                     }],
                     link_types: vec![],
                     provenance: None,
@@ -3628,11 +3655,19 @@ mod ontology_crud_tests {
                 "link_types": ont.link_types.len(),
                 "action_types": ont.action_types.len(),
                 "functions": ont.functions.len(),
+                "value_types": ont.value_types.len(),
+                "shared_properties": ont.shared_properties.len(),
+                "interfaces": ont.interfaces.len(),
+                "structs": ont.structs.len(),
             },
             "object_types": ont.object_types,
             "link_types": ont.link_types,
             "action_types": ont.action_types,
             "functions": ont.functions,
+            "value_types": ont.value_types,
+            "shared_properties": ont.shared_properties,
+            "interfaces": ont.interfaces,
+            "structs": ont.structs,
         });
         assert_eq!(body, expected, "存储驱动的响应须与硬编码逐字段一致");
 
@@ -4797,6 +4832,54 @@ mod ontology_crud_tests {
             r.status(),
             StatusCode::UNPROCESSABLE_ENTITY,
             "自定义动作应不可执行 422"
+        );
+
+        // 5b) 提交条件在执行分派之前失败：非法 SOH 返回 400，而不是 422。
+        let r = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/UpdateBatterySoh/invoke",
+                json!({
+                    "dry_run": true,
+                    "params": { "battery_id": "BAT-001", "soh": 150 }
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status(),
+            StatusCode::BAD_REQUEST,
+            "SOH 超出提交条件应 400"
+        );
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "action submission criteria failed");
+        assert!(
+            body["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("SOH must be"),
+            "error detail should name the failed criterion, got: {body}"
+        );
+
+        // 合法 SOH 仍会走到“暂不可执行”分派，证明 400 来自提交条件而不是动作 id。
+        let r = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/UpdateBatterySoh/invoke",
+                json!({
+                    "dry_run": true,
+                    "params": { "battery_id": "BAT-001", "soh": 87.5 }
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "合法 SOH 的 UpdateBatterySoh 仍应 422（尚无内置执行器）"
         );
 
         // 6) 内置动作 dry_run 仍可（缺必填参数 → 400，证明走到内置执行分派而非 422）

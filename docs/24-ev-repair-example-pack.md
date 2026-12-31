@@ -13,6 +13,7 @@ All entities, brands, and fault codes are **fictional** and safe for CI.
 |------|---------|
 | `example-packs/ev-repair-fault-kb/pack.yaml` | Pack manifest (`agentos.dev/knowledge-pack/v1`) |
 | `ontology/anchors.json` | Required `ObjectType` / `LinkType` ids checked against the seeded `ev-repair` ontology |
+| `ontology/schema.json` | Typed ontology document: value types, shared properties, interfaces, structs, and action submission criteria |
 | `shacl/fault-code-shapes.ttl` | SHACL shapes for fictional `FaultCode` instances |
 | `rdf/fictional-sample.ttl` | Sample RDF triples validated by the gate |
 | `skills/fault-code-lookup/` | Tenant Skill package with its own golden fixtures |
@@ -39,7 +40,7 @@ cargo test --lib knowledge_pack_gate_ --verbose
 The gate verifies manifest fields (including `spec.named_graph` /
 `spec.vector_namespace` aligned with the seeded `ev-repair-fault-kb` pack),
 pack-relative path containment (no `..`; best-effort symlink check when paths exist), frozen SHA-256 digests, ontology
-anchors against `ev_repair_ontology()`, SHACL conformance of fictional sample
+anchors against `ev_repair_ontology()`, optional `ontology/schema.json` validation, SHACL conformance of fictional sample
 data, embedded Skill package manifests, audit sample schema, and equality with
 the frozen golden output.
 

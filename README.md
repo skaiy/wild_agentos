@@ -202,6 +202,8 @@ production HS256 configuration.
   current Admin-to-kernel API coverage and access boundaries
 - [Ontology accountability](docs/27-ontology-accountability.md) — PROV-O
   companion graph, read API, and scan budgets
+- [Ontology model](docs/34-ontology-model.md) — typed schema, value types,
+  interfaces, and action submission criteria
 - [EV-repair example knowledge pack](docs/24-ev-repair-example-pack.md) —
   fictional showcase pack, SHACL, and pack-level CI gate
 - [Invocations API](docs/29-invocations-api.md) — durable runs, usage/cost, and
