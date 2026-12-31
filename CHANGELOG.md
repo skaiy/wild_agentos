@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+- Outside strict mode, and with no egress allowlist, caller-influenced HTTP
+  now refuses literal private and loopback addresses. Deployments that
+  previously reached those addresses must add the origin to
+  `AGENTOS_EGRESS_ALLOWED_ORIGINS`.
 - Task terminal status is a single source of truth: failed or exhausted PDCA
   runs archive as `failed`, SSE reports `failed`, and archive never defaults a
   non-terminal record to `completed`. Non-retryable errors such as

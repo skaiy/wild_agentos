@@ -29,12 +29,41 @@ fn audit_entry_is_in_scope(entry: &GuardAuditEntry, claims: &IsolationClaims) ->
         && entry.project_id.as_deref() == Some(claims.project_id())
 }
 
+fn persisted_guard_entries() -> Vec<GuardAuditEntry> {
+    crate::audit::load_guard_entries()
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect()
+}
+
+fn same_guard_entry(left: &GuardAuditEntry, right: &GuardAuditEntry) -> bool {
+    left.timestamp == right.timestamp
+        && left.tool_name == right.tool_name
+        && left.agent_id == right.agent_id
+        && left.tenant_id == right.tenant_id
+        && left.project_id == right.project_id
+        && left.pre_injected == right.pre_injected
+        && left.validation_passed == right.validation_passed
+        && left.retry_count == right.retry_count
+        && left.error == right.error
+        && left.policy_denied_by == right.policy_denied_by
+}
+
 fn scoped_audit_entries(claims: &IsolationClaims) -> Vec<GuardAuditEntry> {
-    GUARD_AUDIT_LOG
-        .read()
-        .iter()
+    let mut entries = persisted_guard_entries();
+    let mut unmatched_memory: Vec<GuardAuditEntry> = GUARD_AUDIT_LOG.read().clone();
+    for persisted in &entries {
+        if let Some(index) = unmatched_memory
+            .iter()
+            .position(|memory| same_guard_entry(memory, persisted))
+        {
+            unmatched_memory.remove(index);
+        }
+    }
+    entries.extend(unmatched_memory);
+    entries
+        .into_iter()
         .filter(|entry| audit_entry_is_in_scope(entry, claims))
-        .cloned()
         .collect()
 }
 
@@ -135,8 +164,6 @@ pub(crate) async fn guard_stats_handler(identity: UserIdentity) -> Response {
 // code under test never takes it, so holding it across `.await` cannot deadlock.
 #[allow(clippy::await_holding_lock)]
 mod tests {
-    use std::sync::Mutex;
-
     use axum::{
         body::{to_bytes, Body},
         http::Request,
@@ -150,10 +177,8 @@ mod tests {
     use super::*;
     use crate::{
         api::http::{iam::JwtClaims, TEST_ENV_LOCK},
-        tools::tool_guard::GUARD_AUDIT_LOG,
+        tools::tool_guard::{GUARD_AUDIT_LOG, GUARD_AUDIT_TEST_LOCK},
     };
-
-    static GUARD_AUDIT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn entry(
         tenant_id: Option<&str>,
@@ -211,9 +236,7 @@ mod tests {
         let _env = TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _audit = GUARD_AUDIT_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _audit = GUARD_AUDIT_TEST_LOCK.lock();
         let router = Router::new()
             .route("/audit", get(guard_audit_handler))
             .route("/stats", get(guard_stats_handler));
@@ -233,9 +256,9 @@ mod tests {
         let _env = TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let _audit = GUARD_AUDIT_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _audit = GUARD_AUDIT_TEST_LOCK.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _data = EnvGuardDataDir::set(dir.path());
         let previous = std::mem::take(&mut *GUARD_AUDIT_LOG.write());
         GUARD_AUDIT_LOG.write().extend([
             entry(
@@ -264,5 +287,62 @@ mod tests {
         assert!(!encoded.contains("tenant-b"));
         assert!(!encoded.contains("api_key"));
         assert!(!encoded.contains("do-not-return"));
+    }
+
+    struct EnvGuardDataDir {
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuardDataDir {
+        fn set(path: &std::path::Path) -> Self {
+            let previous = std::env::var_os("AGENTOS_DATA_DIR");
+            std::env::set_var("AGENTOS_DATA_DIR", path);
+            Self { previous }
+        }
+    }
+
+    impl Drop for EnvGuardDataDir {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(value) => std::env::set_var("AGENTOS_DATA_DIR", value),
+                None => std::env::remove_var("AGENTOS_DATA_DIR"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn isolation_contract_guard_audit_survives_memory_clear_from_disk() {
+        let _env = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _audit = GUARD_AUDIT_TEST_LOCK.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let _data = EnvGuardDataDir::set(dir.path());
+        let previous = std::mem::take(&mut *GUARD_AUDIT_LOG.write());
+        crate::audit::persist_guard_entry(&serde_json::json!({
+            "timestamp": 9,
+            "tool_name": "http_request",
+            "agent_id": "agent-a",
+            "tenant_id": "tenant-a",
+            "project_id": "project-a",
+            "pre_injected": true,
+            "validation_passed": true,
+            "retry_count": 0,
+            "error": "persisted-marker"
+        }))
+        .unwrap();
+        GUARD_AUDIT_LOG.write().clear();
+        let router = Router::new().route("/audit", get(guard_audit_handler));
+        let tenant_a = token("tenant-a", "project-a");
+        let tenant_b = token("tenant-b", "project-b");
+        let (status_a, body_a) = get_json(&router, "/audit", Some(&tenant_a)).await;
+        let (status_b, body_b) = get_json(&router, "/audit", Some(&tenant_b)).await;
+        *GUARD_AUDIT_LOG.write() = previous;
+        assert_eq!(status_a, StatusCode::OK);
+        assert_eq!(body_a["total"], 1);
+        assert!(body_a.to_string().contains("persisted-marker"));
+        assert_eq!(status_b, StatusCode::OK);
+        assert_eq!(body_b["total"], 0);
+        assert!(!body_b.to_string().contains("persisted-marker"));
     }
 }

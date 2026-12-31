@@ -150,7 +150,7 @@ tree-sitter-c = "0.23"
 tree-sitter-cpp = "0.23"
 sha2 = "0.10"
 similar = "2.5"
-lru = "0.16.3"
+lru = "0.18.2"
 hex = "0.4"
 notify = "6.1"
 notify-debouncer-mini = "0.4"
@@ -164,7 +164,7 @@ unicode-segmentation = { workspace = true }
 # ─── Ontologies engine (ported from open-ontologies) ────────
 ontologies = { path = "crates/ontologies" }
 csv = "1"
-rust-s3 = { version = "0.37.2", default-features = false, features = ["tokio-rustls-tls"] }
+rust-s3 = { version = "0.38.2", default-features = false, features = ["tokio-rustls-tls"] }
 arc-swap = { workspace = true }
 libc = "0.2"
 
@@ -202,6 +202,10 @@ path = "src/bin/vector_store_check.rs"
 [[bin]]
 name = "kb-catalog-backfill"
 path = "src/bin/kb_catalog_backfill.rs"
+
+[[bin]]
+name = "audit-verify"
+path = "src/bin/audit_verify.rs"
 
 [[bench]]
 name = "bench_graph_backend"

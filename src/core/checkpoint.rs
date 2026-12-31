@@ -344,6 +344,9 @@ impl CheckpointManager {
             + session_messages_json.len() as i32
             + agent_state_json.len() as i32;
 
+        let nodes_json = crate::audit::redact_history_text(nodes_json);
+        let session_messages_json = crate::audit::redact_history_text(session_messages_json);
+        let agent_state_json = crate::audit::redact_history_text(agent_state_json);
         let checkpoint = CheckpointData {
             checkpoint_iri: checkpoint_iri.clone(),
             task_iri: task_iri.to_string(),
@@ -352,9 +355,9 @@ impl CheckpointManager {
             total_size_bytes,
             created_at: Timestamp::now(),
             tags: tags.to_vec(),
-            nodes_json: nodes_json.to_string(),
-            session_messages_json: session_messages_json.to_string(),
-            agent_state_json: agent_state_json.to_string(),
+            nodes_json,
+            session_messages_json,
+            agent_state_json,
             current_role: None,
             five_w2h_json: None,
             prev_summary: None,
@@ -437,6 +440,7 @@ impl CheckpointManager {
             total += v.len() as i32;
         }
 
+        let redact = crate::audit::redact_history_text;
         let checkpoint = CheckpointData {
             checkpoint_iri: checkpoint_iri.clone(),
             task_iri: task_iri.to_string(),
@@ -445,19 +449,19 @@ impl CheckpointManager {
             total_size_bytes: total,
             created_at: Timestamp::now(),
             tags: tags.to_vec(),
-            nodes_json: nodes_json.to_string(),
-            session_messages_json: session_messages_json.to_string(),
-            agent_state_json: agent_state_json.to_string(),
+            nodes_json: redact(nodes_json),
+            session_messages_json: redact(session_messages_json),
+            agent_state_json: redact(agent_state_json),
             current_role: current_role.map(|s| s.to_string()),
-            five_w2h_json: five_w2h_json.map(|s| s.to_string()),
-            prev_summary: prev_summary.map(|s| s.to_string()),
-            cycle_state_json: cycle_state_json.map(|s| s.to_string()),
-            completed_nodes_json: completed_nodes_json.map(|s| s.to_string()),
-            pending_approvals_json: pending_approvals_json.map(|s| s.to_string()),
-            supplement_json: supplement_json.map(|s| s.to_string()),
-            tool_error_json: tool_error_json.map(|s| s.to_string()),
-            action_tracker_json: action_tracker_json.map(|s| s.to_string()),
-            perception_anomaly_json: perception_anomaly_json.map(|s| s.to_string()),
+            five_w2h_json: five_w2h_json.map(redact),
+            prev_summary: prev_summary.map(redact),
+            cycle_state_json: cycle_state_json.map(redact),
+            completed_nodes_json: completed_nodes_json.map(redact),
+            pending_approvals_json: pending_approvals_json.map(redact),
+            supplement_json: supplement_json.map(redact),
+            tool_error_json: tool_error_json.map(redact),
+            action_tracker_json: action_tracker_json.map(redact),
+            perception_anomaly_json: perception_anomaly_json.map(redact),
         };
 
         let content = serde_json::to_string(&checkpoint).map_err(|e| CoreError::Internal {
@@ -1289,5 +1293,27 @@ mod tests {
         assert_eq!(cp.current_role.as_deref(), Some("DA"));
         assert_eq!(cp.prev_summary.as_deref(), Some("prev summary here"));
         assert_eq!(cp.tool_error_json.as_deref(), Some(r#"{"bash":3}"#));
+    }
+
+    #[test]
+    fn checkpoint_history_redacts_secrets_before_persist() {
+        let manager = CheckpointManager::new();
+        let checkpoint = manager
+            .create(
+                "iri://task/secret-history",
+                "secret",
+                "[]",
+                r#"[{"role":"user","content":"please rotate the token"},{"role":"tool","api_key":"should-not-persist"}]"#,
+                r#"{"status":"running"}"#,
+                &[],
+            )
+            .unwrap();
+        assert!(checkpoint
+            .session_messages_json
+            .contains("please rotate the token"));
+        assert!(!checkpoint
+            .session_messages_json
+            .contains("should-not-persist"));
+        assert!(checkpoint.session_messages_json.contains("[REDACTED]"));
     }
 }

@@ -6,9 +6,13 @@ metadata:
   namespace: wild-agentos
 data:
   AGENT_OS_HTTP_PORT: "8080"
+  AGENT_OS_API_HTTP_ADDR: "0.0.0.0:8080"
   # Explicit non-loopback bind for the published service port.
   # The process default is 127.0.0.1:50051.
   AGENT_OS_API_GRPC_ADDR: "0.0.0.0:50051"
+  # Unset denies catalog MCP outbound calls and still allows startup.
+  # Replace with the catalog origins this deployment may call.
+  MCP_OUTBOUND_ALLOWED_ORIGINS: "https://mcp.invalid"
   RUST_LOG: "info"
   # 网关端点(非密钥) — DeepSeek OpenAI 兼容
   AGENT_OS_GATEWAY_BASE_URL: "https://api.deepseek.com"

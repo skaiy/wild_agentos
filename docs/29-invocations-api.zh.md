@@ -314,7 +314,7 @@ data: {"invocation_id":"inv_…","revision":3,"at":"…","state":"succeeded","re
 | 状态码 | `error` | 场景 |
 | --- | --- | --- |
 | 400 | `field_not_allowed`、`invalid_idempotency_key`、`invalid_request`、`invalid_if_match`、`idempotency_unsupported` | 请求体带 scope 或服务端字段；key 格式非法；§4 字段非法（包括未通过 §4.2 形状检查的 `input_ref.uri`）；`If-Match` 格式错误；[#315](https://github.com/skaiy/wild_agentos/issues/315) 之前带了 `Idempotency-Key`（临时码，见 §11） |
-| 401 | `verified_isolation_claims_required` | 没有已校验 claims |
+| 401 | `authentication_required` 或 `verified_isolation_claims_required` | 没有凭证，或没有已校验 claims |
 | 403 | `claims_incomplete`、`cancel_not_permitted` | project 为默认值（body 可带 `missing_field`）；既不是创建者也不是 DA 的 actor 发起取消 |
 | 404 | `not_found` | id 不存在或属于其他 scope（body 相同） |
 | 409 | `idempotency_key_conflict`、`idempotency_key_in_progress`、`revision_conflict`、`illegal_transition` | 见 §6、§7；`revision_conflict` 的 body 可带 `current_revision`。不会返回 `agent_revision_mismatch`（§4.3） |

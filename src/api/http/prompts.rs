@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::{
     extract::{RawQuery, State},
     http::StatusCode,
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     Json,
 };
 use serde::Deserialize;
@@ -20,7 +20,13 @@ use super::iam::UserIdentity;
 use super::{parse_verified_query, AppState};
 
 /// GET /api/v1/prompts — 列举所有 Prompt 版本
-pub(crate) async fn list_prompts_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+pub(crate) async fn list_prompts_handler(
+    State(state): State<Arc<AppState>>,
+    identity: UserIdentity,
+) -> Response {
+    if let Err(response) = super::default_deny::require_read_claims(&identity, "prompt list") {
+        return *response;
+    }
     let versions = state.prompts.list_versions();
     let active_id = state.prompts.active_id();
     Json(json!({
@@ -28,6 +34,7 @@ pub(crate) async fn list_prompts_handler(State(state): State<Arc<AppState>>) -> 
         "active_id": active_id,
         "versions": versions,
     }))
+    .into_response()
 }
 
 /// POST /api/v1/prompts — 创建新版本（#302：仅平台管理员；注册表全进程共享）

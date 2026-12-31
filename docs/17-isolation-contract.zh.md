@@ -124,7 +124,7 @@ issuer 必须在该 JWKS URL 发布非对称签名公钥；token 的 `iss` 与 `
 验签成功后，`sub` 映射为 `IsolationClaims.actor_id`，`tenant_id` 映射为
 `IsolationClaims.tenant_id`，`project_id` 映射为
 `IsolationClaims.project_id`。因此会 mint
-`graph://acme/capture-prod`、`vector://acme/capture-prod`、`acme/` object prefix
+`graph://acme/capture-prod`、`vector://acme/capture-prod`、`acme/capture-prod/` object prefix
 以及 `/data/l0/acme` L0 path。`tenant_id` 必填；缺失、空值、非法、过期、issuer
 不匹配或 audience 不匹配的 token 都不会产生 `IsolationClaims`，并会被拒绝。
 本 BFF 契约要求提供 `project_id`；旧版 AgentOS token 若缺失该字段，仍按已记录的兼容
@@ -139,7 +139,7 @@ issuer 必须在该 JWKS URL 发布非对称签名公钥；token 的 `iss` 与 `
 | Mint | 契约 |
 | --- | --- |
 | graph IRI | `graph://{tenant}/{project}` |
-| object prefix | `{tenant}/` |
+| object prefix | `{tenant}/{project}/` |
 | vector namespace | `vector://{tenant}/{project}` |
 | L0 path | `/data/l0/{tenant}` |
 
@@ -162,7 +162,7 @@ scripts/isolation-diagnose --data-root data --json
 
 默认输出为隔离矩阵 Markdown（`路径 | 身份 | 期望 | 实测`），按 tenant/project 报告
 `graph://{tenant}/{project}`、`vector://{tenant}/{project}` durable marker、
-`blobs/{tenant}/` 下对象数、tenant L0 目录和历史键指标。JSON schema version 为 `1`；
+`blobs/{tenant}/{project}/` 下对象数、tenant L0 目录和历史键指标。JSON schema version 为 `1`；
 `*_artifact_count` 只统计含 durable namespace marker 的常规存储文件，而非后端对象数。
 超过 32 MiB 的文件不扫描 marker，并列入 `scan_warnings`。这是未来迁移的 inventory，
 不是迁移工具；正的 mint 结果不证明迁移或完整多租户隔离。
@@ -261,8 +261,8 @@ SA execution 将 boundary-verified `IsolationClaims` 传给 graph/vector builtin
 ### Blob、Vector、Chat RAG 与 L0
 
 `BlobStore::put`、`get`、`delete`、`exists` 接受 `IsolationClaims` 和 relative key；
-backend 用 `object_key_prefix()` mint `{tenant}/`，新对象形如
-`{tenant}/kb/<kbid>/<sha256>`。HTTP upload、raw-document retrieval、rebuild 先要求
+backend 用 `object_key_prefix()` mint `{tenant}/{project}/`，新对象形如
+`{tenant}/{project}/kb/<kbid>/<sha256>`。HTTP upload、raw-document retrieval、rebuild 先要求
 JWT-verified claims。`tenant:default/kb/...` 仍为历史对象，没有 read-through 或迁移。
 
 claims-scoped vector upsert/search/delete 使用 `vector_namespace()`

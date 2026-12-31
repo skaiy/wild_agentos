@@ -89,6 +89,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(1);
         }
     };
+    let mut http_addr: std::net::SocketAddr = settings
+        .api
+        .http_addr
+        .parse()
+        .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 8080)));
     let shutdown = CancellationToken::new();
     let agent_os_service = AgentOSService::new_with_shutdown(settings, shutdown.clone())
         .map_err(Box::<dyn std::error::Error>::from)?;
@@ -98,11 +103,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // mount existing axum HTTP/SSE routes (build_router) alongside gRPC, sharing runtime state
     let http_router = agent_os_service.build_http_router();
-    let http_port: u16 = std::env::var("AGENT_OS_HTTP_PORT")
+    if let Some(http_port) = std::env::var("AGENT_OS_HTTP_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(8080);
-    let http_addr = std::net::SocketAddr::from(([0, 0, 0, 0], http_port));
+    {
+        http_addr.set_port(http_port);
+    }
+    wild_agent_os_core::api::http::iam::set_http_bind_loopback(http_addr.ip().is_loopback());
     let mut servers = JoinSet::new();
     let http_shutdown = shutdown.clone();
     servers.spawn(async move {

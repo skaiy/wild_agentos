@@ -60,22 +60,45 @@ pub enum PrivilegedActionChainError {
     BrokenLink { index: usize },
     #[error("entry {index} hash does not match its contents")]
     InvalidHash { index: usize },
+    #[error("privileged action could not be persisted")]
+    PersistFailed,
 }
 
-/// Append-only, in-memory hash chain for privileged actions.
+/// Append-only hash chain for privileged actions.
 ///
 /// Callers provide a hash of the action payload so raw privileged payloads do
 /// not become part of the audit trail. The supplied predecessor must match the
-/// current head, preventing accidental forks.
+/// current head, preventing accidental forks. [`Self::open`] reloads the
+/// persisted chain and writes every later append to the tamper-evident log.
 pub struct PrivilegedActionChain {
     entries: RwLock<Vec<PrivilegedActionEntry>>,
+    persist: bool,
 }
 
 impl PrivilegedActionChain {
     pub fn new() -> Self {
         Self {
             entries: RwLock::new(Vec::new()),
+            persist: false,
         }
+    }
+
+    /// Reload the persisted chain. A missing file starts empty. An unreadable
+    /// or broken record fails closed.
+    pub fn open() -> Result<Self, PrivilegedActionChainError> {
+        let mut entries = Vec::new();
+        let loaded = crate::audit::load_privileged_entries()
+            .map_err(|_| PrivilegedActionChainError::PersistFailed)?;
+        for value in loaded {
+            let entry: PrivilegedActionEntry = serde_json::from_value(value)
+                .map_err(|_| PrivilegedActionChainError::PersistFailed)?;
+            entries.push(entry);
+        }
+        verify_privileged_action_chain(&entries)?;
+        Ok(Self {
+            entries: RwLock::new(entries),
+            persist: true,
+        })
     }
 
     /// Append an action and return its new chain head.
@@ -102,12 +125,19 @@ impl PrivilegedActionChain {
 
         let prev = prev.map(ToOwned::to_owned);
         let hash = action_entry_hash(kind, payload_hash, prev.as_deref());
-        entries.push(PrivilegedActionEntry {
+        let record = PrivilegedActionEntry {
             kind: kind.to_owned(),
             payload_hash: payload_hash.to_owned(),
             prev,
             hash: hash.clone(),
-        });
+        };
+        if self.persist {
+            let value = serde_json::to_value(&record)
+                .map_err(|_| PrivilegedActionChainError::PersistFailed)?;
+            crate::audit::persist_privileged_entry(&value)
+                .map_err(|_| PrivilegedActionChainError::PersistFailed)?;
+        }
+        entries.push(record);
         Ok(hash)
     }
 
@@ -131,6 +161,21 @@ impl Default for PrivilegedActionChain {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Append one privileged action to the persisted chain.
+/// Reloads the chain from disk so a restart continues the same head.
+pub fn record_privileged_action(
+    kind: &str,
+    payload_hash: &str,
+) -> Result<String, PrivilegedActionChainError> {
+    static RECORD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = RECORD_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let chain = PrivilegedActionChain::open()?;
+    let prev = chain.head();
+    chain.append(kind, payload_hash, prev.as_deref())
 }
 
 /// Verify an exported action-chain snapshot without modifying it.
@@ -466,5 +511,25 @@ mod tests {
         assert!(log.is_empty());
         assert_eq!(log.len(), 0);
         assert!(log.query_shares_for_agent("any").is_empty());
+    }
+
+    #[test]
+    fn privileged_action_chain_survives_reopen() {
+        let _lock = crate::api::http::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let previous = std::env::var_os("AGENTOS_DATA_DIR");
+        std::env::set_var("AGENTOS_DATA_DIR", dir.path());
+        let chain = PrivilegedActionChain::open().unwrap();
+        let head = chain.append("tool_call", "sha256:persist", None).unwrap();
+        let reopened = PrivilegedActionChain::open().unwrap();
+        assert_eq!(reopened.head().as_deref(), Some(head.as_str()));
+        assert_eq!(reopened.entries().len(), 1);
+        reopened.verify().unwrap();
+        match previous {
+            Some(value) => std::env::set_var("AGENTOS_DATA_DIR", value),
+            None => std::env::remove_var("AGENTOS_DATA_DIR"),
+        }
     }
 }

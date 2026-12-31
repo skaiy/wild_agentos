@@ -46,9 +46,16 @@ HTTP 200 退出 `0`，其它情况（非 200、连接失败、超时）退出 `1
 调用 `/health`，因此空数据卷在没有远程嵌入后端时仍保持存活。Kubernetes 存活探针仍用 `/health`，就绪探针改用 `/ready`
 （`deploy/k8s/deployment.yaml`）。
 
+## 网络绑定
+
+进程默认 HTTP 绑定为 `127.0.0.1:8080`。容器镜像与 `docker-compose.yml`
+设置 `AGENT_OS_API_HTTP_ADDR=0.0.0.0:8080`，以便已发布端口接受连接。
+未设置或空的 `MCP_OUTBOUND_ALLOWED_ORIGINS` 时，容器仍可启动，并拒绝
+Catalog MCP 出站调用。需要调用目录服务时，把该变量设为此部署允许的 origin。
+
 ## 升级已有部署
 
 - Compose：新镜像要配合新的 `docker-compose.yml`（`healthcheck.test` 不再调用 curl）。
   旧 compose 文件仍调用 `curl`，会把新容器判为 unhealthy。
-- 排障：`docker exec ... sh` 不再可用。请用 `docker logs`、`/health`、`/metrics`，
+- 排障：`docker exec ... sh` 不再可用。请用 `docker logs`、`/health`，
   或挂一个共享进程命名空间的调试容器。

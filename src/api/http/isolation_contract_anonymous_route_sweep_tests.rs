@@ -3,9 +3,8 @@
 //! Every `(method, path)` registered in `build_router` is parsed from the
 //! router source (not a hand-maintained list) and called twice: with no
 //! credentials and with a fake bearer key. Only 401 counts as protected.
-//! `ANONYMOUS_ALLOWLIST` is intentionally public. `KNOWN_GAPS` (open routes)
-//! and `INCONCLUSIVE` (extractor rejects before auth) are temporary, disjoint
-//! lists that may only shrink; an entry whose status changes fails the sweep.
+//! `ANONYMOUS_ALLOWLIST` is intentionally public. `KNOWN_GAPS` and
+//! `INCONCLUSIVE` must stay empty; an open or inconclusive route fails the sweep.
 
 // Test-only lock held for the whole test by design (serializes process-global env/state);
 // code under test never takes it, so holding it across `.await` cannot deadlock.
@@ -14,7 +13,7 @@
 use std::time::Duration;
 
 use axum::{
-    body::Body,
+    body::{to_bytes, Body},
     http::{Method, Request, StatusCode},
     routing::get,
     Router,
@@ -30,90 +29,13 @@ use super::{
 /// Routes that are intentionally reachable without credentials.
 pub(crate) const ANONYMOUS_ALLOWLIST: &[(&str, &str)] = &[("GET", "/health"), ("GET", "/ready")];
 
-/// TEMPORARY (P2): routes known to answer anonymous calls, deferred to the
-/// referenced follow-up issue. Kept separate from `ANONYMOUS_ALLOWLIST`; an
-/// entry that starts answering 401 fails the sweep so it must be removed.
-/// Never add an entry to make a new route pass.
-const KNOWN_GAPS: &[(&str, &str, &str)] = &[
-    ("GET", "/api/v1/skills", "issue: TBD-P2-skills-meta"),
-    (
-        "GET",
-        "/api/v1/memory/unified-stats",
-        "issue: TBD-P2-runtime-stats",
-    ),
-    (
-        "GET",
-        "/api/v1/ontology/types",
-        "issue: TBD-P2-ontology-types",
-    ),
-    ("GET", "/metrics", "issue: #324"),
-    // Prompt list stays open for now; #302 gated the prompt writes only.
-    ("GET", "/api/v1/prompts", "issue: #302"),
-];
+/// Routes known to answer anonymous calls. Must stay empty: an open route
+/// fails the sweep, and a listed route that answers 401 must be removed.
+const KNOWN_GAPS: &[(&str, &str, &str)] = &[];
 
-/// TEMPORARY: routes whose anonymous probe is rejected by a request extractor
-/// (400/413/415/422) before the handler runs, so the probe cannot show whether
-/// the handler authenticates. Resolved later by a default-deny layer. May only
-/// shrink: an entry that starts answering 401 fails the sweep, and an unlisted
-/// route that answers 400/422 fails too.
-const INCONCLUSIVE: &[(&str, &str)] = &[
-    ("POST", "/api/v1/agents"),
-    ("POST", "/api/v1/agents/:id/chat"),
-    ("POST", "/api/v1/api-clients"),
-    ("POST", "/api/v1/artifacts"),
-    ("POST", "/api/v1/batch/agents/:name/control"),
-    ("POST", "/api/v1/events"),
-    ("POST", "/api/v1/images/upload"),
-    ("POST", "/api/v1/kb/bases"),
-    ("POST", "/api/v1/kb/bases/:id/import-graph"),
-    ("POST", "/api/v1/kb/bases/:id/materialize-rml"),
-    ("POST", "/api/v1/kb/bases/:id/search"),
-    ("POST", "/api/v1/kb/bases/:id/upload"),
-    ("POST", "/api/v1/kb/categories"),
-    ("POST", "/api/v1/kg/import"),
-    ("POST", "/api/v1/kg/query"),
-    ("POST", "/api/v1/knowledge-packs"),
-    ("POST", "/api/v1/market/packages"),
-    ("POST", "/api/v1/market/packages/:name/install"),
-    ("POST", "/api/v1/market/packages/:name/upgrade"),
-    ("POST", "/api/v1/mcp/servers"),
-    ("POST", "/api/v1/mcp/servers/invoke"),
-    ("POST", "/api/v1/mcp/skill-exposures"),
-    ("POST", "/api/v1/nodes"),
-    ("POST", "/api/v1/online-corpus-jobs"),
-    ("POST", "/api/v1/online-corpus-jobs/:id/run"),
-    ("POST", "/api/v1/ontology/action-types"),
-    ("POST", "/api/v1/ontology/constrained-extractions"),
-    (
-        "POST",
-        "/api/v1/ontology/constrained-extractions/:id/materialize",
-    ),
-    ("POST", "/api/v1/ontology/entity-resolution/suggestions"),
-    ("POST", "/api/v1/ontology/function-defs"),
-    ("POST", "/api/v1/ontology/link-types"),
-    ("POST", "/api/v1/ontology/object-types"),
-    ("POST", "/api/v1/ontology/readiness-report"),
-    ("POST", "/api/v1/ontology/type-drafts/:draft_id/promote"),
-    ("POST", "/api/v1/ontology/type-drafts/from-csv"),
-    ("POST", "/api/v1/ontology/type-drafts/from-induction"),
-    ("POST", "/api/v1/ontology/type-drafts/from-json-schema"),
-    ("POST", "/api/v1/ontology/type-drafts/from-openapi"),
-    ("POST", "/api/v1/ontology/type-drafts/from-sql-ddl"),
-    ("POST", "/api/v1/projections"),
-    ("POST", "/api/v1/prompts"),
-    ("POST", "/api/v1/public/agents/:id/chat"),
-    ("POST", "/api/v1/public/agents/:id/chat/stream"),
-    ("POST", "/api/v1/skills"),
-    ("POST", "/api/v1/skills/import-git"),
-    ("POST", "/api/v1/skills/pipeline-rerun"),
-    ("POST", "/mcp"),
-    ("POST", "/v1/chat/completions"),
-    ("PUT", "/api/v1/ontology/action-types/:id"),
-    ("PUT", "/api/v1/ontology/function-defs/:id"),
-    ("PUT", "/api/v1/ontology/link-types/:id"),
-    ("PUT", "/api/v1/ontology/object-types/:id"),
-    ("PUT", "/api/v1/prompts/:id/canary"),
-];
+/// Routes whose anonymous probe is rejected by a request extractor before
+/// the handler runs. Must stay empty now that authentication runs first.
+const INCONCLUSIVE: &[(&str, &str)] = &[];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProbeClass {
@@ -150,16 +72,459 @@ const PROBE_QUERIES: &[(&str, &str)] = &[
     ("/api/v1/ontology/health", "kind=a&kind=b"),
 ];
 
-/// Minimal valid bodies so a probe gets past the JSON extractor and reaches
-/// the handler's auth check (otherwise the route would be inconclusive).
-const PROBE_BODIES: &[(&str, &str, &str)] = &[
-    ("POST", "/api/v1/tasks", r#"{"user_input":"sweep probe"}"#),
+const JSON: &str = "application/json";
+const MULTIPART: &str = "multipart/form-data; boundary=sweep";
+const MULTIPART_BODY: &str = "--sweep\r\nContent-Disposition: form-data; name=\"file\"; filename=\"probe.txt\"\r\nContent-Type: text/plain\r\n\r\nprobe\r\n--sweep--\r\n";
+const SKILL_BODY: &str = r#"{"skill_iri":"skill://sweep/probe","name":"s","description":"d","version":"1.0.0","category":"test","security_level":"standard","allowed_roles":["DA"],"input_schema":{"type":"object"},"output_schema":{"type":"object"},"compiled_template":"{{x}}"}"#;
+const PROMPT_BODY: &str =
+    r#"{"name":"p","template":"hello {{tenant_id}}","model":"m","version":"1.0.0"}"#;
+
+/// Well-formed bodies so a write probe gets past the request extractor.
+/// Authentication is then the deciding check. Every POST and PUT route
+/// registered in `build_router` must appear here.
+const PROBE_BODIES: &[(&str, &str, &str, &str)] = &[
+    ("POST", "/api/v1/agents", JSON, r#"{"name":"sweep"}"#),
+    (
+        "POST",
+        "/api/v1/agents/:id/chat",
+        JSON,
+        r#"{"message":"sweep"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/agents/:id/revisions",
+        JSON,
+        r#"{"name":"sweep"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/agents/:id/revisions/:revision/activate",
+        JSON,
+        "{}",
+    ),
+    ("POST", "/api/v1/api-clients", JSON, r#"{"name":"sweep"}"#),
+    ("POST", "/api/v1/api-clients/:id/keys", JSON, "{}"),
+    (
+        "POST",
+        "/api/v1/artifacts",
+        JSON,
+        r#"{"kind":"input_snapshot","content_base64":"cHJvYmU="}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/audit/client-events",
+        JSON,
+        r#"{"events":[]}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/batch/agents/:name/control",
+        JSON,
+        r#"{"action":"pause"}"#,
+    ),
+    ("POST", "/api/v1/control-events/cycle-iteration", JSON, "{}"),
+    (
+        "POST",
+        "/api/v1/control-events/human-approval-result",
+        JSON,
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/v1/control-events/intervention-required",
+        JSON,
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/v1/control-events/threshold-exceeded",
+        JSON,
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/v1/control-events/user-supplementary-input",
+        JSON,
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/v1/embedding/activate",
+        JSON,
+        r#"{"resource_id":"embedding-a"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/events",
+        JSON,
+        r#"{"event_type":"sweep","payload":{}}"#,
+    ),
+    ("POST", "/api/v1/images/upload", MULTIPART, MULTIPART_BODY),
+    (
+        "POST",
+        "/api/v1/kb/bases",
+        JSON,
+        r#"{"name":"sweep","kb_type":"vector"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/kb/bases/:id/import-graph",
+        MULTIPART,
+        MULTIPART_BODY,
+    ),
+    (
+        "POST",
+        "/api/v1/kb/bases/:id/ingest",
+        JSON,
+        r#"{"text":"sweep"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/kb/bases/:id/materialize-rml",
+        MULTIPART,
+        MULTIPART_BODY,
+    ),
+    ("POST", "/api/v1/kb/bases/:id/reindex", JSON, "{}"),
+    (
+        "POST",
+        "/api/v1/kb/bases/:id/search",
+        JSON,
+        r#"{"query":"sweep"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/kb/bases/:id/upload",
+        MULTIPART,
+        MULTIPART_BODY,
+    ),
+    ("POST", "/api/v1/kb/categories", JSON, r#"{"name":"sweep"}"#),
+    (
+        "POST",
+        "/api/v1/kg/import",
+        JSON,
+        r#"{"nodes":[],"edges":[],"graph":"sweep"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/kg/query",
+        JSON,
+        r#"{"sparql":"SELECT * WHERE { ?s ?p ?o } LIMIT 1"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/knowledge-packs",
+        JSON,
+        r#"{"name":"sweep"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/market/packages",
+        JSON,
+        r#"{"name":"sweep","version":"1.0.0","input_schema":{},"output_schema":{},"side_effect_level":"none"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/market/packages/:name/install",
+        JSON,
+        r#"{"version":"1.0.0"}"#,
+    ),
+    ("POST", "/api/v1/market/packages/:name/rollback", JSON, "{}"),
+    (
+        "POST",
+        "/api/v1/market/packages/:name/upgrade",
+        JSON,
+        r#"{"version":"1.0.0"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/mcp/servers",
+        JSON,
+        r#"{"name":"sweep","endpoint":"https://example.invalid"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/mcp/servers/invoke",
+        JSON,
+        r#"{"server":"sweep","tool_name":"sweep","arguments":{}}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/mcp/skill-exposures",
+        JSON,
+        r#"{"skill_iri":"skill://sweep/probe","tool_name":"sweep"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/models/test",
+        JSON,
+        r#"{"resource_id":"missing"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/nodes",
+        JSON,
+        r#"{"task_iri":"iri://sweep","json_ld":"{}"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/online-corpus-jobs",
+        JSON,
+        r#"{"source":{"id":"sweep","version":"1"}}"#,
+    ),
+    ("POST", "/api/v1/online-corpus-jobs/:id/cancel", JSON, "{}"),
+    (
+        "POST",
+        "/api/v1/online-corpus-jobs/:id/run",
+        JSON,
+        r#"{"text":"sweep","extractor":"sweep","candidates":{"nodes":[],"edges":[]},"quality_gate":{}}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/action-approvals/:approval_id/approve",
+        JSON,
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/action-approvals/:approval_id/discard",
+        JSON,
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/action-approvals/:approval_id/reject",
+        JSON,
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/action-types",
+        JSON,
+        r#"{"id":"SweepAction","iri":"https://example.invalid/SweepAction","label":"Sweep","description":"","applies_to":"FaultCode","parameters":[],"preconditions":[],"side_effects":[],"icon":"Zap"}"#,
+    ),
+    ("POST", "/api/v1/ontology/actions/:id/invoke", JSON, "{}"),
+    (
+        "POST",
+        "/api/v1/ontology/constrained-extractions",
+        JSON,
+        r#"{"text":"sweep","source":{"blob_id":"b","version":"1"},"extractor":"sweep","candidates":{"nodes":[],"edges":[]}}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/constrained-extractions/:id/materialize",
+        JSON,
+        r#"{"confirm":true}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/constrained-extractions/:id/quality-gate",
+        JSON,
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/entity-resolution/suggestions",
+        JSON,
+        r#"{"source_iri":"https://example.invalid/s","mention":"sweep"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/extraction-reviews/:id/:decision",
+        JSON,
+        "{}",
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/function-defs",
+        JSON,
+        r#"{"id":"SweepFn","label":"Sweep","description":"","applies_to":"FaultCode","returns":"number","expression":"1"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/link-types",
+        JSON,
+        r#"{"id":"SweepLink","iri":"https://example.invalid/SweepLink","label":"Sweep","description":"","source":"FaultCode","target":"FaultCode","cardinality":"one_to_many"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/object-types",
+        JSON,
+        r#"{"id":"SweepObject","iri":"https://example.invalid/SweepObject","label":"Sweep","description":"","icon":"Box","color":"blue","primary_key":"name","title_property":"name","properties":[]}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/readiness-report",
+        JSON,
+        r#"{"required_object_types":[],"required_link_types":[]}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/type-drafts/:draft_id/promote",
+        JSON,
+        r#"{"confirm":true}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/type-drafts/from-csv",
+        JSON,
+        r#"{"csv":"id\n1"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/type-drafts/from-induction",
+        JSON,
+        r#"{"rule_version":"sweep-v1"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/type-drafts/from-json-schema",
+        JSON,
+        r#"{"schema":{"type":"object"}}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/type-drafts/from-openapi",
+        JSON,
+        r#"{"document":{"openapi":"3.0.0","info":{"title":"s","version":"1"},"paths":{}}}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/ontology/type-drafts/from-sql-ddl",
+        JSON,
+        r#"{"ddl":"CREATE TABLE sweep (id TEXT);"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/projections",
+        JSON,
+        r#"{"task_iri":"iri://sweep"}"#,
+    ),
+    ("POST", "/api/v1/prompts", JSON, PROMPT_BODY),
+    ("POST", "/api/v1/prompts/:id/activate", JSON, "{}"),
+    (
+        "POST",
+        "/api/v1/providers/models",
+        JSON,
+        r#"{"base_url":"","api_key":""}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/public/agents/:id/chat",
+        JSON,
+        r#"{"message":"sweep"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/public/agents/:id/chat/stream",
+        JSON,
+        r#"{"message":"sweep"}"#,
+    ),
+    ("POST", "/api/v1/skills", JSON, SKILL_BODY),
+    (
+        "POST",
+        "/api/v1/skills/import-git",
+        JSON,
+        r#"{"repo_url":"https://example.invalid/skill.git"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/skills/pipeline-rerun",
+        JSON,
+        r#"{"skill_iri":"skill://sweep/probe"}"#,
+    ),
+    (
+        "POST",
+        "/api/v1/tasks",
+        JSON,
+        r#"{"user_input":"sweep probe"}"#,
+    ),
+    ("POST", "/api/v1/tasks/:task_id/cancel", JSON, "{}"),
     (
         "POST",
         "/api/v1/tasks/stream",
+        JSON,
         r#"{"prompt":"sweep probe"}"#,
     ),
+    (
+        "POST",
+        "/mcp",
+        JSON,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+    ),
+    (
+        "POST",
+        "/v1/chat/completions",
+        JSON,
+        r#"{"model":"sweep","messages":[{"role":"user","content":"sweep"}]}"#,
+    ),
+    (
+        "POST",
+        "/v1/invocations",
+        JSON,
+        r#"{"agent_id":"sweep","input":"sweep"}"#,
+    ),
+    ("POST", "/v1/invocations/:id/cancel", JSON, "{}"),
+    ("PUT", "/api/v1/agents/:id", JSON, r#"{"name":"sweep"}"#),
+    (
+        "PUT",
+        "/api/v1/api-clients/:id",
+        JSON,
+        r#"{"name":"sweep"}"#,
+    ),
+    ("PUT", "/api/v1/config", JSON, "{}"),
+    ("PUT", "/api/v1/kb/bases/:id", JSON, r#"{"name":"sweep"}"#),
+    (
+        "PUT",
+        "/api/v1/kb/categories/:id",
+        JSON,
+        r#"{"name":"sweep"}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/knowledge-packs/:id",
+        JSON,
+        r#"{"name":"sweep"}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/ontology/action-types/:id",
+        JSON,
+        r#"{"id":"SweepAction","iri":"https://example.invalid/SweepAction","label":"Sweep","description":"","applies_to":"FaultCode","parameters":[],"preconditions":[],"side_effects":[],"icon":"Zap"}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/ontology/function-defs/:id",
+        JSON,
+        r#"{"id":"SweepFn","label":"Sweep","description":"","applies_to":"FaultCode","returns":"number","expression":"1"}"#,
+    ),
+    ("PUT", "/api/v1/ontology/guardrails", JSON, "{}"),
+    (
+        "PUT",
+        "/api/v1/ontology/link-types/:id",
+        JSON,
+        r#"{"id":"SweepLink","iri":"https://example.invalid/SweepLink","label":"Sweep","description":"","source":"FaultCode","target":"FaultCode","cardinality":"one_to_many"}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/ontology/object-types/:id",
+        JSON,
+        r#"{"id":"SweepObject","iri":"https://example.invalid/SweepObject","label":"Sweep","description":"","icon":"Box","color":"blue","primary_key":"name","title_property":"name","properties":[]}"#,
+    ),
+    (
+        "PUT",
+        "/api/v1/prompts/:id/canary",
+        JSON,
+        r#"{"percent":10}"#,
+    ),
 ];
+
+fn probe_request(method: &str, path: &str) -> (&'static str, &'static str) {
+    PROBE_BODIES
+        .iter()
+        .find(|(m, p, _, _)| *m == method && *p == path)
+        .map(|(_, _, content_type, body)| (*content_type, *body))
+        .unwrap_or((JSON, "{}"))
+}
 
 /// Routes that must stay protected (401 for both probes). Guards against a
 /// regression being absorbed by a status change into another list.
@@ -179,6 +544,13 @@ const MUST_BE_PROTECTED: &[(&str, &str)] = &[
     ("GET", "/api/v1/skills/pipeline-runs"),
     ("GET", "/api/v1/market/packages"),
     ("GET", "/api/v1/api-audit"),
+    ("GET", "/api/v1/audit/integrity"),
+    ("GET", "/api/v1/audit/actions"),
+    ("GET", "/api/v1/skills"),
+    ("GET", "/api/v1/prompts"),
+    ("GET", "/api/v1/ontology/types"),
+    ("GET", "/api/v1/memory/unified-stats"),
+    ("GET", "/metrics"),
     ("GET", "/api/v1/tasks/trends"),
     ("GET", "/api/v1/blackboard/nodes"),
     ("DELETE", "/api/v1/skills"),
@@ -318,6 +690,9 @@ fn setup(dir: &std::path::Path) -> EnvGuard {
             "MCP_OUTBOUND_ALLOWED_ORIGINS",
             "https://example.invalid".into(),
         ),
+        ("AGENTOS_ALLOW_ANONYMOUS_READS", "false".into()),
+        ("AGENTOS_METRICS_PUBLIC", "false".into()),
+        ("AGENTOS_METRICS_SCRAPE_TOKEN", String::new()),
     ])
 }
 
@@ -338,24 +713,20 @@ fn real_router(dir: &std::path::Path) -> Router {
 }
 
 async fn status_for(router: &Router, method: &str, path: &str, key: Option<&str>) -> String {
+    let (content_type, payload) = probe_request(method, path);
     let mut builder = Request::builder()
         .method(Method::from_bytes(method.as_bytes()).unwrap())
         .uri(probe_uri(path))
-        .header("content-type", "application/json");
+        .header("content-type", content_type);
     if let Some(key) = key {
         builder = builder
             .header("authorization", format!("Bearer {key}"))
             .header("x-api-key", key);
     }
-    let body = if method == "GET" {
+    let body = if method == "GET" || method == "DELETE" {
         Body::empty()
-    } else if let Some((_, _, body)) = PROBE_BODIES
-        .iter()
-        .find(|(m, p, _)| *m == method && *p == path)
-    {
-        Body::from(*body)
     } else {
-        Body::from("{}")
+        Body::from(payload)
     };
     match tokio::time::timeout(
         Duration::from_secs(10),
@@ -473,6 +844,18 @@ async fn isolation_contract_anonymous_route_sweep() {
         "route parser found only {} routes",
         routes.len()
     );
+    assert!(KNOWN_GAPS.is_empty(), "KNOWN_GAPS must stay empty");
+    assert!(INCONCLUSIVE.is_empty(), "INCONCLUSIVE must stay empty");
+    for (method, path) in &routes {
+        if method == "POST" || method == "PUT" {
+            assert!(
+                PROBE_BODIES
+                    .iter()
+                    .any(|(m, p, _, _)| m == method && p == path),
+                "POST/PUT {method} {path} needs a well-formed probe body"
+            );
+        }
+    }
     let registered = |m: &str, p: &str| routes.iter().any(|(rm, rp)| rm == m && rp == p);
     for (method, path) in ANONYMOUS_ALLOWLIST {
         assert!(
@@ -555,6 +938,46 @@ async fn isolation_contract_anonymous_route_sweep() {
                 "KNOWN_GAPS entry no longer open: {method} {path} -> {statuses}"
             )),
             _ => {}
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A verified caller with the sweep's write body must get past the request
+/// extractor. 400/415/422 here means the probe body is not well-formed, so
+/// an anonymous probe could be rejected before authentication.
+#[tokio::test]
+async fn isolation_contract_anonymous_route_sweep_write_bodies_reach_auth() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _env = setup(dir.path());
+    let router = real_router(dir.path());
+    let token = jwt_for("tenant-a", &["DA"], "project-a");
+    let mut failures = Vec::new();
+    for (method, path, content_type, body) in PROBE_BODIES {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::from_bytes(method.as_bytes()).unwrap())
+                    .uri(probe_uri(path))
+                    .header("content-type", *content_type)
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(*body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let extractor_reject = matches!(status.as_u16(), 413 | 415)
+            || text.contains("Failed to deserialize")
+            || text.contains("missing field")
+            || text.contains("Invalid `boundary`")
+            || text.contains("Expected request");
+        if extractor_reject {
+            failures.push(format!("{method} {path} -> {status} {text}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

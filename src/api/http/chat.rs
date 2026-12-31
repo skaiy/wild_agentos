@@ -1783,7 +1783,7 @@ fn write_public_audit(
     status: u16,
     started: std::time::Instant,
     result: &str,
-) {
+) -> Result<(), String> {
     let entry = json!({
         "ts": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string(),
         "client_id": ctx.client_id,
@@ -1795,7 +1795,27 @@ fn write_public_audit(
         "latency_ms": started.elapsed().as_millis() as u64,
         "tenant_id": ctx.tenant_id,
     });
-    api_gov::append_audit(&entry);
+    api_gov::append_audit(&entry)
+}
+
+fn audit_write_failed_response() -> axum::response::Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({ "error": "audit_write_failed" })),
+    )
+        .into_response()
+}
+
+fn record_public_audit(
+    ctx: &api_gov::ApiCallerContext,
+    agent_id: &str,
+    endpoint: &str,
+    status: u16,
+    started: std::time::Instant,
+    result: &str,
+) -> Result<(), Box<axum::response::Response>> {
+    write_public_audit(ctx, agent_id, endpoint, status, started, result)
+        .map_err(|_| Box::new(audit_write_failed_response()))
 }
 
 /// 把限流/配额判定失败映射为 (状态码, 响应体, Retry-After 秒)。
@@ -1834,7 +1854,8 @@ async fn public_gate(
     };
     let published = agent_is_published(state, id, &ctx.tenant_id).await;
     if !ctx.granted_agent_ids.iter().any(|a| a == id) || published.is_none() {
-        write_public_audit(&ctx, id, endpoint, 403, started, "not_in_scope");
+        record_public_audit(&ctx, id, endpoint, 403, started, "not_in_scope")
+            .map_err(|resp| *resp)?;
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "agent not in scope", "id": id })),
@@ -1842,7 +1863,8 @@ async fn public_gate(
             .into_response());
     }
     if published == Some(false) {
-        write_public_audit(&ctx, id, endpoint, 403, started, "not_published");
+        record_public_audit(&ctx, id, endpoint, 403, started, "not_published")
+            .map_err(|resp| *resp)?;
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "agent not published", "id": id })),
@@ -1867,7 +1889,8 @@ async fn public_gate(
         Ok(g) => g,
         Err(denied) => {
             let (code, body, retry) = usage_denied_response(&denied);
-            write_public_audit(&ctx, id, endpoint, code.as_u16(), started, "throttled");
+            record_public_audit(&ctx, id, endpoint, code.as_u16(), started, "throttled")
+                .map_err(|resp| *resp)?;
             let mut resp = (code, Json(body)).into_response();
             if let Some(r) = retry {
                 if let Ok(hv) = r.to_string().parse() {
@@ -1897,7 +1920,9 @@ pub(crate) async fn public_agent_chat_handler(
     };
     let message = req.message.trim().to_string();
     if message.is_empty() {
-        write_public_audit(&ctx, &id, "chat", 400, started, "empty_message");
+        if let Err(resp) = record_public_audit(&ctx, &id, "chat", 400, started, "empty_message") {
+            return *resp;
+        }
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "message 不能为空" })),
@@ -1906,19 +1931,23 @@ pub(crate) async fn public_agent_chat_handler(
     }
     let messages = single_user_message(&message, &req.images);
     if let Err((status, body)) = validate_image_payload(&messages) {
-        write_public_audit(
+        if let Err(resp) = record_public_audit(
             &ctx,
             &id,
             "chat",
             status.as_u16(),
             started,
             "image_payload_rejected",
-        );
+        ) {
+            return *resp;
+        }
         return (status, Json(body)).into_response();
     }
     let (status, body) = run_agent_chat(&state, &id, messages, None).await;
     touch_key_last_used(&state, &ctx.key_id).await;
-    write_public_audit(&ctx, &id, "chat", status.as_u16(), started, "ok");
+    if let Err(resp) = record_public_audit(&ctx, &id, "chat", status.as_u16(), started, "ok") {
+        return *resp;
+    }
     (status, Json(body)).into_response()
 }
 
@@ -2052,7 +2081,11 @@ fn build_sse_response(
         }
         }
         if cancelled {
-            write_public_audit(&ctx, &id, endpoint, 200, started, "task_cancelled");
+            if write_public_audit(&ctx, &id, endpoint, 200, started, "task_cancelled").is_err() {
+                yield Ok(Event::default()
+                    .event("error")
+                    .data(json!({ "error": "audit_write_failed" }).to_string()));
+            }
             return;
         }
         // 尾包。
@@ -2089,7 +2122,11 @@ fn build_sse_response(
         } else {
             (502u16, "error")
         };
-        write_public_audit(&ctx, &id, endpoint, status, started, result);
+        if write_public_audit(&ctx, &id, endpoint, status, started, result).is_err() {
+            yield Ok(Event::default()
+                .event("error")
+                .data(json!({ "error": "audit_write_failed" }).to_string()));
+        }
     };
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
@@ -2111,7 +2148,11 @@ pub(crate) async fn public_agent_chat_stream_handler(
     let bound_task = req.task_id.clone();
     let message = req.message.trim().to_string();
     if message.is_empty() {
-        write_public_audit(&ctx, &id, "chat_stream", 400, started, "empty_message");
+        if let Err(resp) =
+            record_public_audit(&ctx, &id, "chat_stream", 400, started, "empty_message")
+        {
+            return *resp;
+        }
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "message 不能为空" })),
@@ -2125,7 +2166,11 @@ pub(crate) async fn public_agent_chat_stream_handler(
     let rc = match build_chat_context(&state, &id, messages, None).await {
         Ok(c) => c,
         Err((status, body)) => {
-            write_public_audit(&ctx, &id, "chat_stream", status.as_u16(), started, "error");
+            if let Err(resp) =
+                record_public_audit(&ctx, &id, "chat_stream", status.as_u16(), started, "error")
+            {
+                return *resp;
+            }
             return (status, Json(body)).into_response();
         }
     };
@@ -2277,7 +2322,9 @@ pub(crate) async fn openai_chat_completions_handler(
         .iter()
         .any(|message| message.role == "user" && !message.content.as_text().trim().is_empty())
     {
-        write_public_audit(&ctx, &id, endpoint, 400, started, "empty_message");
+        if let Err(resp) = record_public_audit(&ctx, &id, endpoint, 400, started, "empty_message") {
+            return *resp;
+        }
         return openai_error(
             StatusCode::BAD_REQUEST,
             "messages 中缺少非空 user 内容",
@@ -2309,7 +2356,11 @@ pub(crate) async fn openai_chat_completions_handler(
     let rc = match build_chat_context(&state, &id, gateway_messages, None).await {
         Ok(c) => c,
         Err((status, body)) => {
-            write_public_audit(&ctx, &id, endpoint, status.as_u16(), started, "error");
+            if let Err(resp) =
+                record_public_audit(&ctx, &id, endpoint, status.as_u16(), started, "error")
+            {
+                return *resp;
+            }
             let msg = body
                 .get("error")
                 .and_then(|v| v.as_str())
@@ -2340,11 +2391,15 @@ pub(crate) async fn openai_chat_completions_handler(
                 .first()
                 .and_then(|c| c.message.content.clone())
                 .unwrap_or_default();
-            write_public_audit(&ctx, &id, endpoint, 200, started, "ok");
+            if let Err(resp) = record_public_audit(&ctx, &id, endpoint, 200, started, "ok") {
+                return *resp;
+            }
             openai_completion_json(&id, &answer, rc.vision_mount_unavailable)
         }
         Err(e) => {
-            write_public_audit(&ctx, &id, endpoint, 502, started, "error");
+            if let Err(resp) = record_public_audit(&ctx, &id, endpoint, 502, started, "error") {
+                return *resp;
+            }
             openai_error(
                 StatusCode::BAD_GATEWAY,
                 format!("LLM 网关调用失败：{}", e),

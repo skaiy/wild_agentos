@@ -47,7 +47,10 @@ struct EmbeddingData {
 impl OneApiEmbeddingService {
     pub fn new(api_url: &str, api_key: &str, model: &str, dimension: usize) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("embedding HTTP client"),
             api_url: api_url.to_string(),
             api_key: api_key.to_string(),
             model: model.to_string(),
@@ -228,6 +231,7 @@ impl OllamaEmbeddingService {
         Self {
             client: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(timeout_secs))
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap_or_default(),
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -562,6 +566,37 @@ mod tests {
         let svc = FallbackEmbeddingService::new();
         assert_eq!(svc.provider(), "fallback");
         assert!(svc.health_check().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn oneapi_embedding_client_does_not_follow_redirects() {
+        let hits = Arc::new(AtomicBool::new(false));
+        let hits_clone = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/v1/models",
+                axum::routing::get(|| async { axum::response::Redirect::temporary("/followed") }),
+            )
+            .route(
+                "/followed",
+                axum::routing::get(move || {
+                    let hits_clone = hits_clone.clone();
+                    async move {
+                        hits_clone.store(true, Ordering::SeqCst);
+                        "followed"
+                    }
+                }),
+            );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let service =
+            OneApiEmbeddingService::new(&format!("http://{address}"), "test-key", "embed-test", 3);
+        assert!(service.health_check().await.is_err());
+        assert!(!hits.load(Ordering::SeqCst));
     }
 
     struct CountingEmbed {

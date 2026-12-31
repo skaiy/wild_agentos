@@ -165,12 +165,15 @@ do not set either in production.
 
 ---
 
-The default binary starts the HTTP/SSE server on port `8080` and gRPC on
-`127.0.0.1:50051`. gRPC requires the same verified JWT as HTTP
+The default binary starts the HTTP/SSE server on `127.0.0.1:8080` and gRPC on
+`127.0.0.1:50051`. A published deployment sets `api.http_addr` or
+`AGENT_OS_API_HTTP_ADDR` to `0.0.0.0:8080` or another explicit address. gRPC requires the same verified JWT as HTTP
 (`authorization: Bearer`). Set `api.grpc_addr` or `AGENT_OS_API_GRPC_ADDR` to
 listen on another interface; that override is explicit. Prometheus metrics are
 scraped as `GET /metrics` on that HTTP port (not on `api.metrics_port` / 9090,
-which currently has no listener). Start it from a checkout with the provided
+which currently has no listener). The scrape is closed by default; send
+`X-Metrics-Token` matching `AGENTOS_METRICS_SCRAPE_TOKEN`, use verified
+credentials, or set `AGENTOS_METRICS_PUBLIC=true`. Start it from a checkout with the provided
 `config.yaml`:
 
 ```bash
@@ -208,6 +211,8 @@ production HS256 configuration.
   agent-definition pinning (partial; see status in doc)
 - [Client audit events](docs/32-client-audit-events.md) — access-layer ingest
   and claims-scoped query of client login, session, upload, and review events
+- [Audit integrity](docs/36-audit-integrity.md) — hash-chained audit logs,
+  verify command, and outbound egress allowlist
 - [Outbound A2A adapter](docs/19-a2a-outbound.md)
 - [Private-deployment benchmark](docs/19-private-deploy-benchmark.md)
 - [Performance and cost benchmarks](docs/38-performance.md)

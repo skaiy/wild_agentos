@@ -1,5 +1,7 @@
 pub mod a2a;
 pub mod api;
+/// Tamper-evident audit chain, verification, and secret redaction.
+pub mod audit;
 pub mod batch;
 pub mod blob;
 pub mod config;
@@ -18,6 +20,9 @@ pub mod templates;
 pub mod tools;
 pub mod utils;
 pub mod worker;
+
+/// Outbound HTTP egress policy for caller-influenced URLs.
+pub mod egress;
 
 pub mod causal;
 /// Skill graph versioned snapshots & temporal hyperedges.

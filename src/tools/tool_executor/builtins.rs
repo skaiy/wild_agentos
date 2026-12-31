@@ -360,18 +360,28 @@ pub(super) async fn execute_web_fetch(input: Value) -> Result<Value, String> {
         serde_json::from_value(input).map_err(|e| format!("Invalid input: {}", e))?;
     let started = Instant::now();
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-        .redirect(reqwest::redirect::Policy::limited(10))
-        .build()
-        .map_err(|e| format!("HTTP client: {}", e))?;
+    let target = crate::egress::vet_url(&params.url)
+        .await
+        .map_err(|error| error.to_string())?;
+    let client =
+        crate::egress::pinned_client(&target, 60).map_err(|e| format!("HTTP client: {}", e))?;
 
     let mut last_err = String::new();
     let mut resp = None;
     for attempt in 0..3 {
-        match client.get(&params.url).send().await {
+        match client
+            .get(target.url.clone())
+            .header(
+                reqwest::header::USER_AGENT,
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            )
+            .send()
+            .await
+        {
             Ok(r) => {
+                if r.status().is_redirection() {
+                    return Err("outbound destination returned a redirect".to_string());
+                }
                 resp = Some(r);
                 break;
             }
@@ -441,13 +451,14 @@ pub(super) async fn execute_web_fetch(input: Value) -> Result<Value, String> {
 pub(super) async fn execute_exa_search(query: &str, started: Instant) -> Result<Value, String> {
     let api_key = std::env::var("EXA_API_KEY").map_err(|_| "EXA_API_KEY not set".to_string())?;
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("HTTP client: {}", e))?;
+    let target = crate::egress::vet_url("https://api.exa.ai/search")
+        .await
+        .map_err(|error| error.to_string())?;
+    let client =
+        crate::egress::pinned_client(&target, 30).map_err(|e| format!("HTTP client: {}", e))?;
 
     let resp = client
-        .post("https://api.exa.ai/search")
+        .post(target.url.clone())
         .header("x-api-key", &api_key)
         .header("Content-Type", "application/json")
         .json(&serde_json::json!({
@@ -534,30 +545,41 @@ pub(super) async fn execute_web_search(input: Value) -> Result<Value, String> {
         };
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-        .build()
-        .map_err(|e| format!("HTTP client: {}", e))?;
-
     // all search fallbacks inside one async block; any network error is caught
     // by the match Err(e) => Ok(json!({error, suggestion})) guard below,
     // preventing Plan from exiting on network failure.
     let html_result: Result<(reqwest::StatusCode, String, String), String> = (async {
+        async fn get_search(url: &str) -> Result<reqwest::Response, String> {
+            let target = crate::egress::vet_url(url)
+                .await
+                .map_err(|error| error.to_string())?;
+            let client = crate::egress::pinned_client(&target, 15)
+                .map_err(|e| format!("HTTP client: {}", e))?;
+            let resp = client
+                .get(target.url.clone())
+                .header(
+                    "Accept",
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                )
+                .header(
+                    reqwest::header::USER_AGENT,
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                )
+                .send()
+                .await
+                .map_err(|e| format!("Search: {}", e))?;
+            if resp.status().is_redirection() {
+                return Err("outbound destination returned a redirect".to_string());
+            }
+            Ok(resp)
+        }
+
         // prefer DuckDuckGo Lite
         let lite_url = format!(
             "https://lite.duckduckgo.com/lite/?q={}",
             urlencode(&params.query)
         );
-        let resp = client
-            .get(&lite_url)
-            .header(
-                "Accept",
-                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            )
-            .send()
-            .await
-            .map_err(|e| format!("Search: {}", e))?;
+        let resp = get_search(&lite_url).await?;
         let status = resp.status();
         let body = resp.text().await.map_err(|e| format!("Read: {}", e))?;
 
@@ -570,15 +592,7 @@ pub(super) async fn execute_web_search(input: Value) -> Result<Value, String> {
             "https://html.duckduckgo.com/html/?q={}",
             urlencode(&params.query)
         );
-        let resp = client
-            .get(&html_url)
-            .header(
-                "Accept",
-                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            )
-            .send()
-            .await
-            .map_err(|e| format!("Search: {}", e))?;
+        let resp = get_search(&html_url).await?;
         let status2 = resp.status();
         let body2 = resp.text().await.map_err(|e| format!("Read: {}", e))?;
 
@@ -591,9 +605,7 @@ pub(super) async fn execute_web_search(input: Value) -> Result<Value, String> {
             "https://api.duckduckgo.com/?q={}&format=json&no_html=1",
             urlencode(&params.query)
         );
-        let resp = client
-            .get(&api_url)
-            .send()
+        let resp = get_search(&api_url)
             .await
             .map_err(|e| format!("API: {}", e))?;
         let api_body = resp.text().await.map_err(|e| format!("Read: {}", e))?;

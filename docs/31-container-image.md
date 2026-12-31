@@ -63,11 +63,20 @@ form, so an empty data volume stays live when no remote embedding backend
 is running. Kubernetes keeps liveness on `/health` and readiness on `/ready`
 (`deploy/k8s/deployment.yaml`).
 
+## Network bind
+
+The process default HTTP bind is `127.0.0.1:8080`. The container image and
+`docker-compose.yml` set `AGENT_OS_API_HTTP_ADDR=0.0.0.0:8080` so the
+published port accepts connections. An unset or empty
+`MCP_OUTBOUND_ALLOWED_ORIGINS` lets the container start and denies catalog
+MCP outbound calls. Set the variable to the catalog origins the deployment
+may call.
+
 ## Upgrading an existing deployment
 
 - Compose: pull the new `docker-compose.yml` (its `healthcheck.test` no longer
   calls curl) together with the new image. An old compose file that still runs
   `curl` reports the new container as unhealthy.
 - Debugging: `docker exec ... sh` no longer works. Use `docker logs`, the
-  `/health` and `/metrics` endpoints, or attach a debug container that shares
+  `/health` endpoint, or attach a debug container that shares
   the process namespace.

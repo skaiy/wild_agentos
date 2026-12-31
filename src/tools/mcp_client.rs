@@ -164,6 +164,7 @@ pub struct McpClient {
     servers: HashMap<String, McpServerState>,
     processes: HashMap<String, StdioProcess>,
     stdio_configs: HashMap<String, McpStdioServerConfig>,
+    #[allow(dead_code)]
     http_client: Client,
     next_id: std::sync::atomic::AtomicU64,
 }
@@ -502,9 +503,17 @@ impl McpClient {
         url: &str,
         request: &JsonRpcRequest,
     ) -> Result<JsonRpcResponse, CoreError> {
-        let response = self
-            .http_client
-            .post(url)
+        let target = crate::egress::vet_url(url)
+            .await
+            .map_err(|error| CoreError::Internal {
+                message: error.to_string(),
+            })?;
+        let client =
+            crate::egress::pinned_client(&target, 30).map_err(|e| CoreError::Internal {
+                message: format!("MCP HTTP client: {}", e),
+            })?;
+        let response = client
+            .post(target.url.clone())
             .json(request)
             .send()
             .await
@@ -513,6 +522,11 @@ impl McpClient {
             })?;
 
         let status = response.status();
+        if status.is_redirection() {
+            return Err(CoreError::Internal {
+                message: "MCP HTTP request returned a redirect".to_string(),
+            });
+        }
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             return Err(CoreError::Internal {

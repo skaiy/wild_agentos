@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::{
     extract::{RawQuery, State},
     http::{header, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     Json,
 };
 use serde::{Deserialize, Serialize};
@@ -693,7 +693,13 @@ pub(crate) fn pipeline_write_response(error: PipelineWriteError) -> axum::respon
     }
 }
 
-pub(crate) async fn list_skills_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+pub(crate) async fn list_skills_handler(
+    State(state): State<Arc<AppState>>,
+    identity: UserIdentity,
+) -> Response {
+    if let Err(response) = super::default_deny::require_read_claims(&identity, "skill list") {
+        return *response;
+    }
     let skills = state.core.skills.list_all_skills();
     let trusted_key_count = state.core.skills.trusted_key_count();
     let enriched: Vec<Value> = skills
@@ -712,6 +718,7 @@ pub(crate) async fn list_skills_handler(State(state): State<Arc<AppState>>) -> i
         "trusted_key_count": trusted_key_count,
         "skills": enriched,
     }))
+    .into_response()
 }
 
 /// skill.yaml 下载端点的查询参数。

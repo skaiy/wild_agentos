@@ -106,6 +106,7 @@ Output strictly in the following JSON format, without any additional text, expla
 
     async fn call_llm(&self, prompt: &str) -> Result<String, String> {
         let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("failed to create HTTP client: {}", e))?;
 

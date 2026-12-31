@@ -74,7 +74,9 @@ best-effort event-publication failures do not alter the HTTP result.
 | `violated` | guardrail violation rolled staging back |
 
 Every event carries `tenant_id`, `project_id`, `actor_id`, `action_id`,
-`staging_id`, `decision`, `violations`, and `timestamp`.
+`staging_id`, `decision`, `violations`, and `timestamp`. The same record is
+persisted, redacted, and sealed. Callers with verified isolation claims can
+page their own history with `GET /api/v1/audit/actions?limit=&offset=`.
 
 ### Approval API (verified JWT claims required)
 

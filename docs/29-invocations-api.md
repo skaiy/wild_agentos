@@ -645,7 +645,7 @@ safe texts and never echo tokens, inputs or the original request.
 | Status | `error` | When |
 | --- | --- | --- |
 | 400 | `field_not_allowed`, `invalid_idempotency_key`, `invalid_request`, `invalid_if_match`, `idempotency_unsupported` | Scope or server fields in body; malformed key; invalid §4 field (including an `input_ref.uri` that fails the §4.2 shape check); malformed `If-Match`; `Idempotency-Key` sent before [#315](https://github.com/skaiy/wild_agentos/issues/315) (temporary code, §11) |
-| 401 | `verified_isolation_claims_required` | No verified claims |
+| 401 | `authentication_required` or `verified_isolation_claims_required` | No credentials, or no verified claims |
 | 403 | `claims_incomplete`, `cancel_not_permitted` | Defaulted project (body may carry `missing_field`); cancel by an actor that is neither the creator nor a DA |
 | 404 | `not_found` | Unknown id or another scope (identical body) |
 | 409 | `idempotency_key_conflict`, `idempotency_key_in_progress`, `revision_conflict`, `illegal_transition` | See §6, §7; a `revision_conflict` body may carry `current_revision`. `agent_revision_mismatch` is not returned (§4.3) |

@@ -381,7 +381,15 @@ pub(crate) async fn create_entity_resolution_suggestion_handler(
 /// 存储不可用时回退硬编码定义，保证只读契约零回归。
 pub(crate) async fn ontology_types_handler(
     State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+    identity: super::iam::UserIdentity,
+) -> Response {
+    if let Err(response) = super::default_deny::require_read_claims(&identity, "ontology types") {
+        return *response;
+    }
+    ontology_types_body(state).await
+}
+
+async fn ontology_types_body(state: Arc<AppState>) -> Response {
     use crate::knowledge_graph::ontology_store::OntologyStore;
     let ont = (|| {
         let store = OntologyStore::with_shared_store(state.kg_store.clone()).ok()?;
@@ -402,6 +410,7 @@ pub(crate) async fn ontology_types_handler(
         "action_types": ont.action_types,
         "functions": ont.functions,
     }))
+    .into_response()
 }
 
 /// GET /api/v1/ontology/guardrails — 返回当前 claims 已认证调用方可读取的域默认护栏。
@@ -2506,6 +2515,28 @@ async fn emit_action_audit(
             return;
         }
     };
+    match serde_json::from_str::<Value>(&payload) {
+        Ok(value) => {
+            if let Err(error) = crate::audit::persist_action_audit(&value) {
+                error!(
+                    action_id,
+                    staging_id,
+                    decision,
+                    %error,
+                    "failed to persist action audit event"
+                );
+            }
+        }
+        Err(error) => {
+            error!(
+                action_id,
+                staging_id,
+                decision,
+                %error,
+                "failed to parse action audit event for persist"
+            );
+        }
+    }
     // EventBus emission is intentionally best-effort: its API does not expose
     // delivery failures, and audit publication must never change an action's
     // already-determined HTTP outcome.
@@ -3608,8 +3639,10 @@ mod ontology_crud_tests {
             .route("/api/v1/ontology/types", get(ontology_types_handler))
             .with_state(state);
 
+        let token = test_jwt("tenant-a");
         let req = axum::http::Request::builder()
             .uri("/api/v1/ontology/types")
+            .header("authorization", format!("Bearer {token}"))
             .body(axum::body::Body::empty())
             .unwrap();
         let resp = router.oneshot(req).await.unwrap();
@@ -3718,6 +3751,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -3871,6 +3905,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -4048,6 +4083,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -4081,6 +4117,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -4201,6 +4238,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -4758,6 +4796,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )

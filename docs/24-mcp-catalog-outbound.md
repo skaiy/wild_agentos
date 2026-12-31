@@ -62,14 +62,13 @@ MCP_OUTBOUND_MAX_RESPONSE_BYTES=1048576
 
 Replace `PRIVATE_NETWORK_CIDR` with the CIDR routed by your private network.
 
-When the allowlist is unset, only each catalog entry's registered origin is
-allowed. Invalid or changed endpoints are rejected before any outbound request.
+`MCP_OUTBOUND_ALLOWED_ORIGINS` is the catalog outbound allowlist in every mode.
+An unset or empty value lets the process start and denies every catalog MCP
+outbound call. Catalog register and invoke reject those calls. A present list
+that contains an invalid origin still fails closed. Invalid or changed
+endpoints are rejected before any outbound request.
 The timeout and response-size settings are optional positive integers; the
-values shown are the secure defaults.
-
-When `AGENTOS_AUTH_STRICT=true`, `MCP_OUTBOUND_ALLOWED_ORIGINS` is required.
-An unset or empty value prevents startup and catalog register/invoke requests
-also reject it as defense in depth. HTTP redirects are never followed.
+values shown are the secure defaults. HTTP redirects are never followed.
 
 Before minting a JWT, each catalog invoke resolves a hostname exactly once,
 rejects the entire answer if any address is not permitted, and pins all vetted
@@ -81,25 +80,20 @@ IP-literal endpoints do not require DNS resolution.
 By default, loopback, link-local (including metadata), private IPv4 and IPv6,
 unspecified, shared/CGNAT, `192.0.0.0/24`, benchmark, multicast, and reserved
 addresses are blocked, including IPv4-mapped, IPv4-compatible, and NAT64
-(`64:ff9b::/96`) IPv6 forms. Three explicit permission rules apply:
+(`64:ff9b::/96`) IPv6 forms. Two explicit permission rules apply:
 
 1. **Listed origin.** An endpoint (hostname or IP literal) whose exact origin
    (scheme, host, and port) appears in `MCP_OUTBOUND_ALLOWED_ORIGINS` may
    resolve to private, loopback, or other blocked addresses, such as a sidecar
    addressed by its container hostname. A hostname is still resolved only once;
    every vetted address is pinned and no proxy is used.
-2. **Local development.** In non-strict local development with the origin
-   allowlist **unset**, an IP-literal endpoint may use loopback or private
-   addresses.
-3. **Optional CIDR opt-in.** A hostname that is not covered by rule 1 may
-   resolve into `MCP_OUTBOUND_ALLOWED_PRIVATE_CIDRS` (a comma-separated CIDR
-   list, as shown above), which permits the whole segment. Every resolved
-   address must be permitted.
+2. **Optional CIDR opt-in.** A listed hostname may also resolve into
+   `MCP_OUTBOUND_ALLOWED_PRIVATE_CIDRS` (a comma-separated CIDR list, as
+   shown above). Every resolved address must be permitted. An origin that
+   is absent from `MCP_OUTBOUND_ALLOWED_ORIGINS` is rejected before DNS.
 
 A hostname that matches none of these rules and resolves to a blocked address
-is rejected. In particular, with the origin allowlist unset and no CIDR
-configured, a hostname resolving to a private or loopback address returns
-`403`.
+is rejected. An unset origin allowlist denies every catalog destination.
 
 The following addresses are **never** permitted, even when the origin is listed
 or a configured CIDR covers them: link-local (`169.254.0.0/16` and
@@ -113,7 +107,7 @@ network segments. A deployment whose sidecar origin is already in
 remains available when a whole segment must be reachable by hostnames that are
 not listed individually; it never acts as a boolean "allow private" switch.
 Malformed CIDRs fail closed with `503 mcp_outbound_allowlist_required` on invoke
-and prevent startup in strict mode. Rejected addresses return
+and prevent startup. Rejected addresses return
 `403 mcp_endpoint_not_allowed`; failed or empty DNS answers return
 `502 outbound_mcp_call_failed`. Neither response includes resolved addresses.
 

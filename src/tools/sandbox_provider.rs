@@ -14,6 +14,16 @@ use serde_json::Value;
 
 use crate::core::event_bus::EventBus;
 
+/// HTTP client used by the external sandbox gateway adapter.
+/// Redirects are not followed.
+#[cfg(any(test, feature = "external-sandbox"))]
+pub(crate) fn sandbox_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("sandbox HTTP client")
+}
+
 pub const SANDBOX_AUDIT_EVENT: &str = "SANDBOX_AUDIT";
 const SANDBOX_AUDIT_SOURCE: &str = "external-sandbox-provider";
 
@@ -255,7 +265,7 @@ pub mod http {
         pub fn new(base_url: Url) -> Self {
             Self {
                 base_url,
-                client: Client::new(),
+                client: super::sandbox_http_client(),
             }
         }
 
@@ -375,5 +385,42 @@ mod tests {
             stderr: String::new(),
         };
         assert!(result.validate("task-3").is_err());
+    }
+
+    #[tokio::test]
+    async fn http_sandbox_client_does_not_follow_redirects() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let hits = Arc::new(AtomicBool::new(false));
+        let hits_clone = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/tasks",
+                axum::routing::post(|| async { axum::response::Redirect::temporary("/followed") }),
+            )
+            .route(
+                "/followed",
+                axum::routing::post(move || {
+                    let hits_clone = hits_clone.clone();
+                    async move {
+                        hits_clone.store(true, Ordering::SeqCst);
+                        axum::Json(serde_json::json!({"task_id": "followed"}))
+                    }
+                }),
+            );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let response = sandbox_http_client()
+            .post(format!("http://{address}/tasks"))
+            .json(&request("task-redirect"))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_redirection());
+        assert!(!hits.load(Ordering::SeqCst));
     }
 }

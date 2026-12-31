@@ -173,7 +173,7 @@ Claims mint the following isolated layout:
 | Mint | Contract |
 | --- | --- |
 | graph IRI | `graph://{tenant}/{project}` |
-| object prefix | `{tenant}/` |
+| object prefix | `{tenant}/{project}/` |
 | vector namespace | `vector://{tenant}/{project}` |
 | L0 path | `/data/l0/{tenant}` |
 
@@ -210,7 +210,7 @@ scripts/isolation-diagnose --data-root data --json
 The default output is an isolation-matrix Markdown snippet with `路径 | 身份 |
 期望 | 实测` columns. It reports durable `graph://{tenant}/{project}` and
 `vector://{tenant}/{project}` marker presence per tenant/project, local blob
-object counts under `blobs/{tenant}/`, tenant L0 directory existence, and the
+object counts under `blobs/{tenant}/{project}/`, tenant L0 directory existence, and the
 historical `graph:world`, `tenant:<id>`, `l0_store/l0.redb`, and
 `tenant:<id>/kb/...` indicators.
 
@@ -371,9 +371,9 @@ not migrated or read through by this path.
 ### Blob
 
 `BlobStore::put`, `get`, `delete`, and `exists` take `IsolationClaims` and only
-accept a relative key. The backend mints `{tenant}/` with
+accept a relative key. The backend mints `{tenant}/{project}/` with
 `object_key_prefix()`, so new objects use keys such as
-`{tenant}/kb/<kbid>/<sha256>`. HTTP upload, raw-document retrieval, and
+`{tenant}/{project}/kb/<kbid>/<sha256>`. HTTP upload, raw-document retrieval, and
 rebuild paths require JWT-verified claims before using the BlobStore.
 
 Existing `tenant:default/kb/...` objects are still historical objects. No

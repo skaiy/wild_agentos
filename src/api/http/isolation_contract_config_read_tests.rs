@@ -177,11 +177,8 @@ async fn isolation_contract_config_read_rejects_anonymous() {
     let router = router(dir.path(), json!({"before": true}));
     let (status, body) = request(&router, Method::GET, Value::Null, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(error(&body)["error"], "unauthorized");
-    assert_eq!(
-        error(&body)["message"],
-        "a verified JWT is required to read configuration"
-    );
+    assert_eq!(error(&body)["error"], "authentication_required");
+    assert_eq!(error(&body)["message"], "Verified credentials are required");
 }
 
 #[tokio::test]

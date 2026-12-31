@@ -182,7 +182,9 @@ none. The first load in a process that finds such runs logs one warning and
 updates a counter, and those rows stay on disk.
 Platform-admin registration is recorded under the platform tenant. A customer
 tenant cannot currently expose those skills. `GET /api/v1/skills/pipeline-runs`
-is unauthenticated and omits `publisher_tenant_id` and `publisher_project_id`.
+requires verified isolation claims and omits `publisher_tenant_id` and `publisher_project_id`.
+`GET /api/v1/skills` also requires verified credentials unless
+`AGENTOS_ALLOW_ANONYMOUS_READS=true`.
 The refusal does not include the Skill description or input schema. A verified token
 with no project claim is rejected with `403` and `mcp_claims_incomplete`; a
 project whose id is the literal `default` is still valid when the claim names

@@ -146,11 +146,12 @@ cargo test --workspace
 
 ## 本地运行
 
-默认 binary 启动 HTTP/SSE server（端口 `8080`）与 gRPC（`127.0.0.1:50051`）。
+默认 binary 在 `127.0.0.1:8080` 启动 HTTP/SSE server，并在 `127.0.0.1:50051` 启动 gRPC。对外发布的部署把 `api.http_addr` 或 `AGENT_OS_API_HTTP_ADDR` 设为 `0.0.0.0:8080` 或其他明确地址。
 gRPC 要求与 HTTP 相同的已验证 JWT（`authorization: Bearer`）。监听其他地址请设置
 `api.grpc_addr` 或 `AGENT_OS_API_GRPC_ADDR`；该覆盖是显式的。
 Prometheus 指标通过该 HTTP 口的 `GET /metrics` 抓取（不是 `api.metrics_port` /
-9090——该端口当前没有监听）。在 checkout 根目录使用提供的 `config.yaml` 启动：
+9090——该端口当前没有监听）。抓取默认关闭：发送与 `AGENTOS_METRICS_SCRAPE_TOKEN`
+一致的 `X-Metrics-Token`，使用已验证凭证，或设置 `AGENTOS_METRICS_PUBLIC=true`。在 checkout 根目录使用提供的 `config.yaml` 启动：
 
 ```bash
 cargo run --bin wild-agent-os-core
@@ -178,6 +179,7 @@ configuration。
 - [EV 维修示例知识包](docs/24-ev-repair-example-pack.zh.md) — 虚构展示包、SHACL 与包级 CI 门
 - [Invocations API](docs/29-invocations-api.zh.md) — 持久调用、用量/成本与定义修订固定（部分实现，见文档状态）
 - [客户端审计事件](docs/32-client-audit-events.zh.md) — 接入层写入登录、会话、上传与复核事件，并按 claims 作用域查询
+- [审计完整性](docs/36-audit-integrity.zh.md) — 哈希链审计日志、校验命令与出站访问名单
 - [Admin control-plane API matrix](docs/23-admin-control-plane-api-matrix.zh.md) —
   Admin 与内核 API 的当前覆盖范围及访问边界
 - [Outbound A2A adapter](docs/19-a2a-outbound.md)

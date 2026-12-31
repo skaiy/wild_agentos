@@ -54,12 +54,10 @@ MCP_OUTBOUND_MAX_RESPONSE_BYTES=1048576
 
 请将 `PRIVATE_NETWORK_CIDR` 替换为您的私有网络所路由的 CIDR。
 
-未设置 allowlist 时，只允许每个 Catalog 条目已登记的 origin。无效或已改变的
-endpoint 会在发送任何出站请求前被拒绝。超时和响应大小设置均为可选的正整数；
-上面的值即安全默认值。
-
-当 `AGENTOS_AUTH_STRICT=true` 时，必须设置 `MCP_OUTBOUND_ALLOWED_ORIGINS`。
-未设置或空值会阻止启动；Catalog 的登记和调用也会再次拒绝该配置，作为纵深防御。
+所有模式下，`MCP_OUTBOUND_ALLOWED_ORIGINS` 都是 Catalog 出站允许名单。
+未设置或空值时进程仍可启动，并拒绝每一次 Catalog MCP 出站调用。
+Catalog 的登记和调用会拒绝这些请求。名单已设置但含有无效 origin 时仍然失败关闭。
+无效或已改变的 endpoint 会在发送任何出站请求前被拒绝。超时和响应大小设置均为可选的正整数；上面的值即安全默认值。
 HTTP redirect 永远不会被跟随。
 
 每次 Catalog 调用在签发 JWT 之前仅解析 hostname 一次；只要返回的任一地址未获许可，
@@ -69,22 +67,20 @@ HTTP redirect 永远不会被跟随。
 
 默认阻止 loopback、link-local（包括 metadata）、IPv4/IPv6 私有地址、unspecified、
 shared/CGNAT、`192.0.0.0/24`、benchmark、multicast 及 reserved 地址，也包括
-IPv4-mapped、IPv4-compatible 和 NAT64（`64:ff9b::/96`）IPv6 形式。有三条显式
+IPv4-mapped、IPv4-compatible 和 NAT64（`64:ff9b::/96`）IPv6 形式。有两条显式
 放行规则：
 
 1. **已列入的 origin。** endpoint（hostname 或 IP 字面量）的精确 origin
    （scheme、host 和 port）出现在 `MCP_OUTBOUND_ALLOWED_ORIGINS` 中时，可以解析到
    私有地址、loopback 或其他被阻止的地址，例如按容器 hostname 访问的 sidecar。
    Hostname 仍然只解析一次，已审查的全部地址都会被固定，且不经过代理。
-2. **本地开发。** 非严格的本地开发环境中，若 origin allowlist **未设置**，
-   IP 字面量 endpoint 可使用 loopback 或私有地址。
-3. **可选的 CIDR 放行。** 不符合规则 1 的 hostname 可以解析到
-   `MCP_OUTBOUND_ALLOWED_PRIVATE_CIDRS` 内的地址（逗号分隔的 CIDR 列表，示例如上），
-   即整段放行。每个解析地址都必须获许可。
+2. **可选的 CIDR 放行。** 已列入的 hostname 还可以解析到
+   `MCP_OUTBOUND_ALLOWED_PRIVATE_CIDRS` 内的地址（逗号分隔的 CIDR 列表，示例如上）。
+   每个解析地址都必须获许可。未出现在 `MCP_OUTBOUND_ALLOWED_ORIGINS` 中的 origin
+   会在 DNS 之前被拒绝。
 
-不符合以上任一规则、且解析到被阻止地址的 hostname 会被拒绝。尤其是在未设置
-origin allowlist、也未配置 CIDR 时，解析到私有地址或 loopback 的 hostname 返回
-`403`。
+不符合以上任一规则、且解析到被阻止地址的 hostname 会被拒绝。未设置 origin
+allowlist 时，所有 Catalog 目标都会被拒绝。
 
 以下地址**永远不能**放行，即使 origin 已列入、或配置的 CIDR 覆盖了它们：
 link-local（`169.254.0.0/16` 和 `fe80::/10`，其中包括 `169.254.169.254` 实例
@@ -95,7 +91,7 @@ unspecified、multicast 和 broadcast，包括它们的各种 IPv6 内嵌形式�
 origin 已在 `MCP_OUTBOUND_ALLOWED_ORIGINS` 中，则无需任何配置变更。需要让未逐个
 列出的 hostname 访问整个网段时，仍可使用 CIDR 放行；它永远不是「允许所有私有地址」
 的布尔开关。无效 CIDR 会 fail-closed：调用返回
-`503 mcp_outbound_allowlist_required`，严格模式下还会阻止启动。
+`503 mcp_outbound_allowlist_required`，并且会阻止启动。
 被拒绝的地址返回 `403 mcp_endpoint_not_allowed`；DNS 错误或空结果返回
 `502 outbound_mcp_call_failed`。响应均不包含解析出的地址。
 

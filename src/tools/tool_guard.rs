@@ -15,6 +15,10 @@ use crate::tools::tool_executor::PolicyGate;
 pub static GUARD_AUDIT_LOG: Lazy<Arc<RwLock<Vec<GuardAuditEntry>>>> =
     Lazy::new(|| Arc::new(RwLock::new(Vec::new())));
 
+/// Serializes tests that read or replace the process-global guard audit log.
+#[cfg(test)]
+pub(crate) static GUARD_AUDIT_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 // ─── Tool Category ───
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -82,6 +86,52 @@ pub struct GuardStats {
     pub passed_checks: usize,
     pub failed_checks: usize,
     pub pass_rate: f64,
+}
+
+fn publish_guard_audit(
+    instance_log: &RwLock<Vec<GuardAuditEntry>>,
+    mut entry: GuardAuditEntry,
+) -> Result<(), String> {
+    if let Some(error) = entry.error.as_mut() {
+        *error = crate::audit::redact_text(error);
+    }
+    let value = serde_json::to_value(&entry).map_err(|error| {
+        tracing::error!(error = %error, "guard audit record could not be serialized");
+        format!("guard audit record could not be serialized: {error}")
+    })?;
+    if let Err(error) = crate::audit::persist_guard_entry(&value) {
+        tracing::error!(error = %error, "guard audit persist failed");
+        return Err(format!("guard audit persist failed: {error}"));
+    }
+    let payload_hash = {
+        use sha2::{Digest, Sha256};
+        let encoded = serde_json::to_vec(&value).unwrap_or_default();
+        format!("sha256:{}", hex::encode(Sha256::digest(encoded)))
+    };
+    if let Err(error) = crate::tools::sharing_audit::record_privileged_action(
+        crate::tools::sharing_audit::PrivilegedActionKind::ToolCall.as_str(),
+        &payload_hash,
+    ) {
+        tracing::error!(error = %error, "privileged action persist failed");
+        return Err(format!("privileged action persist failed: {error}"));
+    }
+    instance_log.write().push(entry.clone());
+    GUARD_AUDIT_LOG.write().push(entry);
+    Ok(())
+}
+
+fn publish_guard_audit_or_abort(
+    instance_log: &RwLock<Vec<GuardAuditEntry>>,
+    entry: GuardAuditEntry,
+    ctx: &mut HookContext,
+) -> HookResult {
+    match publish_guard_audit(instance_log, entry) {
+        Ok(()) => HookResult::Continue,
+        Err(error) => {
+            ctx.error = Some(error);
+            HookResult::Abort
+        }
+    }
 }
 
 fn guard_audit_entry(
@@ -549,9 +599,7 @@ impl ToolGuard {
                         Some(format!("Policy denied by {}", gate.as_str())),
                     );
                     entry.policy_denied_by = Some(gate.as_str().to_string());
-                    post_guard.audit_log.write().push(entry.clone());
-                    GUARD_AUDIT_LOG.write().push(entry);
-                    return HookResult::Continue;
+                    return publish_guard_audit_or_abort(&post_guard.audit_log, entry, ctx);
                 }
 
                 let result_str = match ctx.data.get("tool_result").and_then(|v| v.as_str()) {
@@ -626,18 +674,12 @@ impl ToolGuard {
                                     );
                                     ctx.error = Some(error_msg);
 
-                                    post_guard.audit_log.write().push(guard_audit_entry(
-                                        ctx,
-                                        &tool_name,
-                                        false,
-                                        Some(msg.clone()),
-                                    ));
-                                    GUARD_AUDIT_LOG.write().push(guard_audit_entry(
-                                        ctx,
-                                        &tool_name,
-                                        false,
-                                        Some(msg),
-                                    ));
+                                    if let Err(error) = publish_guard_audit(
+                                        &post_guard.audit_log,
+                                        guard_audit_entry(ctx, &tool_name, false, Some(msg)),
+                                    ) {
+                                        ctx.error = Some(error);
+                                    }
 
                                     return HookResult::Abort;
                                 }
@@ -652,13 +694,13 @@ impl ToolGuard {
                             }
                         }
 
-                        post_guard
-                            .audit_log
-                            .write()
-                            .push(guard_audit_entry(ctx, &tool_name, true, None));
-                        GUARD_AUDIT_LOG
-                            .write()
-                            .push(guard_audit_entry(ctx, &tool_name, true, None));
+                        if let Err(error) = publish_guard_audit(
+                            &post_guard.audit_log,
+                            guard_audit_entry(ctx, &tool_name, true, None),
+                        ) {
+                            ctx.error = Some(error);
+                            return HookResult::Abort;
+                        }
                     }
                 }
 
@@ -1095,6 +1137,7 @@ impl ToolGuard {
 }
 
 #[cfg(test)]
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -1218,6 +1261,7 @@ mod tests {
     // result from rewriting, and every such denial is audited with its gate.
     #[tokio::test]
     async fn ctx_policy_denied_by_skips_rewrite_but_is_audited() {
+        let _audit = GUARD_AUDIT_TEST_LOCK.lock();
         let guard = ToolGuard::new();
         let hooks = HookManager::new();
         guard.register_hooks(&hooks);
@@ -1445,6 +1489,7 @@ mod tests {
 
     #[test]
     fn test_global_audit_log() {
+        let _audit = GUARD_AUDIT_TEST_LOCK.lock();
         // Verify the global log is accessible and writable
         let initial_len = GUARD_AUDIT_LOG.read().len();
         GUARD_AUDIT_LOG.write().push(GuardAuditEntry {

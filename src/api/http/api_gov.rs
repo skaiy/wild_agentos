@@ -188,23 +188,77 @@ pub fn save_api_keys(keys: &[ApiKey]) -> std::io::Result<()> {
     crate::utils::atomic_file::write_json_catalog(&api_keys_path(), keys)
 }
 
-/// 追加一条审计记录（JSONL）。
-pub fn append_audit(entry: &Value) {
-    let path = api_audit_path();
-    if let Some(p) = path.parent() {
-        let _ = std::fs::create_dir_all(p);
-    }
-    if let Ok(mut line) = serde_json::to_string(entry) {
+/// Serializes API-audit appends so a chain seal cannot race a second writer.
+fn with_api_audit_lock<T>(body: impl FnOnce() -> T) -> T {
+    static API_AUDIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = API_AUDIT_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    body()
+}
+
+/// Failed API-audit writes since process start. A failure is never silent.
+static AUDIT_WRITE_FAILURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Count of API-audit writes that failed to persist or seal.
+pub fn audit_write_failures() -> u64 {
+    AUDIT_WRITE_FAILURES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn note_audit_write_failure(error: &str) {
+    AUDIT_WRITE_FAILURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tracing::error!(error, "api audit write failed");
+}
+
+/// Append one audit record (JSONL). Secrets are redacted before the write.
+/// A successful append is sealed onto the hash chain. A failed write is
+/// counted and returned so the caller can fail the request.
+pub fn append_audit(entry: &Value) -> Result<(), String> {
+    let redacted = crate::audit::redact_value(entry);
+    with_api_audit_lock(|| {
+        if let Err(error) = crate::audit::prepare_source_for_seal("api_audit") {
+            let message = format!("api audit legacy seal failed: {error}");
+            note_audit_write_failure(&message);
+            return Err(message);
+        }
+        let path = api_audit_path();
+        if let Some(parent) = path.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                let message = format!("api audit directory failed: {error}");
+                note_audit_write_failure(&message);
+                return Err(message);
+            }
+        }
+        let mut line = match serde_json::to_string(&redacted) {
+            Ok(line) => line,
+            Err(error) => {
+                let message = format!("api audit record could not be serialized: {error}");
+                note_audit_write_failure(&message);
+                return Err(message);
+            }
+        };
         line.push('\n');
         use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
+        let write_result = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
-        {
-            let _ = f.write_all(line.as_bytes());
+            .and_then(|mut file| {
+                file.write_all(line.as_bytes())?;
+                file.sync_all()
+            });
+        if let Err(error) = write_result {
+            let message = format!("api audit append failed: {error}");
+            note_audit_write_failure(&message);
+            return Err(message);
         }
-    }
+        if let Err(error) = crate::audit::seal_payload("api_audit", &redacted) {
+            let message = format!("api audit chain seal failed: {error}");
+            note_audit_write_failure(&message);
+            return Err(message);
+        }
+        Ok(())
+    })
 }
 
 /// 读取审计（返回最近 limit 条，倒序），可按 client_id / agent_id 过滤。

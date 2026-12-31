@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
-    response::IntoResponse,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::iam::UserIdentity;
 use super::AppState;
 
 #[derive(Serialize)]
@@ -114,7 +115,20 @@ pub(crate) fn live_runtime_hardening_fields() -> Value {
     })
 }
 
-pub(crate) async fn metrics_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+pub(crate) async fn metrics_handler(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !super::default_deny::metrics_allowed(&state, &headers).await {
+        return (
+            axum::http::StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "authentication_required",
+                "message": "Verified credentials are required",
+            })),
+        )
+            .into_response();
+    }
     let hardening = live_runtime_hardening_fields();
     Json(json!({
         "l2_nodes": state.core.blackboard.node_count(),
@@ -130,12 +144,23 @@ pub(crate) async fn metrics_handler(State(state): State<Arc<AppState>>) -> impl 
         "verify_first": hardening["verify_first"],
         "embedding_health": hardening["embedding_health"],
     }))
+    .into_response()
 }
 
 /// GET /api/v1/memory/unified-stats — 记忆与知识运维中心的薄聚合只读端点。
 /// 一次性返回系统记忆四层(L0-L3) + 业务知识(知识库/知识包/本体) + 运行时的真实规模，
 /// 供记忆中心/知识中心顶部 Dashboard 消费。L1/L3 当前无枚举接口，返回 null 并附说明。
-pub(crate) async fn unified_stats_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+pub(crate) async fn unified_stats_handler(
+    State(state): State<Arc<AppState>>,
+    identity: UserIdentity,
+) -> Response {
+    if let Err(response) = super::default_deny::require_read_claims(&identity, "unified stats") {
+        return *response;
+    }
+    unified_stats_body(state).await.into_response()
+}
+
+async fn unified_stats_body(state: Arc<AppState>) -> impl IntoResponse {
     // ── L0 长期记忆 ──
     let l0_entries = match state.core.l0_store.count() {
         Ok(c) => json!(c),
