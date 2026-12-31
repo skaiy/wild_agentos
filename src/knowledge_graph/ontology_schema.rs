@@ -656,13 +656,21 @@ pub fn validate_action_submission_with_context(
         }
     }
 
-    for (index, criterion) in action.submission_criteria.iter().enumerate() {
-        if let Err(message) = evaluate_criterion(criterion, params, context) {
-            issues.push(SchemaIssue::new(
-                format!("submission_criteria[{index}]"),
-                "submission_criteria",
-                message,
-            ));
+    if criteria_need_object_properties(action) && context.object_properties.is_empty() {
+        issues.push(SchemaIssue::new(
+            "submission_criteria",
+            "object_properties_unavailable",
+            "object property criteria are unavailable; load the target instance before submit",
+        ));
+    } else {
+        for (index, criterion) in action.submission_criteria.iter().enumerate() {
+            if let Err(message) = evaluate_criterion(criterion, params, context) {
+                issues.push(SchemaIssue::new(
+                    format!("submission_criteria[{index}]"),
+                    "submission_criteria",
+                    message,
+                ));
+            }
         }
     }
     SchemaReport::from_issues(issues)
@@ -2388,12 +2396,13 @@ mod tests {
 
         let mut params = Map::new();
         params.insert("battery_id".into(), json!("BAT-1"));
-        let denied = validate_action_submission_with_context(
-            &def,
-            &action,
-            &params,
-            &SubmissionContext::from_claims_and_roles("actor", "tenant", "project", vec![]),
-        );
+        let mut denied_context =
+            SubmissionContext::from_claims_and_roles("actor", "tenant", "project", vec![]);
+        denied_context
+            .object_properties
+            .insert("soh".into(), json!(87.5));
+        let denied =
+            validate_action_submission_with_context(&def, &action, &params, &denied_context);
         assert!(!denied.valid);
         assert!(denied.error_message().contains("technician role required"));
 
@@ -2415,6 +2424,22 @@ mod tests {
         let missing = validate_action_submission(&def, &action, &params);
         assert!(!missing.valid);
         assert!(missing.error_message().contains("unavailable"));
+
+        action.submission_criteria = vec![SubmissionCriterion::Not {
+            criterion: Box::new(SubmissionCriterion::ObjectProperty {
+                property: "soh".into(),
+                op: CompareOp::Lte,
+                value: json!(100),
+                failure_message: String::new(),
+            }),
+            failure_message: "negated missing instance must not pass".into(),
+        }];
+        let negated = validate_action_submission(&def, &action, &params);
+        assert!(
+            !negated.valid,
+            "unavailable object properties must fail closed even under Not"
+        );
+        assert!(negated.error_message().contains("unavailable"));
     }
 
     #[test]

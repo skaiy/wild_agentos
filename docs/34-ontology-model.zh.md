@@ -78,13 +78,17 @@
 
 动作可以把 `applies_to` 设为接口。此时 invoke 需要 `object_type` 指出一个实现方。
 `resolve_action_object_type` 是共享检查：该类型必须实现该接口，包括通过
-`extends` 间接实现。接口动作上的对象属性条件必须引用该接口声明的属性。
+`extends` 间接实现。若同时提供 `target`，`object_type` 必须与已存实例类型一致，
+否则 invoke 返回 HTTP 400。接口动作上的对象属性条件必须引用该接口声明的属性。
+目标实例读不到时，这些条件整体失败关闭，即使嵌在 `not` 下也不会被当成满足。
 
 ### 本体权限
 
 对象类型与动作类型可声明 `permissions.view_roles` 与 `permissions.edit_roles`。
-空列表保持原先仅 claims 的契约。设置了 `edit_roles` 时，类型 upsert 与动作
-invoke 需要其中之一或 `PLATFORM_ADMIN`。`view_roles` 会被存储并校验；
+空列表保持原先仅 claims 的契约。设置了 `edit_roles` 时，类型 upsert、类型删除、
+覆盖已有对象类型的草稿提升，以及动作 invoke 需要其中之一或 `PLATFORM_ADMIN`。
+这些检查若读定义失败则返回 HTTP 500。草稿提升在草稿省略 `permissions` 时保留
+已有权限。`view_roles` 会被存储并校验；
 `GET /api/v1/ontology/types` 目前仍返回完整目录，因为该路由尚未鉴权。
 
 自由文本 `preconditions` 仍是说明文字。对象是否存在仍由现有动作处理器检查。

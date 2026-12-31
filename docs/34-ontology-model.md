@@ -88,15 +88,21 @@ action is not yet executable. Preview workflows can call
 An action may set `applies_to` to an interface. Invoke then requires
 `object_type` naming an implementer. `resolve_action_object_type` is the shared
 check: the named type must implement the interface, including through
-`extends`. Object-property criteria on an interface action must name a property
-declared by that interface.
+`extends`. When `target` is also present, `object_type` must match the stored
+instance type or invoke returns HTTP 400. Object-property criteria on an
+interface action must name a property declared by that interface. If the target
+instance cannot be loaded, those criteria fail closed even when nested under
+`not`.
 
 ### Ontology permissions
 
 Object types and action types may declare `permissions.view_roles` and
 `permissions.edit_roles`. Empty lists keep the previous claims-only contract.
-When `edit_roles` is set, type upsert and action invoke require one of those
-roles or `PLATFORM_ADMIN`. `view_roles` is stored and validated; `GET
+When `edit_roles` is set, type upsert, type delete, draft promotion that
+overwrites an existing object type, and action invoke require one of those
+roles or `PLATFORM_ADMIN`. A definition read failure during those checks
+returns HTTP 500. Draft promotion keeps existing `permissions` when the draft
+omits them. `view_roles` is stored and validated; `GET
 /api/v1/ontology/types` still returns the full catalog because that route is
 unauthenticated today.
 

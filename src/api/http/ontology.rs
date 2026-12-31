@@ -2003,7 +2003,31 @@ pub(crate) async fn promote_type_draft_handler(
             .into_response();
     }
     for object in &draft.bundle.object_types {
-        if let Err(error) = store.upsert_object_type(ONT_DOMAIN, object) {
+        if let Some(existing) = current
+            .object_types
+            .iter()
+            .find(|item| item.id == object.id)
+        {
+            if let Some(response) = deny_unless_edit_roles(
+                &existing.permissions,
+                &identity.roles,
+                "object type edit permission denied",
+                json!({ "object_type": existing.id }),
+            ) {
+                return response;
+            }
+        }
+        let mut promoted = object.clone();
+        if promoted.permissions.is_empty() {
+            if let Some(existing) = current
+                .object_types
+                .iter()
+                .find(|item| item.id == promoted.id)
+            {
+                promoted.permissions = existing.permissions.clone();
+            }
+        }
+        if let Err(error) = store.upsert_object_type(ONT_DOMAIN, &promoted) {
             return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
         }
     }
@@ -2079,6 +2103,40 @@ fn ontology_store_ready(
     Ok(store)
 }
 
+fn load_ontology_definition(
+    store: &crate::knowledge_graph::ontology_store::OntologyStore,
+) -> Result<crate::knowledge_graph::ontology_layer::OntologyDefinition, (StatusCode, Json<Value>)> {
+    store.load_definition(ONT_DOMAIN).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error })),
+        )
+    })
+}
+
+fn deny_unless_edit_roles(
+    permissions: &crate::knowledge_graph::ontology_schema::TypePermissions,
+    roles: &[String],
+    error: &str,
+    extra: Value,
+) -> Option<axum::response::Response> {
+    if permissions.allows_edit(roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE) {
+        return None;
+    }
+    let mut body = json!({
+        "error": error,
+        "required_roles": permissions.edit_roles,
+    });
+    if let Some(object) = body.as_object_mut() {
+        if let Some(extra) = extra.as_object() {
+            for (key, value) in extra {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Some((StatusCode::FORBIDDEN, Json(body)).into_response())
+}
+
 /// POST /api/v1/ontology/object-types — 新建或更新对象类型（幂等 upsert）。
 pub(crate) async fn upsert_object_type_handler(
     State(state): State<Arc<AppState>>,
@@ -2092,22 +2150,18 @@ pub(crate) async fn upsert_object_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
-    if let Ok(def) = store.load_definition(ONT_DOMAIN) {
-        if let Some(existing) = def.object_types.iter().find(|item| item.id == obj.id) {
-            if !existing
-                .permissions
-                .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
-            {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "error": "object type edit permission denied",
-                        "object_type": existing.id,
-                        "required_roles": existing.permissions.edit_roles,
-                    })),
-                )
-                    .into_response();
-            }
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.object_types.iter().find(|item| item.id == obj.id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "object type edit permission denied",
+            json!({ "object_type": existing.id }),
+        ) {
+            return response;
         }
     }
     match store.upsert_object_type(ONT_DOMAIN, &obj) {
@@ -2135,22 +2189,18 @@ pub(crate) async fn update_object_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
-    if let Ok(def) = store.load_definition(ONT_DOMAIN) {
-        if let Some(existing) = def.object_types.iter().find(|item| item.id == obj.id) {
-            if !existing
-                .permissions
-                .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
-            {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "error": "object type edit permission denied",
-                        "object_type": existing.id,
-                        "required_roles": existing.permissions.edit_roles,
-                    })),
-                )
-                    .into_response();
-            }
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.object_types.iter().find(|item| item.id == obj.id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "object type edit permission denied",
+            json!({ "object_type": existing.id }),
+        ) {
+            return response;
         }
     }
     match store.upsert_object_type(ONT_DOMAIN, &obj) {
@@ -2176,6 +2226,20 @@ pub(crate) async fn delete_object_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.object_types.iter().find(|item| item.id == id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "object type edit permission denied",
+            json!({ "object_type": existing.id }),
+        ) {
+            return response;
+        }
+    }
     match store.delete_object_type(ONT_DOMAIN, &id) {
         Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok", "id": id }))).into_response(),
         Err(refs) => (
@@ -2285,21 +2349,18 @@ pub(crate) async fn upsert_action_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
-    if let Ok(def) = store.load_definition(ONT_DOMAIN) {
-        if let Some(existing) = def.action_types.iter().find(|item| item.id == action.id) {
-            if !existing
-                .permissions
-                .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
-            {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "error": "action edit permission denied",
-                        "required_roles": existing.permissions.edit_roles,
-                    })),
-                )
-                    .into_response();
-            }
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.action_types.iter().find(|item| item.id == action.id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "action edit permission denied",
+            json!({}),
+        ) {
+            return response;
         }
     }
     match store.upsert_action_type(ONT_DOMAIN, &action) {
@@ -2330,21 +2391,18 @@ pub(crate) async fn update_action_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
-    if let Ok(def) = store.load_definition(ONT_DOMAIN) {
-        if let Some(existing) = def.action_types.iter().find(|item| item.id == action.id) {
-            if !existing
-                .permissions
-                .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
-            {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "error": "action edit permission denied",
-                        "required_roles": existing.permissions.edit_roles,
-                    })),
-                )
-                    .into_response();
-            }
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.action_types.iter().find(|item| item.id == action.id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "action edit permission denied",
+            json!({}),
+        ) {
+            return response;
         }
     }
     match store.upsert_action_type(ONT_DOMAIN, &action) {
@@ -2370,6 +2428,20 @@ pub(crate) async fn delete_action_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.action_types.iter().find(|item| item.id == id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "action edit permission denied",
+            json!({}),
+        ) {
+            return response;
+        }
+    }
     match store.delete_action_type(ONT_DOMAIN, &id) {
         Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok", "id": id }))).into_response(),
         Err(e) => (
@@ -3218,6 +3290,51 @@ pub(crate) async fn invoke_action_handler(
                 "required_roles": resolved_object.permissions.edit_roles,
             })),
         );
+    }
+
+    if ont
+        .interfaces
+        .iter()
+        .any(|interface| interface.id == action.applies_to)
+    {
+        if let Some(target) = req.target.as_deref().filter(|value| !value.is_empty()) {
+            let kg = match KnowledgeGraphStore::with_shared_store(state.kg_store.clone()) {
+                Ok(kg) => kg,
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e })),
+                    )
+                }
+            };
+            if !resolve_object_exists(&kg, claims, &resolved_object.id, target) {
+                let actual = crate::knowledge_graph::ontology_schema::object_types_implementing(
+                    &ont,
+                    &action.applies_to,
+                )
+                .into_iter()
+                .find(|candidate| resolve_object_exists(&kg, claims, &candidate.id, target))
+                .map(|candidate| candidate.id.clone());
+                let detail = match actual {
+                    Some(actual_type) => format!(
+                        "object_type `{}` does not match target instance type `{actual_type}`",
+                        resolved_object.id
+                    ),
+                    None => format!(
+                        "object_type `{}` does not match target `{target}`: instance was not found",
+                        resolved_object.id
+                    ),
+                };
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": detail,
+                        "object_type": resolved_object.id,
+                        "target": target,
+                    })),
+                );
+            }
+        }
     }
 
     let mut context =
@@ -5202,6 +5319,491 @@ mod ontology_crud_tests {
             allowed.status(),
             StatusCode::UNPROCESSABLE_ENTITY,
             "editor role should pass the permission gate and reach the executable check"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    fn jwt_with_roles(roles: Vec<String>) -> String {
+        encode(
+            &Header::default(),
+            &super::super::iam::JwtClaims {
+                sub: "ontology-tester".to_string(),
+                tenant_id: "tenant-a".to_string(),
+                project_id: Some("repair".to_string()),
+                roles,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
+            },
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn delete_and_recreate_cannot_bypass_action_edit_roles() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_delbypass_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let claims_only = test_jwt("tenant-a");
+        let editor = jwt_with_roles(vec!["editor".to_string()]);
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/action-types/:id",
+                axum::routing::delete(delete_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/actions/:id/invoke",
+                post(invoke_action_handler),
+            )
+            .with_state(state);
+        let request = |method: &str, token: &str, uri: &str, body: Option<Value>| {
+            let mut builder = axum::http::Request::builder()
+                .method(method)
+                .uri(uri.to_string())
+                .header("authorization", format!("Bearer {token}"));
+            if body.is_some() {
+                builder = builder.header("content-type", "application/json");
+            }
+            builder
+                .body(axum::body::Body::from(
+                    body.map(|value| value.to_string()).unwrap_or_default(),
+                ))
+                .unwrap()
+        };
+
+        let gated = json!({
+            "id": "GatedTag",
+            "iri": "https://agentos.ontology/ev/action/GatedTag",
+            "label": "Gated tag",
+            "description": "permission fixture",
+            "applies_to": "FaultCode",
+            "parameters": [],
+            "preconditions": [],
+            "side_effects": [],
+            "icon": "Zap",
+            "permissions": { "edit_roles": ["editor"] }
+        });
+        let created = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                &editor,
+                "/api/v1/ontology/action-types",
+                Some(gated),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let deleted = app
+            .clone()
+            .oneshot(request(
+                "DELETE",
+                &claims_only,
+                "/api/v1/ontology/action-types/GatedTag",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            deleted.status(),
+            StatusCode::FORBIDDEN,
+            "claims-only caller must not delete an action gated by edit_roles"
+        );
+
+        let rebuilt = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                &claims_only,
+                "/api/v1/ontology/action-types",
+                Some(json!({
+                    "id": "GatedTag",
+                    "iri": "https://agentos.ontology/ev/action/GatedTag",
+                    "label": "Gated tag",
+                    "description": "recreated without permissions",
+                    "applies_to": "FaultCode",
+                    "parameters": [],
+                    "preconditions": [],
+                    "side_effects": [],
+                    "icon": "Zap"
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            rebuilt.status(),
+            StatusCode::FORBIDDEN,
+            "recreating the same gated action id must still require edit_roles"
+        );
+
+        let invoked = app
+            .oneshot(request(
+                "POST",
+                &claims_only,
+                "/api/v1/ontology/actions/GatedTag/invoke",
+                Some(json!({ "dry_run": true })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            invoked.status(),
+            StatusCode::FORBIDDEN,
+            "invoke must remain gated after the failed delete/recreate attempt"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn delete_object_type_requires_edit_roles() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_delobj_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let claims_only = test_jwt("tenant-a");
+        let editor = jwt_with_roles(vec!["editor".to_string()]);
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/object-types",
+                post(upsert_object_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/object-types/:id",
+                axum::routing::delete(delete_object_type_handler),
+            )
+            .with_state(state);
+        let created = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/object-types")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {editor}"))
+                    .body(axum::body::Body::from(
+                        json!({
+                            "id": "GatedAsset",
+                            "iri": "https://agentos.ontology/ev/GatedAsset",
+                            "label": "Gated asset",
+                            "description": "permission fixture",
+                            "icon": "Box",
+                            "color": "blue",
+                            "primary_key": "asset_id",
+                            "title_property": "asset_id",
+                            "properties": [
+                                { "name": "asset_id", "label": "Asset id", "prop_type": "string", "required": true }
+                            ],
+                            "permissions": { "edit_roles": ["editor"] }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let deleted = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/ontology/object-types/GatedAsset")
+                    .header("authorization", format!("Bearer {claims_only}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            deleted.status(),
+            StatusCode::FORBIDDEN,
+            "claims-only caller must not delete an object type gated by edit_roles"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn promote_overwrite_requires_existing_edit_roles() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_promperm_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let claims_only = test_jwt("tenant-a");
+        let editor = jwt_with_roles(vec!["editor".to_string()]);
+        let app = Router::new()
+            .route("/api/v1/ontology/types", get(ontology_types_handler))
+            .route(
+                "/api/v1/ontology/object-types",
+                post(upsert_object_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/type-drafts/from-csv",
+                post(create_csv_type_draft_handler),
+            )
+            .route(
+                "/api/v1/ontology/type-drafts/:draft_id/promote",
+                post(promote_type_draft_handler),
+            )
+            .with_state(state);
+
+        let created = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/object-types")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {editor}"))
+                    .body(axum::body::Body::from(
+                        json!({
+                            "id": "GatedAsset",
+                            "iri": "https://agentos.ontology/ev/GatedAsset",
+                            "label": "Gated asset",
+                            "description": "permission fixture",
+                            "icon": "Box",
+                            "color": "blue",
+                            "primary_key": "asset_id",
+                            "title_property": "asset_id",
+                            "properties": [
+                                { "name": "asset_id", "label": "Asset id", "prop_type": "string", "required": true }
+                            ],
+                            "permissions": { "edit_roles": ["editor"] }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let draft = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/type-drafts/from-csv")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {claims_only}"))
+                    .body(axum::body::Body::from(
+                        json!({
+                            "csv": "asset_id,label\nA-1,Pump\n",
+                            "object_id": "GatedAsset",
+                            "label": "Gated asset"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(draft.status(), StatusCode::CREATED);
+        let draft_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(draft.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let draft_id = draft_body["draft_id"].as_str().unwrap();
+
+        let promoted = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/ontology/type-drafts/{draft_id}/promote"))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {claims_only}"))
+                    .body(axum::body::Body::from(
+                        r#"{"confirm":true,"force_breaking":true,"audit":{"reason":"overwrite gated type","ticket":"ENG-590"}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            promoted.status(),
+            StatusCode::FORBIDDEN,
+            "promote overwrite of a gated object type must require edit_roles"
+        );
+
+        let types = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/ontology/types")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let types_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(types.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let gated = types_body["object_types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "GatedAsset")
+            .expect("gated object type must remain after rejected promote");
+        assert_eq!(gated["permissions"]["edit_roles"], json!(["editor"]));
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn interface_action_object_type_must_match_target_instance() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_ifacetype_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let claims =
+            IsolationClaims::from_verified("tenant-a", "repair", "ontology-tester").unwrap();
+        let kg = KnowledgeGraphStore::with_shared_store(state.kg_store.clone()).unwrap();
+        kg.update_for_claims(
+            &claims,
+            &ClaimsGraphUpdate::insert_data(format!(
+                "<{}> a <{}> .",
+                ev_instance_iri("FaultCode", "P0A80"),
+                ev_term_iri("FaultCode"),
+            )),
+        )
+        .unwrap();
+        let token = test_jwt("tenant-a");
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/object-types",
+                post(upsert_object_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/actions/:id/invoke",
+                post(invoke_action_handler),
+            )
+            .with_state(state);
+        let post_json = |uri: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+        let ticket = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/object-types",
+                json!({
+                    "id": "ServiceTicket",
+                    "iri": "https://agentos.ontology/ev/ServiceTicket",
+                    "label": "Service ticket",
+                    "description": "second Diagnosable implementer",
+                    "icon": "Box",
+                    "color": "blue",
+                    "primary_key": "code",
+                    "title_property": "title",
+                    "implements": ["Diagnosable"],
+                    "properties": [
+                        { "name": "code", "label": "Code", "prop_type": "string", "required": true, "value_type": "FaultCodeToken" },
+                        { "name": "title", "label": "Title", "prop_type": "string", "required": true }
+                    ]
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(ticket.status(), StatusCode::OK);
+        let created = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/action-types",
+                json!({
+                    "id": "TagDiagnosable",
+                    "iri": "https://agentos.ontology/ev/action/TagDiagnosable",
+                    "label": "Tag diagnosable",
+                    "description": "interface-targeted fixture",
+                    "applies_to": "Diagnosable",
+                    "parameters": [],
+                    "preconditions": [],
+                    "side_effects": [],
+                    "icon": "Zap"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let mismatched = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({
+                    "dry_run": true,
+                    "object_type": "ServiceTicket",
+                    "target": "P0A80"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            mismatched.status(),
+            StatusCode::BAD_REQUEST,
+            "object_type must match the target instance type"
+        );
+        let mismatched_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(mismatched.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let mismatch_text = format!(
+            "{} {}",
+            mismatched_body["error"].as_str().unwrap_or_default(),
+            mismatched_body["detail"].as_str().unwrap_or_default()
+        );
+        assert!(
+            mismatch_text.contains("object_type") && mismatch_text.contains("FaultCode"),
+            "mismatch error should name object_type and the actual instance type, got: {mismatched_body}"
+        );
+
+        let matched = app
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({
+                    "dry_run": true,
+                    "object_type": "FaultCode",
+                    "target": "P0A80"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            matched.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "matching object_type and target instance should reach the executable check"
         );
 
         std::env::remove_var("AGENTOS_DATA_DIR");
