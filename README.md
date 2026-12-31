@@ -88,7 +88,9 @@ such as `ev-repair`, not in the core middleware.
   boundaries.
 
 The companion Admin control-plane and online-job-list user interfaces are
-separate products and are not in this repository.
+separate products. They are not in this repository, and they are not available
+to anonymous users. You can build, run, and try Core from this repository
+alone.
 
 ## v0.6: Online corpus jobs, with people in control
 
@@ -143,14 +145,55 @@ See the full [changelog](CHANGELOG.md).
 - **Access is contained:** verified tenant/project claims choose the storage
   boundary, so claims-scoped interfaces do not write across boundaries.
 
+## Ten-minute quickstart
+
+From a fresh clone to one agent answering a message. No paid model key is
+required. If you already have `AGENT_OS_GATEWAY_BASE_URL` and
+`AGENT_OS_GATEWAY_API_KEY` exported, the quickstart uses that real gateway.
+Otherwise it starts a **local echo model** that labels every answer
+`[local-echo]`. That echo model is not a real language model.
+
+### Prerequisites
+
+| Need | Debian/Ubuntu | Fedora | Arch Linux | macOS |
+| --- | --- | --- | --- | --- |
+| Rust 1.92.0 | [rustup](https://rustup.rs); `rust-toolchain.toml` pins the version | same | same | same |
+| C++ compiler and standard library | `sudo apt-get install -y build-essential cmake` | `sudo dnf install -y gcc gcc-c++ libstdc++-devel cmake` | `sudo pacman -S --needed base-devel cmake` | `xcode-select --install` |
+| Protocol Buffers | `sudo apt-get install -y protobuf-compiler` | `sudo dnf install -y protobuf-compiler` | `sudo pacman -S --needed protobuf` | `brew install protobuf` |
+| Python 3 and curl | usually preinstalled | usually preinstalled | usually preinstalled | usually preinstalled |
+
+Native Windows is not a documented onboarding path. Use WSL with the
+Debian/Ubuntu packages.
+
+RocksDB and tree-sitter compile native C++ code. On some Linux images `cc` and
+`c++` are clang and cannot find `<memory>` or `libstdc++`. Setting `CXX=g++`
+alone is not enough if the default linker still cannot find `libstdc++`.
+`doctor` reports that. `./scripts/quickstart.sh` and `make build` retry with
+`gcc`/`g++` as both compiler and linker when those work.
+
+```bash
+git clone https://github.com/skaiy/wild_agentos.git
+cd wild_agentos
+./scripts/quickstart.sh
+```
+
+Details: [docs/00-quickstart.md](docs/00-quickstart.md).
+
+After the first build you can inspect the machine without recompiling:
+
+```bash
+./target/debug/wild-agent-os-core --help
+./target/debug/wild-agent-os-core doctor
+```
+
 ## Build from source
 
 ```bash
 git clone https://github.com/skaiy/wild_agentos.git
 cd wild_agentos
-# Install Protocol Buffers' protoc compiler before building.
-cargo build --workspace
-cargo test --workspace
+# Install the prerequisites above before building.
+make build
+make test
 ```
 
 ## Run locally
@@ -163,6 +206,10 @@ development only, explicitly opt into defaults with
 `AGENT_OS_CONFIG_PROFILE=development` or `AGENT_OS_ALLOW_DEFAULT_CONFIG=true`;
 do not set either in production.
 
+Local HS256 startup also requires `AGENTOS_JWT_SECRET` of at least 32 random
+bytes. The process prints a next step if it is missing. `doctor` checks the
+same requirement without printing the value.
+
 ---
 
 The default binary starts the HTTP/SSE server on port `8080` and gRPC on
@@ -174,19 +221,31 @@ which currently has no listener). Start it from a checkout with the provided
 `config.yaml`:
 
 ```bash
-cargo run --bin wild-agent-os-core
+export AGENTOS_JWT_SECRET="$(openssl rand -hex 32)"
+./target/debug/wild-agent-os-core
 ```
+
+Mint a local token into mode-600 files (the token is not printed):
+
+```bash
+./scripts/mint_local_token.sh
+```
+
+`cargo run --bin wild-agent-os-core` also works, but it recompiles when the
+sources or toolchain changed. Prefer the built binary for a second start.
 
 Configure an LLM gateway before using LLM-backed features. The supplied config
 contains empty gateway credentials; keep deployment credentials outside version
 control. An empty or blank `gateway.api_key` (or provider-mapped key) short-circuits
-before any outbound LLM HTTP — no retries. For production, set `AGENTOS_ENV=production` and configure the required
+before any outbound LLM HTTP — no retries. For a no-key trial, use
+`./scripts/quickstart.sh`. For production, set `AGENTOS_ENV=production` and configure the required
 OIDC/JWKS environment values described in the
 [Isolation Contract](docs/17-isolation-contract.md). The server refuses a
 production HS256 configuration.
 
 ## Documentation
 
+- [Ten-minute quickstart](docs/00-quickstart.md) — clone, doctor, first agent
 - [Evolution roadmap](docs/18-evolution-roadmap.md) — shipped milestones,
   boundaries, and explicit non-goals
 - [Isolation contract](docs/17-isolation-contract.md) — verified claims,
@@ -222,8 +281,9 @@ Before submitting, run the relevant checks:
 
 ```bash
 cargo fmt --check
+make build
 cargo clippy --workspace --all-targets
-cargo test --workspace
+make test
 ```
 
 ## License

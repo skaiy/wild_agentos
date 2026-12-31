@@ -105,8 +105,8 @@ v0.6.0 新增了在同一租户/项目边界内运行的、已认证的在线语
 | **智能体定义与调用** | 按作用域的不可变定义修订；启用执行时可固定修订；生产路径记录用量与成本（需配置成本来源）。 |
 | **安全加固** | gRPC JWT、网关 `base_url` 改向拦截、MCP 暴露隔离、密钥扫描边界、写范围与事件 allowlist。 |
 
-配套的 Admin control-plane 和 online-job-list surface 已独立交付，不属于本
-仓库。
+配套的 Admin control-plane 和 online-job-list 界面是独立产品，不在本仓库中，
+匿名用户也无法获取。只使用本仓库即可构建、运行并试用 Core。
 
 ## 版本亮点
 
@@ -134,14 +134,51 @@ v0.6.0 新增了在同一租户/项目边界内运行的、已认证的在线语
 - **访问范围可控：** 经验证的租户/项目隔离凭证决定存储范围，因此已接入该机制的接口
   不会跨边界写入数据。
 
+## 十分钟快速上手
+
+从全新 clone 到一名智能体回复一条消息。不需要付费模型密钥。若已导出
+`AGENT_OS_GATEWAY_BASE_URL` 和 `AGENT_OS_GATEWAY_API_KEY`，快速上手会使用该真实网关。
+否则会启动**本地回声模型**，每条回答都标注 `[local-echo]`。回声模型不是真正的语言模型。
+
+### 准备条件
+
+| 需要 | Debian/Ubuntu | Fedora | Arch Linux | macOS |
+| --- | --- | --- | --- | --- |
+| Rust 1.92.0 | [rustup](https://rustup.rs)；`rust-toolchain.toml` 固定版本 | 相同 | 相同 | 相同 |
+| C++ 编译器与标准库 | `sudo apt-get install -y build-essential cmake` | `sudo dnf install -y gcc gcc-c++ libstdc++-devel cmake` | `sudo pacman -S --needed base-devel cmake` | `xcode-select --install` |
+| Protocol Buffers | `sudo apt-get install -y protobuf-compiler` | `sudo dnf install -y protobuf-compiler` | `sudo pacman -S --needed protobuf` | `brew install protobuf` |
+| Python 3 与 curl | 通常已预装 | 通常已预装 | 通常已预装 | 通常已预装 |
+
+原生 Windows 不是已文档化的上手路径。请使用 WSL，并安装 Debian/Ubuntu 软件包。
+
+RocksDB 和 tree-sitter 会编译本地 C++ 代码。部分 Linux 镜像里 `cc` 和 `c++`
+实际是 clang，找不到 `<memory>` 或 `libstdc++`。只设置 `CXX=g++` 不够，因为默认
+链接器仍可能找不到 `libstdc++`。`doctor` 会报告这一点。
+`./scripts/quickstart.sh` 和 `make build` 会在 gcc/g++ 可用时同时改用它们做编译和链接。
+
+```bash
+git clone https://github.com/skaiy/wild_agentos.git
+cd wild_agentos
+./scripts/quickstart.sh
+```
+
+详见 [docs/00-quickstart.zh.md](docs/00-quickstart.zh.md)。
+
+首次构建之后可以检查本机，且不会重新编译：
+
+```bash
+./target/debug/wild-agent-os-core --help
+./target/debug/wild-agent-os-core doctor
+```
+
 ## 从源码构建
 
 ```bash
 git clone https://github.com/skaiy/wild_agentos.git
 cd wild_agentos
-# 构建前安装 Protocol Buffers 的 protoc compiler。
-cargo build --workspace
-cargo test --workspace
+# 构建前先安装上面的准备条件。
+make build
+make test
 ```
 
 ## 本地运行
@@ -150,21 +187,33 @@ cargo test --workspace
 gRPC 要求与 HTTP 相同的已验证 JWT（`authorization: Bearer`）。监听其他地址请设置
 `api.grpc_addr` 或 `AGENT_OS_API_GRPC_ADDR`；该覆盖是显式的。
 Prometheus 指标通过该 HTTP 口的 `GET /metrics` 抓取（不是 `api.metrics_port` /
-9090——该端口当前没有监听）。在 checkout 根目录使用提供的 `config.yaml` 启动：
+9090——该端口当前没有监听）。本地 HS256 启动还需要至少 32 字节的
+`AGENTOS_JWT_SECRET`。在 checkout 根目录使用提供的 `config.yaml` 启动：
 
 ```bash
-cargo run --bin wild-agent-os-core
+export AGENTOS_JWT_SECRET="$(openssl rand -hex 32)"
+./target/debug/wild-agent-os-core
 ```
+
+把本地令牌写入权限为 600 的文件（不会打印令牌）：
+
+```bash
+./scripts/mint_local_token.sh
+```
+
+`cargo run --bin wild-agent-os-core` 也可以，但源码或工具链变化时会重新编译。
+第二次启动请优先使用已构建的二进制。
 
 使用 LLM-backed feature 前需配置 LLM gateway。仓库内的 config 保留空的
 gateway credential；deployment credential 应始终存放在 version control
 之外。`gateway.api_key`（或按 model 解析到的 provider key）为空/仅空白时会在出网前短路，
-不发起任何 LLM HTTP，也不重试。生产环境请设置 `AGENTOS_ENV=production`，并配置[隔离契约](docs/17-isolation-contract.zh.md)
+不发起任何 LLM HTTP，也不重试。无密钥试用请运行 `./scripts/quickstart.sh`。生产环境请设置 `AGENTOS_ENV=production`，并配置[隔离契约](docs/17-isolation-contract.zh.md)
 所述必需 OIDC/JWKS environment value。server 会拒绝 production HS256
 configuration。
 
 ## 文档
 
+- [十分钟快速上手](docs/00-quickstart.zh.md) — clone、doctor、第一个智能体
 - [演进路线图](docs/18-evolution-roadmap.zh.md) — 已交付里程碑、边界与明确非目标
 - [隔离契约](docs/17-isolation-contract.zh.md) — verified claims、fail-closed
   storage target 与 historical-key status
@@ -194,8 +243,9 @@ configuration。
 
 ```bash
 cargo fmt --check
+make build
 cargo clippy --workspace --all-targets
-cargo test --workspace
+make test
 ```
 
 ## 许可证

@@ -370,16 +370,28 @@ pub fn validate_startup_auth_configuration() -> Result<(), String> {
 }
 
 fn validate_hs256_secret() -> Result<(), String> {
-    let secret = required_env("AGENTOS_JWT_SECRET")?;
+    let secret = required_env_for(
+        "AGENTOS_JWT_SECRET",
+        "HS256 authentication (local development only)",
+    )
+    .map_err(|error| {
+        format!(
+            "{error}. Export at least 32 random bytes, for example \
+             AGENTOS_JWT_SECRET=\"$(openssl rand -hex 32)\", or run ./scripts/quickstart.sh. \
+             See docs/00-quickstart.md."
+        )
+    })?;
     if secret == DEFAULT_HS256_SECRET {
         return Err(
-            "AGENTOS_JWT_SECRET must be explicitly set to a non-default, randomly generated secret for HS256 authentication"
+            "AGENTOS_JWT_SECRET must be explicitly set to a non-default, randomly generated secret for HS256 authentication. \
+             The built-in default is rejected. Generate a new secret and restart."
                 .to_string(),
         );
     }
     if secret.len() < 32 {
         return Err(
-            "AGENTOS_JWT_SECRET must be at least 32 bytes of securely generated secret material for HS256 authentication"
+            "AGENTOS_JWT_SECRET must be at least 32 bytes of securely generated secret material for HS256 authentication. \
+             Generate a longer secret, for example with openssl rand -hex 32."
                 .to_string(),
         );
     }
@@ -394,10 +406,14 @@ struct OidcConfig {
 }
 
 fn required_env(name: &str) -> Result<String, String> {
+    required_env_for(name, "OIDC authentication")
+}
+
+fn required_env_for(name: &str, purpose: &str) -> Result<String, String> {
     std::env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| format!("{name} must be configured for OIDC authentication"))
+        .ok_or_else(|| format!("{name} must be configured for {purpose}"))
 }
 
 fn oidc_config() -> Result<OidcConfig, String> {
@@ -1387,9 +1403,13 @@ pub(crate) mod tests {
         std::env::set_var("AGENTOS_AUTH_MODE", "hs256");
 
         std::env::remove_var("AGENTOS_JWT_SECRET");
-        assert!(validate_startup_auth_configuration()
-            .unwrap_err()
-            .contains("AGENTOS_JWT_SECRET"));
+        let missing = validate_startup_auth_configuration().unwrap_err();
+        assert!(missing.contains("AGENTOS_JWT_SECRET"));
+        assert!(missing.contains("HS256"));
+        assert!(
+            !missing.contains("OIDC"),
+            "local HS256 startup must not report a missing secret as OIDC: {missing}"
+        );
 
         std::env::set_var("AGENTOS_JWT_SECRET", DEFAULT_HS256_SECRET);
         assert!(validate_startup_auth_configuration()

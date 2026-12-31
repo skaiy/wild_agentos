@@ -1,7 +1,10 @@
 use wild_agent_os_core::api::grpc::auth::jwt_interceptor;
 use wild_agent_os_core::api::grpc::server::seapp::se_kernel_service_server::SeKernelServiceServer;
 use wild_agent_os_core::api::grpc::server::AgentOSService;
-use wild_agent_os_core::config::settings::{parse_grpc_listen_addr, Settings};
+use wild_agent_os_core::cli::{self, Command};
+use wild_agent_os_core::config::settings::{
+    parse_grpc_listen_addr, parse_http_listen_port, Settings,
+};
 use wild_agent_os_core::utils::data_paths::migrate_legacy_home_data;
 use wild_agent_os_core::utils::init_logging;
 
@@ -34,16 +37,43 @@ async fn wait_for_shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Container health probe (no shell/curl in the runtime image). Handled
-    // before any configuration or secret is read.
-    if std::env::args().nth(1).as_deref()
-        == Some(wild_agent_os_core::utils::healthcheck::HEALTHCHECK_ARG)
-    {
-        std::process::exit(wild_agent_os_core::utils::healthcheck::run().await);
+    match cli::parse_args(std::env::args()) {
+        Ok(Command::Help) => {
+            print!("{}", cli::help_text());
+            return Ok(());
+        }
+        Ok(Command::Doctor { json }) => {
+            let report = cli::run_doctor();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_else(|_| {
+                        "{\"ok\":false,\"error\":\"failed to serialize doctor report\"}".to_string()
+                    })
+                );
+            } else {
+                print!("{}", report.render_text());
+            }
+            std::process::exit(report.exit_code());
+        }
+        Ok(Command::Healthcheck) => {
+            // Container health probe (no shell/curl in the runtime image).
+            // Handled before any configuration or secret is read.
+            std::process::exit(wild_agent_os_core::utils::healthcheck::run().await);
+        }
+        Ok(Command::Serve) => {}
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
     }
 
     if let Err(error) = wild_agent_os_core::api::http::iam::validate_startup_auth_configuration() {
-        eprintln!("Authentication configuration error: {}", error);
+        eprintln!("Authentication configuration error: {error}");
+        eprintln!(
+            "Next step: for local development set AGENTOS_JWT_SECRET to at least 32 random bytes, \
+             or run ./scripts/quickstart.sh. See docs/00-quickstart.md."
+        );
         std::process::exit(1);
     }
 
@@ -62,9 +92,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => {
             eprintln!("Configuration load error: {error}");
             eprintln!(
-                "Refusing to start with defaults. Fix the configuration, or explicitly set \
-                 AGENT_OS_CONFIG_PROFILE=development or AGENT_OS_ALLOW_DEFAULT_CONFIG=true \
-                 for local development."
+                "Refusing to start with defaults. Fix the named field in config.yaml, \
+                 data/config_override.json, or the matching AGENT_OS_* variable. \
+                 For local development only, set AGENT_OS_CONFIG_PROFILE=development \
+                 or AGENT_OS_ALLOW_DEFAULT_CONFIG=true. Run `wild-agent-os-core doctor` \
+                 for a fuller check."
             );
             std::process::exit(1);
         }
@@ -73,10 +105,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _logging_guard = init_logging(&settings.logging);
 
     if let Err(e) = settings.validate() {
-        eprintln!("Configuration error: {}", e);
-        eprintln!("Check your configuration (config.yaml or the mapped AGENT_OS_* variables)");
+        eprintln!("Configuration error: {e}");
+        eprintln!(
+            "Next step: fix the named field in config.yaml or the matching AGENT_OS_* variable, \
+             then re-run. `wild-agent-os-core doctor` reports the same validation."
+        );
         std::process::exit(1);
     }
+
+    let http_port =
+        match parse_http_listen_port(std::env::var("AGENT_OS_HTTP_PORT").ok().as_deref()) {
+            Ok(port) => port,
+            Err(error) => {
+                eprintln!("Configuration error: {error}");
+                std::process::exit(1);
+            }
+        };
 
     std::fs::create_dir_all(&settings.output.directory)?;
     std::fs::create_dir_all(&settings.memory.l0.path)?;
@@ -85,7 +129,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(addr) => addr,
         Err(error) => {
             eprintln!("Configuration error: {error}");
-            eprintln!("Check your configuration (config.yaml or the mapped AGENT_OS_* variables)");
             std::process::exit(1);
         }
     };
@@ -98,10 +141,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // mount existing axum HTTP/SSE routes (build_router) alongside gRPC, sharing runtime state
     let http_router = agent_os_service.build_http_router();
-    let http_port: u16 = std::env::var("AGENT_OS_HTTP_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(8080);
     let http_addr = std::net::SocketAddr::from(([0, 0, 0, 0], http_port));
     let mut servers = JoinSet::new();
     let http_shutdown = shutdown.clone();

@@ -1897,11 +1897,39 @@ impl Settings {
         }
 
         if self.agents.max_iterations == 0 {
-            return Err("agents.max_iterations must be > 0".to_string());
+            return Err(
+                "agents.max_iterations must be > 0. Set agents.max_iterations in config.yaml to a positive integer."
+                    .to_string(),
+            );
+        }
+        if self.agents.timeout_seconds == 0 {
+            return Err(
+                "agents.timeout_seconds must be > 0. Set agents.timeout_seconds in config.yaml to a positive integer."
+                    .to_string(),
+            );
+        }
+        if self.gateway.timeout_seconds == 0 {
+            return Err(
+                "gateway.timeout_seconds must be > 0. Set gateway.timeout_seconds or AGENT_OS_GATEWAY_TIMEOUT_SECONDS to a positive integer."
+                    .to_string(),
+            );
+        }
+        if self.output.directory.trim().is_empty() {
+            return Err(
+                "output.directory must not be empty. Set output.directory or AGENT_OS_OUTPUT_DIRECTORY to a writable path."
+                    .to_string(),
+            );
+        }
+        if self.memory.l0.path.trim().is_empty() {
+            return Err(
+                "memory.l0.path must not be empty. Set memory.l0.path in config.yaml to a writable directory."
+                    .to_string(),
+            );
         }
         if self.a2a.outbound.enabled && self.a2a.outbound.endpoint.trim().is_empty() {
             return Err(
-                "a2a.outbound.endpoint must be set when outbound A2A is enabled".to_string(),
+                "a2a.outbound.endpoint must be set when outbound A2A is enabled. Set a2a.outbound.endpoint, or set a2a.outbound.enabled to false."
+                    .to_string(),
             );
         }
         if self.online_corpus_watchers.poll_interval_seconds == 0
@@ -1909,7 +1937,7 @@ impl Settings {
             || self.online_corpus_watchers.queue_capacity == 0
         {
             return Err(
-                "online_corpus_watchers poll_interval_seconds, max_concurrent_polls, and queue_capacity must be > 0"
+                "online_corpus_watchers poll_interval_seconds, max_concurrent_polls, and queue_capacity must be > 0. Fix those fields in config.yaml."
                     .to_string(),
             );
         }
@@ -1919,8 +1947,32 @@ impl Settings {
 
 /// Parse `api.grpc_addr`. An unparseable value is a startup error.
 pub fn parse_grpc_listen_addr(addr: &str) -> Result<std::net::SocketAddr, String> {
-    addr.parse::<std::net::SocketAddr>()
-        .map_err(|error| format!("api.grpc_addr {addr:?} is not a socket address: {error}"))
+    addr.parse::<std::net::SocketAddr>().map_err(|error| {
+        format!(
+            "api.grpc_addr {addr:?} is not a socket address: {error}. \
+             Set api.grpc_addr or AGENT_OS_API_GRPC_ADDR to host:port, for example 127.0.0.1:50051."
+        )
+    })
+}
+
+/// Parse `AGENT_OS_HTTP_PORT`. Missing means 8080. An unparseable or zero
+/// value is a startup error instead of silently falling back to 8080.
+pub fn parse_http_listen_port(port_var: Option<&str>) -> Result<u16, String> {
+    match port_var.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(8080),
+        Some(value) => match value.parse::<u16>() {
+            Ok(0) => Err(
+                "AGENT_OS_HTTP_PORT must be an integer from 1 to 65535, not 0. \
+                 Unset it to listen on 8080."
+                    .to_string(),
+            ),
+            Ok(port) => Ok(port),
+            Err(_) => Err(format!(
+                "AGENT_OS_HTTP_PORT {value:?} is not a TCP port. \
+                 Use an integer from 1 to 65535, or unset it to listen on 8080."
+            )),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -1942,8 +1994,39 @@ mod tests {
         let error = parse_grpc_listen_addr("not-a-socket").expect_err("unparseable address");
         assert!(error.contains("grpc_addr"));
         assert!(error.contains("not-a-socket"));
+        assert!(error.contains("AGENT_OS_API_GRPC_ADDR"));
         assert!(parse_grpc_listen_addr("").is_err());
         assert!(parse_grpc_listen_addr("127.0.0.1").is_err());
+    }
+
+    #[test]
+    fn http_listen_port_defaults_and_rejects_invalid_values() {
+        assert_eq!(parse_http_listen_port(None).unwrap(), 8080);
+        assert_eq!(parse_http_listen_port(Some("")).unwrap(), 8080);
+        assert_eq!(parse_http_listen_port(Some("9191")).unwrap(), 9191);
+        let error = parse_http_listen_port(Some("not-a-port")).unwrap_err();
+        assert!(error.contains("AGENT_OS_HTTP_PORT"));
+        assert!(error.contains("not-a-port"));
+        assert!(parse_http_listen_port(Some("0")).is_err());
+        assert!(parse_http_listen_port(Some("70000")).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_zero_timeouts_and_empty_paths() {
+        let mut settings = Settings::default();
+        settings.gateway.timeout_seconds = 0;
+        let error = settings.validate().expect_err("zero gateway timeout");
+        assert!(error.contains("gateway.timeout_seconds"));
+
+        let mut settings = Settings::default();
+        settings.output.directory.clear();
+        let error = settings.validate().expect_err("empty output directory");
+        assert!(error.contains("output.directory"));
+
+        let mut settings = Settings::default();
+        settings.memory.l0.path.clear();
+        let error = settings.validate().expect_err("empty l0 path");
+        assert!(error.contains("memory.l0.path"));
 
         let mut settings = Settings::default();
         settings.api.grpc_addr = "not-a-socket".to_string();
