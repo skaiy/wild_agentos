@@ -7,6 +7,9 @@ license = "AGPL-3.0-only"
 [workspace]
 resolver = "2"
 members = ["crates/*", "crates/ontologies", "apps/wild_code"]
+# Nested crate with its own dependency graph. Keep it out of `--workspace`
+# so cargo-deny does not treat its default reqwest features as a root.
+exclude = ["apps/software_engineering_team/edge/daemon"]
 
 [workspace.dependencies]
 anyhow = "1.0"
