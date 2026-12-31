@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use oxigraph::store::Store;
 use serde_json::json;
-use wild_agent_os_core::action_preview::{ActionPreviewEngine, ApplyPolicy, ProposeRequest};
+use wild_agent_os_core::action_preview::{
+    ActionPreviewEngine, ApplyPolicy, ProposalRecord, ProposeRequest,
+};
 use wild_agent_os_core::isolation::IsolationClaims;
 use wild_agent_os_core::knowledge_graph::store::{ClaimsGraphUpdate, KnowledgeGraphStore};
 
@@ -16,11 +18,14 @@ fn main() {
         IsolationClaims::from_verified("demo-tenant", "repair", "human-reviewer").unwrap();
     let store = Arc::new(Store::new().expect("in-memory store"));
     seed(&store, &proposer);
+    let kg = KnowledgeGraphStore::with_shared_store(store.clone()).unwrap();
     let engine = ActionPreviewEngine::new(store.clone());
 
     println!("Wild AgentOS — ontology action preview demo");
-    println!("All objects below are fictional showcase data.\n");
+    println!("Fictional EV-repair objects only. In-memory graph. No live server.\n");
 
+    let before_preview = production_count(&kg, &proposer);
+    println!("== 1. Proposal on an isolated branch ==");
     let preview = engine
         .propose(
             &proposer,
@@ -35,58 +40,23 @@ fn main() {
             },
         )
         .expect("preview");
-    println!("1. Agent proposed GenerateRepairOrder on an isolated branch.");
-    println!(
-        "   production unchanged: {}",
-        preview.preview.production_unchanged
+    let after_preview = production_count(&kg, &proposer);
+    println!("proposal_id: {}", preview.proposal_id);
+    println!("branch: {}", preview.branch_graph);
+    println!("status: {:?}", preview.status);
+    println!("production triples before preview: {before_preview}");
+    println!("production triples after preview:  {after_preview}");
+    assert_eq!(
+        before_preview, after_preview,
+        "preview must not mutate production"
     );
-    println!(
-        "   created objects: {}",
-        preview
-            .preview
-            .objects
-            .iter()
-            .filter(|object| object.created)
-            .count()
-    );
-    println!("   downstream links: {}", preview.preview.downstream.len());
-    println!(
-        "   permission checks: {}",
-        preview.preview.permissions.len()
-    );
-    println!(
-        "   submission criteria: {}",
-        preview.preview.submission_criteria.len()
-    );
-    println!(
-        "   estimated side effects: {}",
-        preview.preview.estimated_side_effects.len()
-    );
-    println!(
-        "   view sections: {}",
-        preview.result_handle.view.children.len()
-    );
-    for object in &preview.preview.objects {
-        println!(
-            "   diff {} ({}) created={} properties={} links={}",
-            object.iri,
-            object.object_type.as_deref().unwrap_or("unknown"),
-            object.created,
-            object.properties.len(),
-            object.links.len()
-        );
-    }
+    println!("production unchanged: true\n");
+
+    println!("== 2. Impact preview ==");
+    print_preview(&preview);
     println!();
 
-    let applied = engine
-        .apply(&proposer, &preview.proposal_id)
-        .expect("apply");
-    println!(
-        "2. Applied proposal {} as journal seq {}.",
-        applied.proposal_id,
-        applied.applied_seq.unwrap_or(0)
-    );
-
+    println!("== 3. Approval for a high-risk action ==");
     let recall = engine
         .propose(
             &proposer,
@@ -102,14 +72,34 @@ fn main() {
         )
         .expect("recall preview");
     println!(
-        "3. High-risk MarkRecall stayed {:?}; production was not written.",
+        "MarkRecall under auto policy stayed {:?}; production was not written.",
         recall.status
     );
+    match engine.approve(&proposer, &recall.proposal_id) {
+        Err(error) => println!("proposer self-approval refused: {error}"),
+        Ok(_) => panic!("high-risk self-approval must fail"),
+    }
     let approved = engine
         .approve(&reviewer, &recall.proposal_id)
         .expect("reviewer approve");
-    println!("   reviewer approved → {:?}\n", approved.status);
+    println!("reviewer approved → {:?}", approved.status);
+    print_audit(&approved);
+    println!();
 
+    println!("== 4. Atomic apply with audit ==");
+    let applied = engine
+        .apply(&proposer, &preview.proposal_id)
+        .expect("apply");
+    println!("applied proposal {}", applied.proposal_id);
+    println!("journal seq: {}", applied.applied_seq.unwrap_or(0));
+    print_audit(&applied);
+    println!(
+        "production triples after apply: {}",
+        production_count(&kg, &proposer)
+    );
+    println!();
+
+    println!("== 5. Concurrent proposals on the same battery ==");
     let first = engine
         .propose(
             &proposer,
@@ -138,32 +128,162 @@ fn main() {
             },
         )
         .expect("soh b");
-    engine
+    let soh_applied = engine
         .apply(&proposer, &first.proposal_id)
         .expect("first soh");
+    let soh_after_apply = battery_soh(&kg, &proposer);
+    println!("first SOH proposal applied; battery now {soh_after_apply}");
+    assert!(
+        soh_after_apply.contains("91"),
+        "applied SOH proposal must write 91, got {soh_after_apply}"
+    );
     match engine.apply(&proposer, &second.proposal_id) {
-        Err(error) => println!("4. Concurrent SOH proposals: second apply refused ({error})."),
+        Err(error) => println!("second apply refused: {error}"),
         Ok(_) => panic!("expected conflict"),
     }
+    println!();
 
+    println!("== 6. Revert restores the prior battery value ==");
+    let before_revert = battery_soh(&kg, &proposer);
+    engine
+        .revert(&proposer, &soh_applied.proposal_id)
+        .expect("revert");
+    let soh_after_revert = battery_soh(&kg, &proposer);
+    println!("SOH before revert: {before_revert}");
+    println!("SOH after revert:  {soh_after_revert}");
+    assert!(
+        soh_after_revert.contains("80"),
+        "revert must restore SOH 80, got {soh_after_revert}"
+    );
+    println!();
+
+    println!("== 7. Time-travel and replay ==");
     let state = engine
         .state_at(&proposer, &applied.proposal_id)
         .expect("time travel");
     println!(
-        "5. Time-travel to repair-order proposal: {} triples.",
-        state.triple_count
+        "snapshot after repair-order apply: {} triples (seq {})",
+        state.triple_count, state.applied_seq
     );
     let replay = engine
         .replay(&proposer, &applied.proposal_id)
         .expect("replay");
-    println!("   replay matched recorded diff: {}", replay.matched);
-    println!("   {}", replay.explanation);
+    println!("replay matched recorded diff: {}", replay.matched);
+    println!("{}", replay.explanation);
+    if !replay.matched {
+        panic!("replay must reproduce the recorded diff");
+    }
 
-    engine
-        .revert(&proposer, &first.proposal_id)
-        .expect("revert");
-    println!("6. Reverted the battery SOH change with the inverse change set.");
-    println!("\nDemo finished without writing any non-demo environment.");
+    println!("\nDemo finished. No production or demo server was contacted.");
+}
+
+fn print_preview(record: &ProposalRecord) {
+    println!(
+        "added triples: {}  removed triples: {}",
+        record.preview.change_set.added.len(),
+        record.preview.change_set.removed.len()
+    );
+    for object in &record.preview.objects {
+        let change = if object.created {
+            "created"
+        } else if object.deleted {
+            "deleted"
+        } else {
+            "updated"
+        };
+        println!(
+            "object {} ({}) {change}",
+            object.iri,
+            object.object_type.as_deref().unwrap_or("unknown")
+        );
+        for property in &object.properties {
+            println!(
+                "  property {}: {} → {}",
+                property.predicate,
+                property.before.as_deref().unwrap_or("none"),
+                property.after.as_deref().unwrap_or("none")
+            );
+        }
+        for link in &object.links {
+            println!("  link {} {} {}", link.change, link.predicate, link.target);
+        }
+    }
+    println!("downstream objects:");
+    if record.preview.downstream.is_empty() {
+        println!("  none");
+    } else {
+        for item in &record.preview.downstream {
+            println!(
+                "  {} via {} from {}",
+                item.iri, item.via_predicate, item.from_iri
+            );
+        }
+    }
+    println!("permission checks:");
+    for check in &record.preview.permissions {
+        println!(
+            "  {} {} — {}",
+            if check.allowed { "pass" } else { "fail" },
+            check.object_iri,
+            check.reason
+        );
+    }
+    println!("submission criteria:");
+    for criterion in &record.preview.submission_criteria {
+        println!(
+            "  {} {} — {}",
+            if criterion.passed { "pass" } else { "fail" },
+            criterion.code,
+            criterion.message
+        );
+    }
+    println!("estimated side effects:");
+    for effect in &record.preview.estimated_side_effects {
+        println!(
+            "  {} {} ({})",
+            effect.kind,
+            effect.target_object_type,
+            if effect.observed {
+                "observed on the branch"
+            } else {
+                "declared, not observed"
+            }
+        );
+    }
+    println!(
+        "view tree root: {} ({} sections)",
+        record.result_handle.view.component,
+        record.result_handle.view.children.len()
+    );
+}
+
+fn print_audit(record: &ProposalRecord) {
+    match &record.audit_id {
+        Some(audit_id) => println!("audit id: {audit_id}"),
+        None => println!("audit id: not recorded (provenance write did not succeed)"),
+    }
+}
+
+fn production_count(kg: &KnowledgeGraphStore, claims: &IsolationClaims) -> usize {
+    kg.query_sparql_for_claims(claims, "SELECT ?s WHERE { ?s ?p ?o }")
+        .unwrap()
+        .len()
+}
+
+fn battery_soh(kg: &KnowledgeGraphStore, claims: &IsolationClaims) -> String {
+    let rows = kg
+        .query_sparql_for_claims(
+            claims,
+            "SELECT ?soh WHERE { <https://agentos.ontology/ev/Battery/BAT-001> <https://agentos.ontology/ev/prop/soh> ?soh }",
+        )
+        .unwrap();
+    rows.first()
+        .and_then(|row| row.get("soh").or_else(|| row.get("?soh")))
+        .map(|value| match value {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_else(|| "missing".into())
 }
 
 fn seed(store: &Arc<Store>, claims: &IsolationClaims) {

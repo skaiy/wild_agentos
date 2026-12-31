@@ -87,12 +87,33 @@ missing id: both return 404.
 
 ## Demo
 
+A new engineer can run the whole story with one command:
+
 ```bash
 ./scripts/demo_action_preview.sh
 ```
 
 The demo uses an in-memory graph and the fictional objects in
-`example-packs/action-preview-ev-repair/scenario.json`.
+`example-packs/action-preview-ev-repair/scenario.json`. It does not contact a
+live server. The printed walkthrough is:
+
+1. **Proposal → branch.** The agent proposes `GenerateRepairOrder`. The engine
+   copies production into `graph://demo-tenant/repair/action-branch/{id}`.
+   Production triple counts before and after the preview are equal.
+2. **Impact preview.** The demo prints added/removed triples, created objects,
+   property and link diffs, downstream objects reached by `hasBattery`, each
+   permission check, each submission-criterion result, estimated side effects,
+   and the ViewTree root.
+3. **Approval.** `MarkRecall` stays `PendingApproval` even under `auto`. The
+   proposing actor cannot approve it. A different reviewer can.
+4. **Atomic apply with audit id.** Applying the repair-order proposal writes
+   production, a journal sequence, and a provenance activity IRI.
+5. **Conflict.** Two `UpdateBatterySoh` proposals touch `BAT-001`. The first
+   apply wins. The second apply is refused.
+6. **Revert.** Reverting the SOH proposal restores the previous battery value.
+7. **Time-travel replay.** The demo reconstructs the post-apply snapshot and
+   replays the stored statements. The run fails if the recorded diff is not
+   reproduced.
 
 ## Boundaries
 

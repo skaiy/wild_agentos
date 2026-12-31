@@ -540,4 +540,63 @@ mod http_tests {
             .unwrap();
         assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
     }
+
+    #[tokio::test]
+    async fn missing_isolation_claims_fail_closed_on_every_proposal_route() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("preview_http_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _env = EnvGuard::set(&[(
+            "AGENTOS_JWT_SECRET",
+            "test-hs256-secret-at-least-32-bytes-long".into(),
+        )]);
+        let app = app(test_state(&tmp));
+        let routes = [
+            ("POST", "/api/v1/ontology/action-proposals"),
+            ("GET", "/api/v1/ontology/action-proposals"),
+            ("GET", "/api/v1/ontology/action-proposals/abc123"),
+            ("POST", "/api/v1/ontology/action-proposals/abc123/approve"),
+            ("POST", "/api/v1/ontology/action-proposals/abc123/reject"),
+            ("POST", "/api/v1/ontology/action-proposals/abc123/apply"),
+            ("POST", "/api/v1/ontology/action-proposals/abc123/revert"),
+            ("POST", "/api/v1/ontology/action-proposals/abc123/replay"),
+            (
+                "GET",
+                "/api/v1/ontology/action-proposals/abc123/time-travel",
+            ),
+        ];
+        for (method, uri) in routes {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from("{not-json"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {uri} must fail closed before body parse"
+            );
+        }
+
+        let invalid = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/action-proposals")
+                    .header("authorization", "Bearer not-a-jwt")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{not-json"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+    }
 }

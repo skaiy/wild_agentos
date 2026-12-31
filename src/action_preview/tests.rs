@@ -130,6 +130,10 @@ fn auto_apply_writes_production_and_audit_provenance() {
         )
         .unwrap();
     assert_eq!(record.status, ProposalStatus::Applied);
+    assert!(record
+        .audit_id
+        .as_deref()
+        .is_some_and(|id| { id.contains("action-audit") && id.contains(&record.proposal_id) }));
     assert!(production_count(&store, &actor) > before);
     let kg = KnowledgeGraphStore::with_shared_store(store.clone()).unwrap();
     let rows = kg
@@ -387,6 +391,73 @@ fn missing_required_parameter_fails_closed() {
         .unwrap_err();
     assert!(matches!(err, PreviewError::InvalidRequest(_)));
     assert_eq!(production_count(&store, &actor), before);
+}
+
+#[test]
+fn isolation_claims_reject_empty_identifiers() {
+    assert!(IsolationClaims::from_verified("", "repair", "agent-1").is_err());
+    assert!(IsolationClaims::from_verified("tenant-a", "", "agent-1").is_err());
+    assert!(IsolationClaims::from_verified("tenant-a", "repair", "").is_err());
+}
+
+#[test]
+fn apply_then_revert_restores_the_exact_prior_production_state() {
+    let actor = claims("tenant-a", "agent-1");
+    let cases = [
+        ProposeRequest {
+            action_id: "UpdateBatterySoh".into(),
+            target: None,
+            params: json!({"battery_id": "BAT-001", "soh": 91})
+                .as_object()
+                .unwrap()
+                .clone(),
+            policy: ApplyPolicy::Auto,
+        },
+        ProposeRequest {
+            action_id: "GenerateRepairOrder".into(),
+            target: Some("P0A80".into()),
+            params: json!({"vehicle_vin": "LVIN123", "assigned_to": "tech-7"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            policy: ApplyPolicy::Auto,
+        },
+        ProposeRequest {
+            action_id: "AppendFaq".into(),
+            target: Some("P0A80".into()),
+            params: json!({
+                "code": "P0A80",
+                "question": "Can the vehicle still drive?",
+                "answer": "Stop and inspect the high-voltage battery."
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+            policy: ApplyPolicy::Auto,
+        },
+    ];
+    for request in cases {
+        let (engine, store) = engine_with_seed(&actor);
+        let before = production_keys(&store, &actor);
+        let applied = engine.propose(&actor, request).unwrap();
+        assert_eq!(applied.status, ProposalStatus::Applied);
+        let reverted = engine.revert(&actor, &applied.proposal_id).unwrap();
+        assert_eq!(reverted.status, ProposalStatus::Reverted);
+        assert_eq!(
+            production_keys(&store, &actor),
+            before,
+            "revert must restore the exact pre-apply production triples for {}",
+            applied.action_id
+        );
+    }
+}
+
+fn production_keys(store: &Store, claims: &IsolationClaims) -> Vec<String> {
+    graph::list_triples(store, &graph::production_graph(claims).unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|triple| triple.key())
+        .collect()
 }
 
 #[test]

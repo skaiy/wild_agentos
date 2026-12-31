@@ -175,6 +175,7 @@ impl ActionPreviewEngine {
                 view: view::ViewNode::new("page")?,
             },
             applied_seq: None,
+            audit_id: None,
         };
         record.result_handle = view::render_preview(&record)?;
 
@@ -186,8 +187,8 @@ impl ActionPreviewEngine {
                 ProposalStatus::PendingApproval
             };
             record.result_handle = view::render_preview(&record)?;
+            record.audit_id = self.audit(claims, &record, "previewed")?;
             self.save_proposal(claims, &record)?;
-            self.audit(claims, &record, "previewed")?;
             return Ok(record);
         }
 
@@ -265,8 +266,8 @@ impl ActionPreviewEngine {
         record.decided_by = Some(claims.actor_id().to_string());
         record.decided_at = Some(timestamp());
         record.result_handle = view::render_preview(&record)?;
+        record.audit_id = self.audit(claims, &record, "rejected")?;
         self.save_proposal(claims, &record)?;
-        self.audit(claims, &record, "rejected")?;
         Ok(record)
     }
 
@@ -341,8 +342,8 @@ impl ActionPreviewEngine {
         record.decided_by = Some(claims.actor_id().to_string());
         record.decided_at = Some(timestamp());
         record.result_handle = view::render_preview(&record)?;
+        record.audit_id = self.audit(claims, &record, "reverted")?;
         self.save_proposal(claims, &record)?;
-        self.audit(claims, &record, "reverted")?;
         Ok(record)
     }
 
@@ -419,9 +420,9 @@ impl ActionPreviewEngine {
         if current_fp != record.base_fingerprint {
             record.status = ProposalStatus::Conflicted;
             record.result_handle = view::render_preview(&record)?;
+            record.audit_id = self.audit(claims, &record, "conflicted")?;
             self.save_proposal(claims, &record)?;
             let _ = graph::drop_graph(&self.store, &record.branch_graph);
-            self.audit(claims, &record, "conflicted")?;
             return Err(PreviewError::Conflict(
                 "another change touched the same objects after this proposal was previewed".into(),
             ));
@@ -452,8 +453,8 @@ impl ActionPreviewEngine {
             record.decided_by = Some(claims.actor_id().to_string());
             record.preview.production_unchanged = false;
             record.result_handle = view::render_preview(&record)?;
+            record.audit_id = self.audit(claims, &record, "applied")?;
             self.save_proposal(claims, &record)?;
-            self.audit(claims, &record, "applied")?;
             Ok(record.clone())
         })();
         match bookkeeping {
@@ -589,11 +590,11 @@ impl ActionPreviewEngine {
         claims: &IsolationClaims,
         record: &ProposalRecord,
         decision: &str,
-    ) -> Result<(), PreviewError> {
+    ) -> Result<Option<String>, PreviewError> {
         let kg = KnowledgeGraphStore::with_shared_store(self.store.clone())
             .map_err(|error| PreviewError::Storage(error.to_string()))?;
         let timestamp = timestamp();
-        if let Err(error) = kg.record_action_audit_provenance(
+        match kg.record_action_audit_provenance(
             claims,
             &record.action_id,
             &record.proposal_id,
@@ -601,9 +602,21 @@ impl ActionPreviewEngine {
             &record.preview.guardrail_violations,
             &timestamp,
         ) {
-            provenance::log_provenance_write_failure("action_preview", &error);
+            Ok(()) => {
+                let safe_timestamp = timestamp.replace(':', "-");
+                let local_id = format!(
+                    "action-audit/{}/{}/{}",
+                    crate::knowledge_graph::rdf_mapper::RdfMapper::sanitize_id(&record.action_id),
+                    crate::knowledge_graph::rdf_mapper::RdfMapper::sanitize_id(&record.proposal_id),
+                    crate::knowledge_graph::rdf_mapper::RdfMapper::sanitize_id(&safe_timestamp)
+                );
+                Ok(Some(provenance::activity_iri(&local_id)))
+            }
+            Err(error) => {
+                provenance::log_provenance_write_failure("action_preview", &error);
+                Ok(None)
+            }
         }
-        Ok(())
     }
 }
 

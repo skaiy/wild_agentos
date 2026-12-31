@@ -170,6 +170,9 @@ pub struct ProposalRecord {
     pub preview: ImpactPreview,
     pub result_handle: PreviewResultHandle,
     pub applied_seq: Option<u64>,
+    /// Provenance activity IRI written for the latest audited decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_id: Option<String>,
 }
 
 /// Request body for proposing an action.

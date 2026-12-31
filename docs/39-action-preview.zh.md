@@ -75,11 +75,25 @@
 
 ## 演示
 
+新同事可以用一条命令跑完整条路径：
+
 ```bash
 ./scripts/demo_action_preview.sh
 ```
 
 演示使用内存图，以及 `example-packs/action-preview-ev-repair/scenario.json` 中的虚构对象。
+它不会连接线上服务。打印出来的走读顺序是：
+
+1. **提案 → 分支。** 智能体提出 `GenerateRepairOrder`。引擎把生产图复制到
+   `graph://demo-tenant/repair/action-branch/{id}`。预览前后的生产三元组数量相同。
+2. **影响预览。** 演示打印新增/删除三元组、新建对象、属性和链接差异、经 `hasBattery`
+   到达的下游对象、每条权限检查、每条提交条件结果、预估副作用，以及 ViewTree 根节点。
+3. **审批。** `MarkRecall` 即使在 `auto` 下也停在 `PendingApproval`。提出该提案的
+   actor 不能自行批准。另一位审核人可以批准。
+4. **带审计编号的原子落地。** 落地维修工单提案会写入生产图、日志序号和溯源活动 IRI。
+5. **冲突。** 两个 `UpdateBatterySoh` 提案都改 `BAT-001`。先落地的一方生效，第二次落地被拒绝。
+6. **回滚。** 回滚 SOH 提案会恢复电池的先前值。
+7. **时间旅行重放。** 演示重建落地后快照并重放已保存语句。若未能复现当时记录的差异，运行失败。
 
 ## 边界
 
