@@ -81,6 +81,8 @@ pub enum AuditVerifyError {
     InvalidSignature { index: u64 },
     #[error("audit chain is signed but {AUDIT_SIGNING_KEY_ENV} is not set")]
     MissingSigningKey,
+    #[error("audit signing key is shorter than 32 bytes")]
+    ShortSigningKey,
     #[error("audit source {source_name} was edited, deleted, or reordered")]
     SourceMismatch { source_name: String },
     #[error("audit source {source_name} has unsealed records")]
@@ -140,12 +142,18 @@ fn entry_hash(seq: u64, source: &str, payload_hash: &str, prev: Option<&str>) ->
     format!("sha256:{}", hex::encode(hasher.finalize()))
 }
 
-fn signing_key() -> Option<Vec<u8>> {
-    let raw = std::env::var(AUDIT_SIGNING_KEY_ENV).ok()?;
+fn configured_signing_key() -> Result<Option<Vec<u8>>, AuditVerifyError> {
+    let Ok(raw) = std::env::var(AUDIT_SIGNING_KEY_ENV) else {
+        return Ok(None);
+    };
     if raw.len() < 32 {
-        return None;
+        return Err(AuditVerifyError::ShortSigningKey);
     }
-    Some(raw.into_bytes())
+    Ok(Some(raw.into_bytes()))
+}
+
+fn signing_key() -> Option<Vec<u8>> {
+    configured_signing_key().ok().flatten()
 }
 
 fn sign_hash(hash: &str) -> Option<String> {
@@ -528,6 +536,9 @@ pub fn verify_data_root(root: &Path) -> AuditVerifyReport {
 }
 
 fn verify_locked(root: &Path) -> AuditVerifyReport {
+    if let Err(error) = configured_signing_key() {
+        return fail_report(error, false, 0);
+    }
     let entries = match read_chain(root) {
         Ok(entries) => entries,
         Err(error) => return fail_report(error, false, 0),
@@ -652,7 +663,8 @@ fn verify_chain_entries(entries: &[AuditChainEntry]) -> Result<(), AuditVerifyEr
         if entry.hash != expected_hash {
             return Err(AuditVerifyError::InvalidHash { index });
         }
-        match (&entry.sig, signing_key()) {
+        let key = configured_signing_key()?;
+        match (&entry.sig, key) {
             (Some(sig), Some(_)) => {
                 verify_sig(&entry.hash, sig, index)?;
             }
@@ -892,5 +904,35 @@ mod tests {
         let first_line = content.lines().next().unwrap();
         std::fs::write(&path, format!("{first_line}\n")).unwrap();
         assert!(!verify_data_root(root).ok);
+    }
+
+    #[test]
+    fn short_signing_key_fails_verification() {
+        let _env = crate::api::http::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let payload = json!({"n": 1});
+        write_source(root, API_AUDIT_FILE, &[payload.clone()]);
+        let saved = std::env::var_os(AUDIT_SIGNING_KEY_ENV);
+        std::env::remove_var(AUDIT_SIGNING_KEY_ENV);
+        seal_payload_at(root, "api_audit", &payload).unwrap();
+        assert!(verify_data_root(root).ok);
+
+        std::env::set_var(AUDIT_SIGNING_KEY_ENV, "short-audit-key");
+        let report = verify_data_root(root);
+        assert!(!report.ok);
+        assert_eq!(
+            report.error.as_deref(),
+            Some("audit signing key is shorter than 32 bytes")
+        );
+        let seal_error = seal_payload_at(root, "api_audit", &json!({"n": 2})).unwrap_err();
+        assert_eq!(seal_error.kind(), std::io::ErrorKind::InvalidInput);
+
+        match saved {
+            Some(value) => std::env::set_var(AUDIT_SIGNING_KEY_ENV, value),
+            None => std::env::remove_var(AUDIT_SIGNING_KEY_ENV),
+        }
     }
 }

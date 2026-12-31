@@ -61,7 +61,21 @@ Verification fails closed when:
 - a chain line is missing, edited, or reordered;
 - a sealed source line is edited, deleted, or reordered;
 - a source has records that were never sealed and have no legacy snapshot;
-- a signature is present and the environment key is missing or does not match.
+- a signature is present and the environment key is missing or does not match;
+- `AGENTOS_AUDIT_SIGNING_KEY` is set and shorter than 32 bytes.
+
+## Threat boundary
+
+Without `AGENTOS_AUDIT_SIGNING_KEY`, verification recomputes the SHA-256
+chain. A rewrite that recomputes every hash is not detected.
+
+Without an external anchor, verification cannot detect a chain and its
+source logs that were truncated together, or a data directory that was
+emptied.
+
+The fail-closed check for a missing chain line covers a one-sided
+truncation only. It does not cover the chain and the source logs being
+shortened together.
 
 ## Secret redaction before persist
 
@@ -85,9 +99,10 @@ runtime MCP HTTP, outbound A2A) goes through one policy:
 - When `AGENTOS_AUTH_STRICT=true` or `AGENTOS_ENV=production`, the list is
   required. An unset or invalid list denies every destination.
 - Without that list, local development may reach public addresses.
-  Private, loopback, and link-local answers for a hostname are refused.
-  Cloud metadata and other never-permitted addresses stay blocked even
-  when an origin is listed.
+  Private, loopback, and link-local addresses are refused, including a
+  literal address and a hostname answer. List the origin to reach a local
+  fixture. Cloud metadata and other never-permitted addresses stay blocked
+  even when an origin is listed.
 - The host is resolved once and the client is pinned to those answers.
   Proxies are disabled. Redirects are not followed.
 
@@ -144,7 +159,9 @@ Existing query APIs and JSONL field sets are unchanged. Extra files
 `privileged_audit.jsonl` appear
 after the first sealed write. Tool fetches that previously followed
 redirects now stop at the redirect. Production and strict deployments
-must list outbound origins. Scrapers that previously read `GET /metrics`
+must list outbound origins. Local development that reached a literal
+private or loopback address without listing it must list that origin.
+Scrapers that previously read `GET /metrics`
 without credentials must send a scrape token, use verified credentials,
 or set `AGENTOS_METRICS_PUBLIC=true`. Clients that previously read the
 skill list, prompt list, ontology types, or unified stats without

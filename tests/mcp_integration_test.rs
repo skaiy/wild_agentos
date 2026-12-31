@@ -97,6 +97,16 @@ async fn mock_mcp_handler_b(Json(body): Json<Value>) -> Json<Value> {
     }))
 }
 
+static EGRESS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn allow_fixture_origins(origins: &str) -> std::sync::MutexGuard<'static, ()> {
+    let guard = EGRESS_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    std::env::set_var("AGENTOS_EGRESS_ALLOWED_ORIGINS", origins);
+    guard
+}
+
 /// Start a mock MCP server on a random port and return its address.
 async fn start_mock_server(router: Router) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -117,6 +127,7 @@ fn chrome_router() -> Router {
 #[tokio::test]
 async fn test_mcp_client_register_and_connect() {
     let addr = start_mock_server(chrome_router()).await;
+    let _egress = allow_fixture_origins(&format!("http://{addr}"));
     let url = format!("http://{}/mcp", addr);
 
     let mut client = McpClient::new();
@@ -149,6 +160,7 @@ async fn test_mcp_client_register_and_connect() {
 #[tokio::test]
 async fn test_mcp_client_call_tool() {
     let addr = start_mock_server(chrome_router()).await;
+    let _egress = allow_fixture_origins(&format!("http://{addr}"));
     let url = format!("http://{}/mcp", addr);
 
     let mut client = McpClient::new();
@@ -180,6 +192,7 @@ async fn test_mcp_client_call_tool() {
 #[tokio::test]
 async fn test_mcp_client_all_tools() {
     let addr = start_mock_server(chrome_router()).await;
+    let _egress = allow_fixture_origins(&format!("http://{addr}"));
     let url = format!("http://{}/mcp", addr);
 
     let mut client = McpClient::new();
@@ -195,6 +208,7 @@ async fn test_mcp_client_all_tools() {
 #[tokio::test]
 async fn test_mcp_client_register_to_skill_registry() {
     let addr = start_mock_server(chrome_router()).await;
+    let _egress = allow_fixture_origins(&format!("http://{addr}"));
     let url = format!("http://{}/mcp", addr);
 
     let mut client = McpClient::new();
@@ -264,6 +278,7 @@ async fn test_mcp_http_call_tool_failure_is_visible() {
     }
 
     let addr = start_mock_server(Router::new().route("/mcp", post(list_ok_call_fail))).await;
+    let _egress = allow_fixture_origins(&format!("http://{addr}"));
     let url = format!("http://{}/mcp", addr);
 
     let mut client = McpClient::new();
@@ -289,6 +304,7 @@ async fn test_mcp_http_call_tool_failure_is_visible() {
 async fn test_multiple_mcp_servers() {
     let addr_a = start_mock_server(Router::new().route("/mcp", post(mock_mcp_handler_a))).await;
     let addr_b = start_mock_server(Router::new().route("/mcp", post(mock_mcp_handler_b))).await;
+    let _egress = allow_fixture_origins(&format!("http://{addr_a},http://{addr_b}"));
 
     let mut client = McpClient::new();
     client.register_server("server_a", &format!("http://{}/mcp", addr_a));
@@ -310,6 +326,7 @@ async fn test_multiple_mcp_servers() {
 #[tokio::test]
 async fn test_mcp_client_idempotent_connect() {
     let addr = start_mock_server(chrome_router()).await;
+    let _egress = allow_fixture_origins(&format!("http://{addr}"));
     let url = format!("http://{}/mcp", addr);
 
     let mut client = McpClient::new();

@@ -196,7 +196,7 @@ mod tests {
             .unwrap_or_else(|error| error.into_inner());
         std::env::remove_var("AGENTOS_AUTH_STRICT");
         std::env::remove_var("AGENTOS_ENV");
-        std::env::remove_var(crate::egress::EGRESS_ALLOWED_ORIGINS_ENV);
+        let saved_allow = std::env::var_os(crate::egress::EGRESS_ALLOWED_ORIGINS_ENV);
         type Received = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
         let received: Received = Arc::new(Mutex::new(Vec::new()));
         let app = Router::new()
@@ -214,6 +214,10 @@ mod tests {
             .with_state(received.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        std::env::set_var(
+            crate::egress::EGRESS_ALLOWED_ORIGINS_ENV,
+            format!("http://{address}"),
+        );
         tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, app).await {
                 eprintln!("mock A2A server error: {error}");
@@ -254,6 +258,10 @@ mod tests {
         );
         assert_eq!(received[1].1["message"]["taskId"], "remote-task-1");
         assert_eq!(received[1].1["metadata"]["wildAgentOs"]["event"], "result");
+        match saved_allow {
+            Some(value) => std::env::set_var(crate::egress::EGRESS_ALLOWED_ORIGINS_ENV, value),
+            None => std::env::remove_var(crate::egress::EGRESS_ALLOWED_ORIGINS_ENV),
+        }
     }
 
     #[tokio::test]
@@ -263,13 +271,17 @@ mod tests {
             .unwrap_or_else(|error| error.into_inner());
         std::env::remove_var("AGENTOS_AUTH_STRICT");
         std::env::remove_var("AGENTOS_ENV");
-        std::env::remove_var(crate::egress::EGRESS_ALLOWED_ORIGINS_ENV);
+        let saved_allow = std::env::var_os(crate::egress::EGRESS_ALLOWED_ORIGINS_ENV);
         let app = Router::new().route(
             "/message:send",
             post(|| async { (StatusCode::BAD_GATEWAY, "remote unavailable") }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        std::env::set_var(
+            crate::egress::EGRESS_ALLOWED_ORIGINS_ENV,
+            format!("http://{address}"),
+        );
         tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, app).await {
                 eprintln!("mock A2A server error: {error}");
@@ -286,5 +298,9 @@ mod tests {
         assert!(
             matches!(error, A2aOutboundError::Http { status } if status == StatusCode::BAD_GATEWAY)
         );
+        match saved_allow {
+            Some(value) => std::env::set_var(crate::egress::EGRESS_ALLOWED_ORIGINS_ENV, value),
+            None => std::env::remove_var(crate::egress::EGRESS_ALLOWED_ORIGINS_ENV),
+        }
     }
 }

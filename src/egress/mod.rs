@@ -181,20 +181,6 @@ fn embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     None
 }
 
-fn local_development_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, _, _] = ip.octets();
-            a == 127 || a == 10 || a == 172 && (16..=31).contains(&b) || a == 192 && b == 168
-        }
-        IpAddr::V6(ip) => {
-            ip.is_loopback()
-                || embedded_ipv4(ip).is_some_and(|v4| local_development_ip(IpAddr::V4(v4)))
-                || ip.segments()[0] & 0xfe00 == 0xfc00
-        }
-    }
-}
-
 fn ip_in_cidr(ip: IpAddr, cidr: &IpNet) -> bool {
     cidr.contains(&ip)
         || matches!((ip, cidr), (IpAddr::V6(v6), IpNet::V4(v4)) if embedded_ipv4(v6).is_some_and(|ip| v4.contains(&ip)))
@@ -246,11 +232,7 @@ pub async fn vet_url_with(
     }
     let permits_blocked = |ip: IpAddr| {
         origin_listed
-            || if literal.is_some() {
-                allowed.is_none() && !strict_egress() && local_development_ip(ip)
-            } else {
-                private_cidrs.iter().any(|cidr| ip_in_cidr(ip, cidr))
-            }
+            || (literal.is_none() && private_cidrs.iter().any(|cidr| ip_in_cidr(ip, cidr)))
     };
     if addresses.iter().any(|address| {
         let ip = address.ip();
@@ -377,11 +359,20 @@ mod tests {
                     .enable_all()
                     .build()
                     .unwrap();
-                // Local development permits loopback literals so fixture
-                // servers keep working; metadata stays blocked.
+                // Without an allowlist, loopback literals are refused the same
+                // way as private hostname answers. Metadata stays blocked.
                 let metadata = runtime.block_on(vet_url("http://169.254.169.254/latest"));
                 assert_eq!(metadata.unwrap_err(), EgressError::NotAllowed);
-                assert!(runtime.block_on(vet_url("http://127.0.0.1:9/")).is_ok());
+                assert_eq!(
+                    runtime
+                        .block_on(vet_url("http://127.0.0.1:9/"))
+                        .unwrap_err(),
+                    EgressError::NotAllowed
+                );
+                assert_eq!(
+                    runtime.block_on(vet_url("http://10.0.0.1:9/")).unwrap_err(),
+                    EgressError::NotAllowed
+                );
             },
         );
         with_env(

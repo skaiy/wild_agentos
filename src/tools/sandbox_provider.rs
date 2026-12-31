@@ -255,7 +255,10 @@ pub mod http {
         pub fn new(base_url: Url) -> Self {
             Self {
                 base_url,
-                client: Client::new(),
+                client: Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .expect("sandbox HTTP client"),
             }
         }
 
@@ -375,5 +378,40 @@ mod tests {
             stderr: String::new(),
         };
         assert!(result.validate("task-3").is_err());
+    }
+
+    #[cfg(feature = "external-sandbox")]
+    #[tokio::test]
+    async fn http_sandbox_client_does_not_follow_redirects() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let hits = Arc::new(AtomicBool::new(false));
+        let hits_clone = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/tasks",
+                axum::routing::post(|| async { axum::response::Redirect::temporary("/followed") }),
+            )
+            .route(
+                "/followed",
+                axum::routing::post(move || {
+                    let hits_clone = hits_clone.clone();
+                    async move {
+                        hits_clone.store(true, Ordering::SeqCst);
+                        axum::Json(serde_json::json!({"task_id": "followed"}))
+                    }
+                }),
+            );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let provider = http::HttpSandboxProvider::new(
+            reqwest::Url::parse(&format!("http://{address}/")).unwrap(),
+        );
+        assert!(provider.submit(request("task-redirect")).await.is_err());
+        assert!(!hits.load(Ordering::SeqCst));
     }
 }
