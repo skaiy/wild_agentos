@@ -114,22 +114,28 @@ pub fn mark_permanent_llm_config_error() {
     let _ = LLM_CONFIG_FAILED.try_with(|flag| flag.set(true));
 }
 
-/// Run `fut` with `ctx` installed on this task. A Drop guard restores any
-/// previous thread-local value if the future is cancelled or times out.
+/// Run `fut` with `ctx` installed on this task only. Async scopes do not
+/// write the thread-local slot, so a cross-thread drop cannot leave residue
+/// for later synchronous readers.
 pub async fn scope<F, T>(ctx: ObsContext, fut: F) -> T
 where
     F: Future<Output = T>,
 {
-    let _thread = ThreadContextGuard::install(ctx.clone());
     LLM_CONFIG_FAILED
         .scope(Cell::new(false), OBS_CONTEXT.scope(ctx, fut))
         .await
 }
 
-/// Install `ctx` on the current thread for synchronous work.
+/// Install `ctx` on the current thread for synchronous work. The Drop guard
+/// restores the previous value when the scope ends, panics, or is dropped.
 pub fn scope_sync<T>(ctx: ObsContext, f: impl FnOnce() -> T) -> T {
     let _guard = ThreadContextGuard::install(ctx);
     f()
+}
+
+#[cfg(test)]
+pub(crate) fn thread_local_context() -> Option<ObsContext> {
+    THREAD_CONTEXT.with(|slot| slot.borrow().clone())
 }
 
 /// Spawn `fut` with the current task context copied in. A task with no
@@ -144,15 +150,8 @@ where
     tokio::spawn(async move {
         match ctx {
             Some(ctx) => {
-                let thread_ctx = ctx.clone();
                 LLM_CONFIG_FAILED
-                    .scope(
-                        Cell::new(failed),
-                        OBS_CONTEXT.scope(ctx, async move {
-                            let _thread = ThreadContextGuard::install(thread_ctx);
-                            fut.await
-                        }),
-                    )
+                    .scope(Cell::new(failed), OBS_CONTEXT.scope(ctx, fut))
                     .await
             }
             None => fut.await,

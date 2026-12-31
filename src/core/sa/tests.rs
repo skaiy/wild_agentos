@@ -330,4 +330,109 @@ mod tests {
             "Success verdict + ambiguous summary must conservatively require execution"
         );
     }
+
+    fn make_sa_without_llm_key(max_pdca_cycles: u32) -> (SupervisorAgent, tempfile::TempDir) {
+        let dir = tempdir().unwrap();
+        let l0 = Arc::new(
+            crate::memory::l0_store::L0Store::new(dir.path().join("l0").to_string_lossy().as_ref())
+                .unwrap(),
+        );
+        let l2 = Arc::new(crate::memory::l2_blackboard::Blackboard::new().unwrap());
+        let proj = Arc::new(crate::memory::l3_projection::ProjectionEngine::new(
+            l2.clone(),
+            500,
+        ));
+        let mm = Arc::new(tokio::sync::Mutex::new(MemoryManager::new(
+            l0.clone(),
+            l2.clone(),
+            proj.clone(),
+            crate::CoreConfig::default(),
+        )));
+        let tmpl = Arc::new(TemplateEngine::new(std::path::Path::new("/nonexistent")).unwrap());
+        let settings = crate::config::settings::GatewaySettings {
+            base_url: "http://localhost:3000".to_string(),
+            api_key: String::new(),
+            default_model: "deepseek-v4-flash".to_string(),
+            timeout_seconds: 5,
+            max_retries: 0,
+            retry_base_ms: 1,
+            use_responses_api: false,
+            model_mapping: HashMap::new(),
+        };
+        let gateway = Arc::new(UnifiedGateway::new(&settings).unwrap());
+        let skills = Arc::new(SkillRegistry::new());
+        let agent_settings = crate::config::settings::AgentSettings::default();
+        let runner = Arc::new(AgentRunner::new(
+            gateway,
+            skills.clone(),
+            l2.clone(),
+            l0,
+            mm,
+            tmpl.clone(),
+            agent_settings,
+        ));
+        let sa = SupervisorAgent::with_pdca_cycles(
+            runner,
+            tmpl,
+            skills,
+            Arc::new(EventBus::new(4096)),
+            4,
+            max_pdca_cycles,
+        )
+        .with_memory(Some(l2), None, None);
+        (sa, dir)
+    }
+
+    /// Full PDCA run with a missing key. Parallel child failures must surface
+    /// `llm_not_configured` on the parent and must not start another cycle.
+    #[tokio::test]
+    async fn pdca_stops_after_permanent_llm_config_error_in_full_cycle() {
+        let (mut sa, _dir) = make_sa_without_llm_key(3);
+        let bus = sa.event_bus.clone();
+        let mut watch = bus.subscribe();
+        let task_iri = "iri://task/pdca-missing-key";
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            sa.process_task("explore several cache designs for latency", task_iri),
+        )
+        .await
+        .expect("PDCA run timed out")
+        .expect("process_task");
+
+        let mut cycle_starts = 0;
+        let mut retry_starts = 0;
+        loop {
+            match watch.try_recv() {
+                Ok(event) => {
+                    if event.payload.contains("pdca_cycle_start") {
+                        cycle_starts += 1;
+                    }
+                    if event.payload.contains("pdca_retry_start") {
+                        retry_starts += 1;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+
+        let recorded = format!("{} {}", result.summary, result.errors.join(" "));
+        assert!(
+            recorded.contains("llm_not_configured")
+                || result
+                    .errors
+                    .iter()
+                    .any(|error| error == "llm_not_configured"),
+            "parent result must carry the child permanent class: {recorded}"
+        );
+        assert_ne!(result.status, "success");
+        assert_eq!(
+            retry_starts, 0,
+            "a permanent LLM configuration error must not start another PDCA cycle"
+        );
+        assert!(
+            cycle_starts <= 1,
+            "PDCA must stop after the first cycle, saw {cycle_starts} starts"
+        );
+    }
 }

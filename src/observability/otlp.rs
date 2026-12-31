@@ -3,6 +3,7 @@
 //! Disabled by default. The HTTP client is the crate's existing rustls
 //! `reqwest` stack; this module never enables native-tls.
 
+use std::net::ToSocketAddrs;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -100,6 +101,10 @@ impl OtlpExporter {
                 Err(_) => return,
             };
             runtime.block_on(async move {
+                if refuse_unsafe_otlp_host(&endpoint).is_err() {
+                    tracing::warn!("otlp export refused a metadata or link-local collector");
+                    return;
+                }
                 match client
                     .post(&endpoint)
                     .timeout(timeout)
@@ -151,14 +156,19 @@ pub(crate) fn normalize_endpoint(raw: &str) -> Result<String, String> {
 }
 
 /// Loopback and private collectors stay allowed. Link-local and cloud
-/// metadata hosts are refused.
+/// metadata hosts are refused, including mapped, compatible, and NAT64 forms.
 fn refuse_unsafe_otlp_host(endpoint: &str) -> Result<(), String> {
     let url = reqwest::Url::parse(endpoint)
         .map_err(|_| "observability.otlp.endpoint must be an http(s) URL".to_string())?;
     let Some(host) = url.host_str() else {
         return Err("observability.otlp.endpoint must include a host".to_string());
     };
+    refuse_unsafe_otlp_host_name(host)
+}
+
+fn refuse_unsafe_otlp_host_name(host: &str) -> Result<(), String> {
     let host = host.trim_matches(|c| c == '[' || c == ']');
+    let host = host.trim_end_matches('.');
     let lowered = host.to_ascii_lowercase();
     if matches!(
         lowered.as_str(),
@@ -169,6 +179,18 @@ fn refuse_unsafe_otlp_host(endpoint: &str) -> Result<(), String> {
         );
     }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return refuse_unsafe_otlp_addrs(std::iter::once(ip));
+    }
+    if let Ok(addrs) = (host, 0).to_socket_addrs() {
+        refuse_unsafe_otlp_addrs(addrs.map(|addr| addr.ip()))?;
+    }
+    Ok(())
+}
+
+fn refuse_unsafe_otlp_addrs(
+    addrs: impl IntoIterator<Item = std::net::IpAddr>,
+) -> Result<(), String> {
+    for ip in addrs {
         if is_link_local_or_metadata_ip(ip) {
             return Err(
                 "observability.otlp.endpoint must not use a link-local or metadata host"
@@ -179,18 +201,43 @@ fn refuse_unsafe_otlp_host(endpoint: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// IPv4 carried inside IPv6: mapped, compatible, or NAT64 `64:ff9b::/96`.
+fn embedded_otlp_ipv4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    if ip.is_loopback() || ip.is_unspecified() {
+        return None;
+    }
+    if let Some(v4) = ip.to_ipv4() {
+        return Some(v4);
+    }
+    let segments = ip.segments();
+    if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        let [_, _, _, _, _, _, _, _, _, _, _, _, a, b, c, d] = ip.octets();
+        return Some(std::net::Ipv4Addr::new(a, b, c, d));
+    }
+    None
+}
+
 fn is_link_local_or_metadata_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(ip) => {
             let [a, b, _, _] = ip.octets();
-            (a == 169 && b == 254) || ip == std::net::Ipv4Addr::new(100, 100, 100, 200)
+            (a == 169 && b == 254)
+                || ip == std::net::Ipv4Addr::new(100, 100, 100, 200)
+                || ip == std::net::Ipv4Addr::new(168, 63, 129, 16)
         }
         std::net::IpAddr::V6(ip) => {
             let first = ip.segments()[0];
             first & 0xffc0 == 0xfe80
                 || ip == std::net::Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)
+                || embedded_otlp_ipv4(ip)
+                    .is_some_and(|v4| is_link_local_or_metadata_ip(std::net::IpAddr::V4(v4)))
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn refuse_otlp_resolved_addrs(addrs: &[std::net::IpAddr]) -> Result<(), String> {
+    refuse_unsafe_otlp_addrs(addrs.iter().copied())
 }
 
 /// Encode finished steps as an OTLP/HTTP JSON ExportTraceServiceRequest.

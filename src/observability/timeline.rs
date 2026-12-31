@@ -54,6 +54,10 @@ pub struct Timeline {
     pub task_iri: Option<String>,
     /// Replay handle: the invocation id plus the task IRI when bound.
     pub replay_ref: String,
+    /// Process that started a still-running timeline. A dead pid marks a
+    /// crash leftover that retention may remove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_pid: Option<u32>,
     pub steps: Vec<TimelineStep>,
 }
 
@@ -65,11 +69,17 @@ pub struct TimelineStore {
 
 impl TimelineStore {
     pub fn from_data_dir(data_dir: impl AsRef<Path>) -> Self {
+        Self::open(data_dir, true)
+    }
+
+    fn open(data_dir: impl AsRef<Path>, sweep: bool) -> Self {
         let store = Self {
             dir: data_dir.as_ref().join(TIMELINE_DIR),
             memory: Mutex::new(HashMap::new()),
         };
-        store.sweep_expired();
+        if sweep {
+            store.sweep_expired();
+        }
         store
     }
 
@@ -77,7 +87,10 @@ impl TimelineStore {
         self.dir.join(format!("{invocation_id}.json"))
     }
 
-    pub fn start_invocation(&self, timeline: Timeline) {
+    pub fn start_invocation(&self, mut timeline: Timeline) {
+        if timeline.owner_pid.is_none() {
+            timeline.owner_pid = Some(std::process::id());
+        }
         let id = timeline.invocation_id.clone();
         {
             let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
@@ -165,7 +178,6 @@ impl TimelineStore {
     }
 
     pub fn load(&self, invocation_id: &str) -> Option<Timeline> {
-        self.sweep_expired();
         {
             let memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(timeline) = memory.get(invocation_id) {
@@ -200,7 +212,7 @@ impl TimelineStore {
                 if !expired {
                     continue;
                 }
-                if timeline_file_is_running(&path) {
+                if timeline_file_still_live(&path) {
                     continue;
                 }
                 if std::fs::remove_file(&path).is_ok() {
@@ -216,7 +228,7 @@ impl TimelineStore {
             memory.remove(&id);
         }
         memory.retain(|id, timeline| {
-            if timeline_is_running(timeline) {
+            if timeline_still_live(timeline) {
                 return true;
             }
             let path = self.path_for(id);
@@ -235,7 +247,7 @@ impl TimelineStore {
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let bytes = std::fs::read(&path).ok()?;
         let timeline: Timeline = serde_json::from_slice(&bytes).ok()?;
-        if timeline_is_running(&timeline) {
+        if timeline_still_live(&timeline) {
             return Some(timeline);
         }
         if std::fs::metadata(&path)
@@ -277,11 +289,30 @@ fn timeline_is_running(timeline: &Timeline) -> bool {
         .is_some_and(|step| step.outcome == "running")
 }
 
-fn timeline_file_is_running(path: &Path) -> bool {
+fn timeline_still_live(timeline: &Timeline) -> bool {
+    timeline_is_running(timeline) && timeline_owner_alive(timeline)
+}
+
+fn timeline_owner_alive(timeline: &Timeline) -> bool {
+    timeline.owner_pid.is_some_and(process_is_alive)
+}
+
+fn process_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+fn timeline_file_still_live(path: &Path) -> bool {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Timeline>(&bytes).ok())
-        .is_some_and(|timeline| timeline_is_running(&timeline))
+        .is_some_and(|timeline| timeline_still_live(&timeline))
 }
 
 fn timeline_older_than(timeline: &Timeline, cutoff: SystemTime) -> bool {
@@ -304,16 +335,24 @@ fn timeline_older_than(timeline: &Timeline, cutoff: SystemTime) -> bool {
 
 fn evict_memory(memory: &mut HashMap<String, Timeline>, keep: Option<&str>) {
     while memory.len() > MAX_MEMORY_TIMELINES {
-        let victim = memory
+        let finished = memory
             .iter()
             .filter(|(id, timeline)| {
                 keep.is_none_or(|keep_id| id.as_str() != keep_id) && timeline_finished(timeline)
             })
             .map(|(id, _)| id.clone())
             .next();
+        let victim = finished.or_else(|| {
+            memory
+                .iter()
+                .filter(|(id, _)| keep.is_none_or(|keep_id| id.as_str() != keep_id))
+                .map(|(id, _)| id.clone())
+                .next()
+        });
         let Some(id) = victim else {
             break;
         };
+        // Running files stay on disk. A later write or read reloads them.
         memory.remove(&id);
     }
 }
@@ -325,8 +364,9 @@ pub fn now_rfc3339() -> String {
 }
 
 /// Load a timeline from an explicit data directory (CLI / tests).
+/// Looks up `{invocation_id}.json` and does not scan the directory.
 pub fn load_from_data_dir(data_dir: impl AsRef<Path>, invocation_id: &str) -> Option<Timeline> {
-    TimelineStore::from_data_dir(data_dir).load(invocation_id)
+    TimelineStore::open(data_dir, false).load(invocation_id)
 }
 
 #[cfg(test)]
@@ -342,6 +382,7 @@ mod tests {
             agent: None,
             task_iri: None,
             replay_ref: id.into(),
+            owner_pid: Some(std::process::id()),
             steps: vec![TimelineStep {
                 step_id: format!("{id}-inv"),
                 parent_step_id: None,
@@ -446,10 +487,62 @@ mod tests {
             store.start_invocation(running_timeline(&format!("inv_run_{i}")));
         }
         assert!(
-            store.memory_len() > MAX_MEMORY_TIMELINES,
-            "running timelines stay in memory when none have finished"
+            store.memory_len() <= MAX_MEMORY_TIMELINES,
+            "concurrent running timelines must stay within the memory bound"
         );
-        assert!(store.load("inv_run_0").is_some());
+        assert!(
+            store.path_for("inv_run_0").exists(),
+            "a running timeline dropped from memory stays on disk"
+        );
+        let loaded = store.load("inv_run_0").expect("running timeline");
+        assert_eq!(loaded.tenant.as_deref(), Some("tenant-a"));
+        assert_eq!(loaded.steps[0].outcome, "running");
+    }
+
+    #[test]
+    fn retention_removes_expired_crash_leftover_running_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TimelineStore::from_data_dir(dir.path());
+        let mut leftover = running_timeline("inv_crash_old");
+        leftover.owner_pid = Some(dead_pid());
+        store.start_invocation(leftover);
+        let path = store.path_for("inv_crash_old");
+        let past = SystemTime::now() - TIMELINE_RETENTION - Duration::from_secs(60);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(past).unwrap();
+        drop(file);
+        store.sweep_expired();
+        assert!(
+            !path.exists(),
+            "a crash leftover whose process is gone must follow retention"
+        );
+        assert!(store.load("inv_crash_old").is_none());
+    }
+
+    #[test]
+    fn load_reads_one_timeline_file_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TimelineStore::from_data_dir(dir.path());
+        store.start_invocation(finished_timeline("inv_by_id"));
+        store.start_invocation(finished_timeline("inv_other"));
+        {
+            let mut memory = store.memory.lock().unwrap_or_else(|e| e.into_inner());
+            memory.clear();
+        }
+        let loaded = store.load("inv_by_id").expect("id lookup");
+        assert_eq!(loaded.invocation_id, "inv_by_id");
+        assert_eq!(loaded.tenant.as_deref(), Some("tenant-a"));
+        assert!(store.load("inv_missing").is_none());
+    }
+
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn short-lived process");
+        let pid = child.id();
+        let _ = child.wait();
+        pid
     }
 
     #[test]

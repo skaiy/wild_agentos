@@ -808,8 +808,7 @@ impl SupervisorAgent {
                         )
                         .await?;
 
-                    let failed = results.iter().find(|r| r.status == "failed");
-                    if let Some(f) = failed {
+                    if results.iter().any(|r| r.status == "failed") {
                         warn!(role = ?step.role, step_id = %step.step_id, "Parallel agent failed");
                         let tracked_actions = collect_tracked_actions(&last_result, &results);
                         return Ok(TaskResult {
@@ -820,7 +819,7 @@ impl SupervisorAgent {
                             output: None,
                             jsonld_output: None,
                             artifacts: Vec::new(),
-                            errors: f.errors.clone(),
+                            errors: crate::gateway::propagate_child_error_classes(&results),
                             turn_count: results.iter().map(|r| r.turn_count).sum(),
                             tool_call_count: results.iter().map(|r| r.tool_call_count).sum(),
                             five_w2h_updates: None,

@@ -571,12 +571,11 @@ Output only the JSON, no other content."#,
             .iter()
             .filter(|r| r.status == "success")
             .count();
-        let mut all_errors = Vec::new();
+        let all_errors = crate::gateway::propagate_child_error_classes(&self.sub_results);
 
         let mut summary_parts = Vec::new();
         for (i, r) in self.sub_results.iter().enumerate() {
             summary_parts.push(format!("  [{}] {}: {}", i, r.status, r.summary));
-            all_errors.extend(r.errors.clone());
         }
 
         let summary = format!(

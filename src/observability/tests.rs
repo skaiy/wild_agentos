@@ -70,6 +70,7 @@ fn explain_finds_the_failing_tool_step() {
         agent: Some("planner@1".into()),
         task_iri: Some("iri://task_1".into()),
         replay_ref: "inv_walkthrough iri://task_1".into(),
+        owner_pid: None,
         steps: vec![
             sample_step("invocation", "invocation", "error", Some("task_failed")),
             sample_step("llm", "demo-model", "ok", None),
@@ -101,6 +102,7 @@ fn docs_35_walkthrough_finds_failing_step() {
         agent: Some("writer@2".into()),
         task_iri: None,
         replay_ref: "inv_docs35".into(),
+        owner_pid: None,
         steps: vec![
             sample_step("plan", "plan", "ok", None),
             sample_step("llm", "demo-model", "ok", None),
@@ -458,6 +460,82 @@ fn otlp_endpoint_refuses_link_local_and_metadata_hosts() {
         let err = otlp::normalize_endpoint(endpoint).expect_err(endpoint);
         assert!(err.contains("link-local or metadata"), "{endpoint}: {err}");
     }
+    for endpoint in [
+        "http://[::ffff:169.254.169.254]",
+        "http://[::169.254.169.254]",
+        "http://[::a9fe:a9fe]",
+        "http://[64:ff9b::a9fe:a9fe]",
+        "http://METADATA.GOOGLE.INTERNAL.",
+        "http://168.63.129.16",
+        "http://[::ffff:168.63.129.16]",
+    ] {
+        let err = otlp::normalize_endpoint(endpoint).expect_err(endpoint);
+        assert!(err.contains("link-local or metadata"), "{endpoint}: {err}");
+    }
+    let resolved = [
+        "169.254.169.254".parse().unwrap(),
+        "168.63.129.16".parse().unwrap(),
+    ];
+    let err = otlp::refuse_otlp_resolved_addrs(&resolved).expect_err("resolved metadata");
+    assert!(err.contains("link-local or metadata"), "{err}");
     assert!(otlp::normalize_endpoint("http://127.0.0.1:4318").is_ok());
     assert!(otlp::normalize_endpoint("http://10.0.0.8:4318").is_ok());
+    assert!(otlp::normalize_endpoint("http://localhost:4318").is_ok());
+    assert!(otlp::normalize_endpoint("http://[::1]:4318").is_ok());
+    assert!(otlp::normalize_endpoint("http://192.168.1.20:4318").is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn async_scope_does_not_leave_thread_local_context() {
+    let ctx = context::ObsContext::invocation(
+        "inv_thread_local",
+        "tenant-thread",
+        "project-thread",
+        None,
+        None,
+    );
+    context::scope(ctx, async {
+        tokio::task::yield_now().await;
+        assert!(
+            context::thread_local_context().is_none(),
+            "an async scope must not write the thread-local slot"
+        );
+        assert_eq!(
+            context::current_context()
+                .and_then(|ctx| ctx.tenant)
+                .as_deref(),
+            Some("tenant-thread")
+        );
+    })
+    .await;
+    let leftover = std::thread::spawn(context::thread_local_context)
+        .join()
+        .expect("sync reader");
+    assert!(
+        leftover.is_none(),
+        "sync code outside the runtime must not see a leftover tenant"
+    );
+}
+
+#[test]
+fn scope_sync_drop_clears_thread_local_context() {
+    let ctx = context::ObsContext::invocation(
+        "inv_sync_scope",
+        "tenant-sync",
+        "project-sync",
+        None,
+        None,
+    );
+    context::scope_sync(ctx, || {
+        assert_eq!(
+            context::thread_local_context()
+                .and_then(|ctx| ctx.tenant)
+                .as_deref(),
+            Some("tenant-sync")
+        );
+    });
+    assert!(
+        context::thread_local_context().is_none(),
+        "scope_sync Drop must restore the previous thread-local value"
+    );
 }

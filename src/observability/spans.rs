@@ -40,6 +40,7 @@ impl InvocationGuard {
             agent: agent.clone(),
             task_iri: None,
             replay_ref: invocation_id.to_string(),
+            owner_pid: Some(std::process::id()),
             steps: Vec::new(),
         });
         let step = start_step(

@@ -25,11 +25,13 @@ Use it to open the same run again from the invocation resource or the task.
 
 Timelines are stored under `<data_dir>/invocation_timelines/<invocation_id>.json`.
 Writes are atomic and owner-only. A timeline keeps at most 2,000 steps.
-Finished timelines stay in memory only up to 256 runs; older finished runs
-are read back from disk. Running timelines are kept even when that bound is
-reached, and a running timeline is not deleted just because it has been idle
-for 7 days. Finished timeline files older than 7 days are removed, and
-finished in-memory timelines older than 7 days are dropped with them.
+Timelines stay in memory only up to 256 runs; older runs are read back from
+disk by invocation id. A still-running timeline whose process is alive is
+kept even when that bound is reached, and it is not deleted just because it
+has been idle for 7 days. A running file left by a process that is gone is
+treated as finished for retention. Finished timeline files older than 7 days
+are removed, and finished in-memory timelines older than 7 days are dropped
+with them. Reads look up one id and do not scan the directory.
 Async work reads correlation context from the current task only. A spawned
 task records under a tenant only when that context is passed in.
 
@@ -58,7 +60,9 @@ keep the same fields they had before; redaction still applies.
 A missing gateway API key is a permanent configuration error
 (`llm_not_configured`). The class is the typed error, not a substring match.
 The run records that LLM failure once, does not fall back from streaming to
-non-streaming, and does not start another PDCA cycle. The invocation stays
+non-streaming, and does not start another PDCA cycle. That stop also applies
+when the parent status is `partial` or `partial_failure`. Child failures keep
+the `llm_not_configured` class on the parent result. The invocation stays
 failed. A later call outside that invocation uses a key configured afterwards.
 
 ## Metrics
@@ -106,7 +110,9 @@ uses rustls and does not follow redirects. `endpoint` is the collector base
 URL; spans are posted to `{endpoint}/v1/traces` as OTLP/HTTP JSON.
 Loopback and private collector addresses remain allowed so a local or
 in-cluster collector can be used. Link-local and cloud metadata hosts are
-refused.
+refused, including IPv4-mapped and IPv4-compatible IPv6, NAT64 forms,
+trailing-dot metadata names, Azure metadata `168.63.129.16`, and hostnames
+that resolve to those addresses.
 
 ```yaml
 observability:

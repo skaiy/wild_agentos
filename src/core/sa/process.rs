@@ -471,13 +471,11 @@ impl SupervisorAgent {
                 super::record_verify_gate(needs_execution_after_verify);
             }
 
-            if result.status == "failed"
-                && !crate::gateway::should_retry_pdca_after_failure(
-                    &result.status,
-                    &result.summary,
-                    &result.errors,
-                )
-            {
+            if !crate::gateway::should_retry_pdca_after_failure(
+                &result.status,
+                &result.summary,
+                &result.errors,
+            ) {
                 info!(
                     task_iri = %task_iri,
                     cycle_num = cycle_num + 1,

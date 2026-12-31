@@ -47,9 +47,10 @@ pub fn should_fallback_stream_to_non_streaming(error: &CoreError) -> bool {
 }
 
 /// PDCA may retry a failed cycle. A permanent LLM configuration error cannot
-/// pass on the next cycle, so the task stays failed after the first one.
+/// pass on the next cycle, including when the parent status is `partial` or
+/// `partial_failure`.
 pub fn should_retry_pdca_after_failure(status: &str, summary: &str, errors: &[String]) -> bool {
-    if status != "failed" {
+    if matches!(status, "success" | "cancelled") {
         return true;
     }
     if is_permanent_llm_config_class(summary) {
@@ -58,6 +59,22 @@ pub fn should_retry_pdca_after_failure(status: &str, summary: &str, errors: &[St
     !errors
         .iter()
         .any(|error| is_permanent_llm_config_class(error))
+}
+
+/// Copy child error classes onto a parent result, keeping `llm_not_configured`
+/// when any child recorded that permanent class.
+pub fn propagate_child_error_classes(
+    results: &[crate::core::agent_runner::TaskResult],
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for result in results {
+        for error in &result.errors {
+            if !errors.iter().any(|seen| seen == error) {
+                errors.push(error.clone());
+            }
+        }
+    }
+    errors
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2175,6 +2192,33 @@ mod tests {
             "upstream mentioned llm_not_configured during a 503",
             &["stream error: connection reset".to_string()]
         ));
+        assert!(!super::should_retry_pdca_after_failure(
+            "partial_failure",
+            "Some parallel Do agents failed",
+            &["llm_not_configured".to_string()]
+        ));
+        assert!(!super::should_retry_pdca_after_failure(
+            "partial",
+            "Aggregated 2 sub-tasks: 1/2 succeeded",
+            &["llm_not_configured".to_string()]
+        ));
+        assert!(super::should_retry_pdca_after_failure(
+            "partial_failure",
+            "Some parallel Do agents failed",
+            &["tool timeout".to_string()]
+        ));
+        let child_ok = crate::core::agent_runner::TaskResult::failed(
+            "iri://task/child-ok",
+            "timeout",
+            "tool timeout",
+        );
+        let child_cfg = crate::core::agent_runner::TaskResult::failed(
+            "iri://task/child-cfg",
+            "llm_not_configured",
+            "llm_not_configured",
+        );
+        let propagated = super::propagate_child_error_classes(&[child_ok, child_cfg]);
+        assert!(propagated.iter().any(|error| error == "llm_not_configured"));
         let failed = crate::core::agent_runner::TaskResult::failed(
             "iri://task/config",
             error.to_string(),
