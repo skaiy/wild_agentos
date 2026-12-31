@@ -95,6 +95,16 @@ impl EngineWal {
                 .open(&lock_path)?;
             lf.set_permissions(fs::Permissions::from_mode(0o600))?;
             let fd = lf.as_raw_fd();
+            // Keep the lock fd out of any child process created after this open.
+            let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            if fd_flags < 0
+                || unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC) } < 0
+            {
+                let err = io::Error::last_os_error();
+                return Err(EngineError::StorageError {
+                    message: format!("Cannot mark WAL lock close-on-exec: {err}"),
+                });
+            }
             let ret = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
             if ret != 0 {
                 let err = io::Error::last_os_error();

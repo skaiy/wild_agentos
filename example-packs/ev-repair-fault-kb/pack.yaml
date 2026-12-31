@@ -16,6 +16,7 @@ spec:
 package:
   schema: agentos.dev/knowledge-pack/v1
   ontology_anchors: ontology/anchors.json
+  ontology_schema: ontology/schema.json
   shacl_shapes: shacl/fault-code-shapes.ttl
   sample_data: rdf/fictional-sample.ttl
   skills_dir: skills

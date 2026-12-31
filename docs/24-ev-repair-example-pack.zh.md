@@ -12,6 +12,7 @@
 |------|------|
 | `example-packs/ev-repair-fault-kb/pack.yaml` | 包清单（`agentos.dev/knowledge-pack/v1`） |
 | `ontology/anchors.json` | 必需的 `ObjectType` / `LinkType`，与种子 `ev-repair` 本体对齐 |
+| `ontology/schema.json` | 类型化本体文档：值类型、共享属性、接口、结构体与动作提交条件 |
 | `shacl/fault-code-shapes.ttl` | 虚构 `FaultCode` 的 SHACL 形状 |
 | `rdf/fictional-sample.ttl` | 门控校验用的示例 RDF |
 | `skills/fault-code-lookup/` | 带独立 golden 的租户 Skill 包 |
@@ -37,7 +38,7 @@ cargo test --lib knowledge_pack_gate_ --verbose
 
 门控会校验清单字段（含与种子包一致的 `spec.named_graph` /
 `spec.vector_namespace`）、包内相对路径不得含 `..`（已存在路径会做 symlink 逃逸检查）、SHA-256 冻结摘要、本体锚点与
-`ev_repair_ontology()` 一致、虚构样本 SHACL、内嵌 Skill 包清单、审计样例结构，以及与
+`ev_repair_ontology()` 一致、可选的 `ontology/schema.json` 校验、虚构样本 SHACL、内嵌 Skill 包清单、审计样例结构，以及与
 冻结 golden 输出一致。
 
 本 Showcase 的 SHACL **仅**覆盖 `ev:FaultCode`（`shacl/fault-code-shapes.ttl`）；

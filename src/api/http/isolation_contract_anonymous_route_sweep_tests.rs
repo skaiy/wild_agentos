@@ -41,11 +41,6 @@ const KNOWN_GAPS: &[(&str, &str, &str)] = &[
         "/api/v1/memory/unified-stats",
         "issue: TBD-P2-runtime-stats",
     ),
-    (
-        "GET",
-        "/api/v1/ontology/types",
-        "issue: TBD-P2-ontology-types",
-    ),
     ("GET", "/metrics", "issue: #324"),
     // Prompt list stays open for now; #302 gated the prompt writes only.
     ("GET", "/api/v1/prompts", "issue: #302"),

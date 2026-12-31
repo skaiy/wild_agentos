@@ -279,8 +279,14 @@ pub fn from_csv_headers(
                     required: name == &key,
                     description: None,
                     enum_values: vec![],
+                    value_type: None,
+                    shared_property: None,
+                    struct_type: None,
                 })
                 .collect(),
+            implements: vec![],
+            shared_properties: vec![],
+            permissions: Default::default(),
             id,
         }],
         link_types: links.into_iter().map(Into::into).collect(),
@@ -357,6 +363,9 @@ pub fn from_json_schema(
             title_property: key,
             kind: ObjectKind::Knowledge,
             properties: props,
+            implements: vec![],
+            shared_properties: vec![],
+            permissions: Default::default(),
             id,
         }],
         link_types: links.into_iter().map(Into::into).collect(),
@@ -464,8 +473,14 @@ pub fn from_sql_ddl(ddl: &str, links: Vec<DraftLinkInput>) -> Result<TypeDraftBu
                     required: column.not_null || column.name == key,
                     description: None,
                     enum_values: vec![],
+                    value_type: None,
+                    shared_property: None,
+                    struct_type: None,
                 })
                 .collect(),
+            implements: vec![],
+            shared_properties: vec![],
+            permissions: Default::default(),
             id: id.clone(),
         });
         foreign_keys.extend(table.foreign_keys.iter().map(|foreign_key| DraftLinkInput {
@@ -569,7 +584,13 @@ pub fn induce_from_terms(
                 required: true,
                 description: Some("Provisional draft identifier; review before promotion.".into()),
                 enum_values: vec![],
+                value_type: None,
+                shared_property: None,
+                struct_type: None,
             }],
+            implements: vec![],
+            shared_properties: vec![],
+            permissions: Default::default(),
             id,
         });
     }
@@ -632,6 +653,9 @@ fn openapi_object_type(
         title_property: key,
         kind: ObjectKind::Knowledge,
         properties,
+        implements: vec![],
+        shared_properties: vec![],
+        permissions: Default::default(),
         id,
     })
 }
@@ -866,6 +890,9 @@ fn property_from_schema(name: &str, definition: &Value, required: &[&str]) -> Pr
             .and_then(Value::as_str)
             .map(str::to_string),
         enum_values,
+        value_type: None,
+        shared_property: None,
+        struct_type: None,
     }
 }
 
@@ -942,6 +969,10 @@ mod tests {
             }],
             action_types: vec![],
             functions: vec![],
+            value_types: vec![],
+            shared_properties: vec![],
+            interfaces: vec![],
+            structs: vec![],
         }
     }
 

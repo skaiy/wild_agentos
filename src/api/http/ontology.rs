@@ -372,23 +372,29 @@ pub(crate) async fn create_entity_resolution_suggestion_handler(
     }))).into_response()
 }
 
-/// GET /api/v1/ontology/types — 返回新能源车维修域本体定义（对象/链接/动作/函数）
+/// GET /api/v1/ontology/types — 返回全局共享的本体类型定义（对象/链接/动作/函数）
 ///
 /// 语义层（ObjectType/LinkType）+ 动力层（ActionType/FunctionDef）的完整元模型。
+/// 默认要求已验证身份。对象类型与动作类型按 `view_roles` 过滤。
 ///
 /// 数据源为 Oxigraph 元命名图（`graph:ontology/meta`）：首启由 `ensure_seeded` 幂等
-/// 把硬编码 `ev_repair_ontology()` 写入图谱，之后读路径解析 `meta:json` 快照重建。
+/// 把硬编码种子定义写入图谱，之后读路径解析 `meta:json` 快照重建。
 /// 存储不可用时回退硬编码定义，保证只读契约零回归。
 pub(crate) async fn ontology_types_handler(
     State(state): State<Arc<AppState>>,
+    identity: UserIdentity,
 ) -> impl IntoResponse {
+    if identity.isolation_claims().is_none() {
+        return unauthorized_isolation_claims().into_response();
+    }
     use crate::knowledge_graph::ontology_store::OntologyStore;
-    let ont = (|| {
+    let mut ont = (|| {
         let store = OntologyStore::with_shared_store(state.kg_store.clone()).ok()?;
         store.ensure_seeded("ev-repair").ok()?;
         store.load_definition("ev-repair").ok()
     })()
     .unwrap_or_else(crate::knowledge_graph::ontology_layer::ev_repair_ontology);
+    filter_ontology_types_for_view(&mut ont, &identity.roles);
     Json(json!({
         "domain": ont.domain,
         "counts": {
@@ -396,12 +402,58 @@ pub(crate) async fn ontology_types_handler(
             "link_types": ont.link_types.len(),
             "action_types": ont.action_types.len(),
             "functions": ont.functions.len(),
+            "value_types": ont.value_types.len(),
+            "shared_properties": ont.shared_properties.len(),
+            "interfaces": ont.interfaces.len(),
+            "structs": ont.structs.len(),
         },
         "object_types": ont.object_types,
         "link_types": ont.link_types,
         "action_types": ont.action_types,
         "functions": ont.functions,
+        "value_types": ont.value_types,
+        "shared_properties": ont.shared_properties,
+        "interfaces": ont.interfaces,
+        "structs": ont.structs,
     }))
+    .into_response()
+}
+
+fn filter_ontology_types_for_view(
+    ont: &mut crate::knowledge_graph::ontology_layer::OntologyDefinition,
+    roles: &[String],
+) {
+    let admin = crate::api::http::iam::PLATFORM_ADMIN_ROLE;
+    ont.object_types
+        .retain(|item| item.permissions.allows_view(roles, admin));
+    ont.action_types
+        .retain(|item| item.permissions.allows_view(roles, admin));
+    let visible_objects: std::collections::HashSet<String> = ont
+        .object_types
+        .iter()
+        .map(|item| item.id.clone())
+        .collect();
+    let visible_interfaces: std::collections::HashSet<String> =
+        ont.interfaces.iter().map(|item| item.id.clone()).collect();
+    let reference_visible =
+        |id: &str| visible_objects.contains(id) || visible_interfaces.contains(id);
+    ont.link_types.retain(|link| {
+        visible_objects.contains(&link.source) && visible_objects.contains(&link.target)
+    });
+    ont.functions
+        .retain(|func| reference_visible(&func.applies_to));
+    ont.action_types.retain(|action| {
+        reference_visible(&action.applies_to)
+            && action
+                .side_effects
+                .iter()
+                .all(|effect| reference_visible(&effect.target_object_type))
+    });
+    for interface in &mut ont.interfaces {
+        interface
+            .links
+            .retain(|link| reference_visible(&link.target));
+    }
 }
 
 /// GET /api/v1/ontology/guardrails — 返回当前 claims 已认证调用方可读取的域默认护栏。
@@ -1995,7 +2047,31 @@ pub(crate) async fn promote_type_draft_handler(
             .into_response();
     }
     for object in &draft.bundle.object_types {
-        if let Err(error) = store.upsert_object_type(ONT_DOMAIN, object) {
+        if let Some(existing) = current
+            .object_types
+            .iter()
+            .find(|item| item.id == object.id)
+        {
+            if let Some(response) = deny_unless_edit_roles(
+                &existing.permissions,
+                &identity.roles,
+                "object type edit permission denied",
+                json!({ "object_type": existing.id }),
+            ) {
+                return response;
+            }
+        }
+        let mut promoted = object.clone();
+        if promoted.permissions.is_empty() {
+            if let Some(existing) = current
+                .object_types
+                .iter()
+                .find(|item| item.id == promoted.id)
+            {
+                promoted.permissions = existing.permissions.clone();
+            }
+        }
+        if let Err(error) = store.upsert_object_type(ONT_DOMAIN, &promoted) {
             return (StatusCode::BAD_REQUEST, Json(json!({"error": error}))).into_response();
         }
     }
@@ -2071,6 +2147,40 @@ fn ontology_store_ready(
     Ok(store)
 }
 
+fn load_ontology_definition(
+    store: &crate::knowledge_graph::ontology_store::OntologyStore,
+) -> Result<crate::knowledge_graph::ontology_layer::OntologyDefinition, (StatusCode, Json<Value>)> {
+    store.load_definition(ONT_DOMAIN).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": error })),
+        )
+    })
+}
+
+fn deny_unless_edit_roles(
+    permissions: &crate::knowledge_graph::ontology_schema::TypePermissions,
+    roles: &[String],
+    error: &str,
+    extra: Value,
+) -> Option<axum::response::Response> {
+    if permissions.allows_edit(roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE) {
+        return None;
+    }
+    let mut body = json!({
+        "error": error,
+        "required_roles": permissions.edit_roles,
+    });
+    if let Some(object) = body.as_object_mut() {
+        if let Some(extra) = extra.as_object() {
+            for (key, value) in extra {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Some((StatusCode::FORBIDDEN, Json(body)).into_response())
+}
+
 /// POST /api/v1/ontology/object-types — 新建或更新对象类型（幂等 upsert）。
 pub(crate) async fn upsert_object_type_handler(
     State(state): State<Arc<AppState>>,
@@ -2084,6 +2194,20 @@ pub(crate) async fn upsert_object_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.object_types.iter().find(|item| item.id == obj.id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "object type edit permission denied",
+            json!({ "object_type": existing.id }),
+        ) {
+            return response;
+        }
+    }
     match store.upsert_object_type(ONT_DOMAIN, &obj) {
         Ok(()) => (
             StatusCode::OK,
@@ -2109,6 +2233,20 @@ pub(crate) async fn update_object_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.object_types.iter().find(|item| item.id == obj.id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "object type edit permission denied",
+            json!({ "object_type": existing.id }),
+        ) {
+            return response;
+        }
+    }
     match store.upsert_object_type(ONT_DOMAIN, &obj) {
         Ok(()) => (
             StatusCode::OK,
@@ -2132,6 +2270,20 @@ pub(crate) async fn delete_object_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.object_types.iter().find(|item| item.id == id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "object type edit permission denied",
+            json!({ "object_type": existing.id }),
+        ) {
+            return response;
+        }
+    }
     match store.delete_object_type(ONT_DOMAIN, &id) {
         Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok", "id": id }))).into_response(),
         Err(refs) => (
@@ -2241,6 +2393,20 @@ pub(crate) async fn upsert_action_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.action_types.iter().find(|item| item.id == action.id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "action edit permission denied",
+            json!({}),
+        ) {
+            return response;
+        }
+    }
     match store.upsert_action_type(ONT_DOMAIN, &action) {
         Ok(()) => (
             StatusCode::OK,
@@ -2269,6 +2435,20 @@ pub(crate) async fn update_action_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.action_types.iter().find(|item| item.id == action.id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "action edit permission denied",
+            json!({}),
+        ) {
+            return response;
+        }
+    }
     match store.upsert_action_type(ONT_DOMAIN, &action) {
         Ok(()) => (
             StatusCode::OK,
@@ -2292,6 +2472,20 @@ pub(crate) async fn delete_action_type_handler(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    let def = match load_ontology_definition(&store) {
+        Ok(def) => def,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(existing) = def.action_types.iter().find(|item| item.id == id) {
+        if let Some(response) = deny_unless_edit_roles(
+            &existing.permissions,
+            &identity.roles,
+            "action edit permission denied",
+            json!({}),
+        ) {
+            return response;
+        }
+    }
     match store.delete_action_type(ONT_DOMAIN, &id) {
         Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok", "id": id }))).into_response(),
         Err(e) => (
@@ -2606,6 +2800,51 @@ fn ev_object_exists(kg: &KnowledgeGraphStore, claims: &IsolationClaims, iri: &st
         .unwrap_or(false)
 }
 
+/// Load claims-scoped instance properties for object-property submission criteria.
+fn load_instance_properties(
+    kg: &KnowledgeGraphStore,
+    claims: &IsolationClaims,
+    object_type: &str,
+    key: &str,
+) -> serde_json::Map<String, Value> {
+    let iri = ev_instance_iri(object_type, key);
+    let q = format!("SELECT ?p ?o WHERE {{ <{iri}> ?p ?o }}");
+    let mut properties = serde_json::Map::new();
+    let Ok(rows) = kg.query_sparql_for_claims(claims, &q) else {
+        return properties;
+    };
+    let prefix = "https://agentos.ontology/ev/prop/";
+    for row in rows {
+        let Some(predicate) = row
+            .get("?p")
+            .or_else(|| row.get("p"))
+            .and_then(|value| value.as_str())
+        else {
+            continue;
+        };
+        let name = predicate
+            .trim_matches(|ch| ch == '<' || ch == '>')
+            .strip_prefix(prefix)
+            .unwrap_or(predicate);
+        let Some(raw) = row.get("?o").or_else(|| row.get("o")) else {
+            continue;
+        };
+        let value = if let Some(text) = raw.as_str() {
+            if let Ok(number) = text.parse::<f64>() {
+                json!(number)
+            } else if text == "true" || text == "false" {
+                json!(text == "true")
+            } else {
+                json!(text)
+            }
+        } else {
+            raw.clone()
+        };
+        properties.insert(name.to_string(), value);
+    }
+    properties
+}
+
 /// 对象存在性前置条件解析（知识/业务分流，MCP 向后兼容扩展位）。
 ///
 /// - 知识对象（FaultCode / VehicleModel / FAQ…）：查询知识命名图。
@@ -2648,6 +2887,10 @@ pub(crate) struct ActionInvokeRequest {
     /// applies_to 对象实例的主键值（动作作用的目标对象）。
     #[serde(default)]
     pub target: Option<String>,
+    /// Concrete object type when `applies_to` is an interface. Ignored for object-typed actions
+    /// unless it disagrees with `applies_to`.
+    #[serde(default)]
+    pub object_type: Option<String>,
     /// 动作参数（name → value）。
     #[serde(default)]
     pub params: serde_json::Map<String, Value>,
@@ -3035,19 +3278,8 @@ pub(crate) async fn invoke_action_handler(
         }
     };
 
-    // 自定义动作暂不可执行：声明已存于本体，但无内置执行逻辑（待阶段3 通用执行器）。
-    if !BUILTIN_EXECUTABLE_ACTIONS.contains(&action_id.as_str()) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({
-                "error": format!("动作「{}」为自定义声明，暂不可执行", action.label),
-                "executable": false,
-                "reason": "custom_action_not_executable",
-            })),
-        );
-    }
-
-    // 1. 参数校验：必填项存在且非空。
+    // 1. 参数校验：必填项存在且非空。提交条件与值类型也在执行分派之前检查，
+    // 这样非法参数不会因为动作暂不可执行而被 422 掩盖。
     let missing: Vec<String> = action
         .parameters
         .iter()
@@ -3058,6 +3290,155 @@ pub(crate) async fn invoke_action_handler(
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "缺少必填参数", "missing": missing })),
+        );
+    }
+
+    if !action
+        .permissions
+        .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "action edit permission denied",
+                "required_roles": action.permissions.edit_roles,
+            })),
+        );
+    }
+    let resolved_object = match crate::knowledge_graph::ontology_schema::resolve_action_object_type(
+        &ont,
+        &action,
+        req.object_type.as_deref(),
+    ) {
+        Ok(object) => object.clone(),
+        Err(issue) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": issue.message,
+                    "code": issue.code,
+                    "path": issue.path,
+                })),
+            )
+        }
+    };
+    if !resolved_object
+        .permissions
+        .allows_edit(&identity.roles, crate::api::http::iam::PLATFORM_ADMIN_ROLE)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "object type edit permission denied",
+                "object_type": resolved_object.id,
+                "required_roles": resolved_object.permissions.edit_roles,
+            })),
+        );
+    }
+
+    if ont
+        .interfaces
+        .iter()
+        .any(|interface| interface.id == action.applies_to)
+    {
+        if let Some(target) = req.target.as_deref().filter(|value| !value.is_empty()) {
+            let kg = match KnowledgeGraphStore::with_shared_store(state.kg_store.clone()) {
+                Ok(kg) => kg,
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": e })),
+                    )
+                }
+            };
+            if !resolve_object_exists(&kg, claims, &resolved_object.id, target) {
+                let actual = crate::knowledge_graph::ontology_schema::object_types_implementing(
+                    &ont,
+                    &action.applies_to,
+                )
+                .into_iter()
+                .find(|candidate| resolve_object_exists(&kg, claims, &candidate.id, target))
+                .map(|candidate| candidate.id.clone());
+                let detail = match actual {
+                    Some(actual_type) => format!(
+                        "object_type `{}` does not match target instance type `{actual_type}`",
+                        resolved_object.id
+                    ),
+                    None => format!(
+                        "object_type `{}` does not match target `{target}`: instance was not found",
+                        resolved_object.id
+                    ),
+                };
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": detail,
+                        "object_type": resolved_object.id,
+                        "target": target,
+                    })),
+                );
+            }
+        }
+    }
+
+    let mut context =
+        crate::knowledge_graph::ontology_schema::SubmissionContext::from_claims_and_roles(
+            claims.actor_id(),
+            claims.tenant_id(),
+            claims.project_id(),
+            identity.roles.clone(),
+        );
+    if crate::knowledge_graph::ontology_schema::criteria_need_object_properties(&action) {
+        let Some(target) = req.target.as_deref().filter(|value| !value.is_empty()) else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "action submission criteria failed",
+                    "detail": "object property criteria require a target instance id",
+                })),
+            );
+        };
+        match KnowledgeGraphStore::with_shared_store(state.kg_store.clone()) {
+            Ok(kg) => {
+                context.object_properties =
+                    load_instance_properties(&kg, claims, &resolved_object.id, target);
+            }
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e })),
+                )
+            }
+        }
+    }
+
+    let submission =
+        crate::knowledge_graph::ontology_schema::validate_action_submission_with_context(
+            &ont,
+            &action,
+            &req.params,
+            &context,
+        );
+    if !submission.valid {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "action submission criteria failed",
+                "issues": submission.issues,
+                "detail": submission.error_message(),
+            })),
+        );
+    }
+
+    // 自定义动作暂不可执行：声明已存于本体，但无内置执行逻辑（待阶段3 通用执行器）。
+    if !BUILTIN_EXECUTABLE_ACTIONS.contains(&action_id.as_str()) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": format!("动作「{}」为自定义声明，暂不可执行", action.label),
+                "executable": false,
+                "reason": "custom_action_not_executable",
+            })),
         );
     }
 
@@ -3515,6 +3896,9 @@ mod ontology_crud_tests {
                         title_property: "id".into(),
                         kind: Default::default(),
                         properties: vec![],
+                        implements: vec![],
+                        shared_properties: vec![],
+                        permissions: Default::default(),
                     }],
                     link_types: vec![],
                     provenance: None,
@@ -3608,8 +3992,10 @@ mod ontology_crud_tests {
             .route("/api/v1/ontology/types", get(ontology_types_handler))
             .with_state(state);
 
+        let token = test_jwt("tenant-a");
         let req = axum::http::Request::builder()
             .uri("/api/v1/ontology/types")
+            .header("authorization", format!("Bearer {token}"))
             .body(axum::body::Body::empty())
             .unwrap();
         let resp = router.oneshot(req).await.unwrap();
@@ -3628,11 +4014,19 @@ mod ontology_crud_tests {
                 "link_types": ont.link_types.len(),
                 "action_types": ont.action_types.len(),
                 "functions": ont.functions.len(),
+                "value_types": ont.value_types.len(),
+                "shared_properties": ont.shared_properties.len(),
+                "interfaces": ont.interfaces.len(),
+                "structs": ont.structs.len(),
             },
             "object_types": ont.object_types,
             "link_types": ont.link_types,
             "action_types": ont.action_types,
             "functions": ont.functions,
+            "value_types": ont.value_types,
+            "shared_properties": ont.shared_properties,
+            "interfaces": ont.interfaces,
+            "structs": ont.structs,
         });
         assert_eq!(body, expected, "存储驱动的响应须与硬编码逐字段一致");
 
@@ -3718,6 +4112,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -3871,6 +4266,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -4048,6 +4444,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -4081,6 +4478,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -4201,6 +4599,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -4758,6 +5157,7 @@ mod ontology_crud_tests {
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {token}"))
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -4799,6 +5199,54 @@ mod ontology_crud_tests {
             "自定义动作应不可执行 422"
         );
 
+        // 5b) 提交条件在执行分派之前失败：非法 SOH 返回 400，而不是 422。
+        let r = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/UpdateBatterySoh/invoke",
+                json!({
+                    "dry_run": true,
+                    "params": { "battery_id": "BAT-001", "soh": 150 }
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status(),
+            StatusCode::BAD_REQUEST,
+            "SOH 超出提交条件应 400"
+        );
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "action submission criteria failed");
+        assert!(
+            body["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("SOH must be"),
+            "error detail should name the failed criterion, got: {body}"
+        );
+
+        // 合法 SOH 仍会走到“暂不可执行”分派，证明 400 来自提交条件而不是动作 id。
+        let r = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/UpdateBatterySoh/invoke",
+                json!({
+                    "dry_run": true,
+                    "params": { "battery_id": "BAT-001", "soh": 87.5 }
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "合法 SOH 的 UpdateBatterySoh 仍应 422（尚无内置执行器）"
+        );
+
         // 6) 内置动作 dry_run 仍可（缺必填参数 → 400，证明走到内置执行分派而非 422）
         let r = app
             .clone()
@@ -4827,6 +5275,1375 @@ mod ontology_crud_tests {
             .await
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK, "删函数应 200");
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn action_invoke_respects_configured_edit_roles() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_ontperm_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let token = test_jwt("tenant-a");
+        let editor = encode(
+            &Header::default(),
+            &super::super::iam::JwtClaims {
+                sub: "ontology-tester".to_string(),
+                tenant_id: "tenant-a".to_string(),
+                project_id: Some("repair".to_string()),
+                roles: vec!["editor".to_string()],
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
+            },
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
+        )
+        .unwrap();
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/actions/:id/invoke",
+                post(invoke_action_handler),
+            )
+            .with_state(state);
+        let post_as = |token: &str, uri: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let action = json!({
+            "id": "GatedTag",
+            "iri": "https://agentos.ontology/ev/action/GatedTag",
+            "label": "Gated tag",
+            "description": "permission fixture",
+            "applies_to": "FaultCode",
+            "parameters": [],
+            "preconditions": [],
+            "side_effects": [],
+            "icon": "Zap",
+            "permissions": { "edit_roles": ["editor"] }
+        });
+        let created = app
+            .clone()
+            .oneshot(post_as(&token, "/api/v1/ontology/action-types", action))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let denied = app
+            .clone()
+            .oneshot(post_as(
+                &token,
+                "/api/v1/ontology/actions/GatedTag/invoke",
+                json!({ "dry_run": true }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let denied_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(denied.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(denied_body["error"], "action edit permission denied");
+
+        let allowed = app
+            .oneshot(post_as(
+                &editor,
+                "/api/v1/ontology/actions/GatedTag/invoke",
+                json!({ "dry_run": true }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            allowed.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "editor role should pass the permission gate and reach the executable check"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    fn jwt_with_roles(roles: Vec<String>) -> String {
+        encode(
+            &Header::default(),
+            &super::super::iam::JwtClaims {
+                sub: "ontology-tester".to_string(),
+                tenant_id: "tenant-a".to_string(),
+                project_id: Some("repair".to_string()),
+                roles,
+                exp: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second()
+                    as usize,
+            },
+            &EncodingKey::from_secret(b"test-hs256-secret-at-least-32-bytes-long")
+                .expect("non-empty HMAC secret"),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn delete_and_recreate_cannot_bypass_action_edit_roles() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_delbypass_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let claims_only = test_jwt("tenant-a");
+        let editor = jwt_with_roles(vec!["editor".to_string()]);
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/action-types/:id",
+                axum::routing::delete(delete_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/actions/:id/invoke",
+                post(invoke_action_handler),
+            )
+            .with_state(state);
+        let request = |method: &str, token: &str, uri: &str, body: Option<Value>| {
+            let mut builder = axum::http::Request::builder()
+                .method(method)
+                .uri(uri.to_string())
+                .header("authorization", format!("Bearer {token}"));
+            if body.is_some() {
+                builder = builder.header("content-type", "application/json");
+            }
+            builder
+                .body(axum::body::Body::from(
+                    body.map(|value| value.to_string()).unwrap_or_default(),
+                ))
+                .unwrap()
+        };
+
+        let gated = json!({
+            "id": "GatedTag",
+            "iri": "https://agentos.ontology/ev/action/GatedTag",
+            "label": "Gated tag",
+            "description": "permission fixture",
+            "applies_to": "FaultCode",
+            "parameters": [],
+            "preconditions": [],
+            "side_effects": [],
+            "icon": "Zap",
+            "permissions": { "edit_roles": ["editor"] }
+        });
+        let created = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                &editor,
+                "/api/v1/ontology/action-types",
+                Some(gated),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let deleted = app
+            .clone()
+            .oneshot(request(
+                "DELETE",
+                &claims_only,
+                "/api/v1/ontology/action-types/GatedTag",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            deleted.status(),
+            StatusCode::FORBIDDEN,
+            "claims-only caller must not delete an action gated by edit_roles"
+        );
+
+        let rebuilt = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                &claims_only,
+                "/api/v1/ontology/action-types",
+                Some(json!({
+                    "id": "GatedTag",
+                    "iri": "https://agentos.ontology/ev/action/GatedTag",
+                    "label": "Gated tag",
+                    "description": "recreated without permissions",
+                    "applies_to": "FaultCode",
+                    "parameters": [],
+                    "preconditions": [],
+                    "side_effects": [],
+                    "icon": "Zap"
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            rebuilt.status(),
+            StatusCode::FORBIDDEN,
+            "recreating the same gated action id must still require edit_roles"
+        );
+
+        let invoked = app
+            .oneshot(request(
+                "POST",
+                &claims_only,
+                "/api/v1/ontology/actions/GatedTag/invoke",
+                Some(json!({ "dry_run": true })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            invoked.status(),
+            StatusCode::FORBIDDEN,
+            "invoke must remain gated after the failed delete/recreate attempt"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn delete_object_type_requires_edit_roles() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_delobj_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let claims_only = test_jwt("tenant-a");
+        let editor = jwt_with_roles(vec!["editor".to_string()]);
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/object-types",
+                post(upsert_object_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/object-types/:id",
+                axum::routing::delete(delete_object_type_handler),
+            )
+            .with_state(state);
+        let created = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/object-types")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {editor}"))
+                    .body(axum::body::Body::from(
+                        json!({
+                            "id": "GatedAsset",
+                            "iri": "https://agentos.ontology/ev/GatedAsset",
+                            "label": "Gated asset",
+                            "description": "permission fixture",
+                            "icon": "Box",
+                            "color": "blue",
+                            "primary_key": "asset_id",
+                            "title_property": "asset_id",
+                            "properties": [
+                                { "name": "asset_id", "label": "Asset id", "prop_type": "string", "required": true }
+                            ],
+                            "permissions": { "edit_roles": ["editor"] }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let deleted = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("DELETE")
+                    .uri("/api/v1/ontology/object-types/GatedAsset")
+                    .header("authorization", format!("Bearer {claims_only}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            deleted.status(),
+            StatusCode::FORBIDDEN,
+            "claims-only caller must not delete an object type gated by edit_roles"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn promote_overwrite_requires_existing_edit_roles() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_promperm_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let claims_only = test_jwt("tenant-a");
+        let editor = jwt_with_roles(vec!["editor".to_string()]);
+        let app = Router::new()
+            .route("/api/v1/ontology/types", get(ontology_types_handler))
+            .route(
+                "/api/v1/ontology/object-types",
+                post(upsert_object_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/type-drafts/from-csv",
+                post(create_csv_type_draft_handler),
+            )
+            .route(
+                "/api/v1/ontology/type-drafts/:draft_id/promote",
+                post(promote_type_draft_handler),
+            )
+            .with_state(state);
+
+        let created = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/object-types")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {editor}"))
+                    .body(axum::body::Body::from(
+                        json!({
+                            "id": "GatedAsset",
+                            "iri": "https://agentos.ontology/ev/GatedAsset",
+                            "label": "Gated asset",
+                            "description": "permission fixture",
+                            "icon": "Box",
+                            "color": "blue",
+                            "primary_key": "asset_id",
+                            "title_property": "asset_id",
+                            "properties": [
+                                { "name": "asset_id", "label": "Asset id", "prop_type": "string", "required": true }
+                            ],
+                            "permissions": { "edit_roles": ["editor"] }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let draft = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/type-drafts/from-csv")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {claims_only}"))
+                    .body(axum::body::Body::from(
+                        json!({
+                            "csv": "asset_id,label\nA-1,Pump\n",
+                            "object_id": "GatedAsset",
+                            "label": "Gated asset"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(draft.status(), StatusCode::CREATED);
+        let draft_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(draft.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let draft_id = draft_body["draft_id"].as_str().unwrap();
+
+        let promoted = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/ontology/type-drafts/{draft_id}/promote"))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {claims_only}"))
+                    .body(axum::body::Body::from(
+                        r#"{"confirm":true,"force_breaking":true,"audit":{"reason":"overwrite gated type","ticket":"ENG-590"}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            promoted.status(),
+            StatusCode::FORBIDDEN,
+            "promote overwrite of a gated object type must require edit_roles"
+        );
+
+        let types = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/ontology/types")
+                    .header("authorization", format!("Bearer {editor}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let types_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(types.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let gated = types_body["object_types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "GatedAsset")
+            .expect("gated object type must remain after rejected promote");
+        assert_eq!(gated["permissions"]["edit_roles"], json!(["editor"]));
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn ontology_types_requires_verified_identity_by_default() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_typesauth_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let editor = jwt_with_roles(vec!["editor".to_string()]);
+        let app = Router::new()
+            .route("/api/v1/ontology/types", get(ontology_types_handler))
+            .route(
+                "/api/v1/ontology/object-types",
+                post(upsert_object_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .with_state(state);
+
+        let created_object = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/object-types")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {editor}"))
+                    .body(axum::body::Body::from(
+                        json!({
+                            "id": "SecretCatalogAsset",
+                            "iri": "https://agentos.ontology/ev/SecretCatalogAsset",
+                            "label": "Secret catalog asset",
+                            "description": "auth fixture",
+                            "icon": "Box",
+                            "color": "blue",
+                            "primary_key": "asset_id",
+                            "title_property": "asset_id",
+                            "properties": [
+                                { "name": "asset_id", "label": "Asset id", "prop_type": "string", "required": true }
+                            ],
+                            "permissions": { "view_roles": ["catalog_reader_secret"] }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created_object.status(), StatusCode::OK);
+
+        let created_action = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/action-types")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {editor}"))
+                    .body(axum::body::Body::from(
+                        json!({
+                            "id": "SecretCatalogAction",
+                            "iri": "https://agentos.ontology/ev/action/SecretCatalogAction",
+                            "label": "Secret catalog action",
+                            "description": "auth fixture",
+                            "applies_to": "FaultCode",
+                            "parameters": [
+                                { "name": "threshold", "label": "Threshold", "prop_type": "integer", "required": true }
+                            ],
+                            "preconditions": [],
+                            "side_effects": [],
+                            "icon": "Zap",
+                            "permissions": { "view_roles": ["catalog_reader_secret"] },
+                            "submission_criteria": [
+                                { "kind": "param", "param": "threshold", "op": "eq", "value": 424242 }
+                            ]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created_action.status(), StatusCode::OK);
+
+        let unauthenticated = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/ontology/types")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            unauthenticated.status(),
+            StatusCode::UNAUTHORIZED,
+            "GET /api/v1/ontology/types must reject unauthenticated callers by default"
+        );
+        let body = axum::body::to_bytes(unauthenticated.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            !text.contains("catalog_reader_secret"),
+            "unauthenticated types response must not leak role names, got: {text}"
+        );
+        assert!(
+            !text.contains("424242"),
+            "unauthenticated types response must not leak criterion comparison values, got: {text}"
+        );
+        assert!(
+            !text.contains("SecretCatalogAsset") && !text.contains("SecretCatalogAction"),
+            "unauthenticated types response must not leak type definitions, got: {text}"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn ontology_types_filters_view_roles() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_typesview_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let editor = jwt_with_roles(vec!["editor".to_string()]);
+        let claims_only = test_jwt("tenant-a");
+        let reader = jwt_with_roles(vec!["reader".to_string()]);
+        let app = Router::new()
+            .route("/api/v1/ontology/types", get(ontology_types_handler))
+            .route(
+                "/api/v1/ontology/object-types",
+                post(upsert_object_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .with_state(state);
+
+        let created_object = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/object-types")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {editor}"))
+                    .body(axum::body::Body::from(
+                        json!({
+                            "id": "ReaderOnlyAsset",
+                            "iri": "https://agentos.ontology/ev/ReaderOnlyAsset",
+                            "label": "Reader only asset",
+                            "description": "view_roles fixture",
+                            "icon": "Box",
+                            "color": "blue",
+                            "primary_key": "asset_id",
+                            "title_property": "asset_id",
+                            "properties": [
+                                { "name": "asset_id", "label": "Asset id", "prop_type": "string", "required": true }
+                            ],
+                            "permissions": { "view_roles": ["reader"], "edit_roles": ["editor"] }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created_object.status(), StatusCode::OK);
+
+        let created_action = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/action-types")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {editor}"))
+                    .body(axum::body::Body::from(
+                        json!({
+                            "id": "ReaderOnlyAction",
+                            "iri": "https://agentos.ontology/ev/action/ReaderOnlyAction",
+                            "label": "Reader only action",
+                            "description": "view_roles fixture",
+                            "applies_to": "FaultCode",
+                            "parameters": [],
+                            "preconditions": [],
+                            "side_effects": [],
+                            "icon": "Zap",
+                            "permissions": { "view_roles": ["reader"], "edit_roles": ["editor"] }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created_action.status(), StatusCode::OK);
+
+        let get_types = |token: &str| {
+            axum::http::Request::builder()
+                .uri("/api/v1/ontology/types")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+
+        let denied = app.clone().oneshot(get_types(&claims_only)).await.unwrap();
+        assert_eq!(denied.status(), StatusCode::OK);
+        let denied_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(denied.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            denied_body["object_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != "ReaderOnlyAsset"),
+            "caller without view_roles must not see the restricted object type"
+        );
+        assert!(
+            denied_body["action_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != "ReaderOnlyAction"),
+            "caller without view_roles must not see the restricted action type"
+        );
+        assert_eq!(
+            denied_body["counts"]["object_types"],
+            denied_body["object_types"].as_array().unwrap().len()
+        );
+        assert_eq!(
+            denied_body["counts"]["action_types"],
+            denied_body["action_types"].as_array().unwrap().len()
+        );
+
+        let allowed = app.oneshot(get_types(&reader)).await.unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        let allowed_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(allowed.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            allowed_body["object_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "ReaderOnlyAsset"),
+            "caller with a matching view_roles entry must see the restricted object type"
+        );
+        assert!(
+            allowed_body["action_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "ReaderOnlyAction"),
+            "caller with a matching view_roles entry must see the restricted action type"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn ontology_types_hides_restricted_object_ids_in_references() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_typesrefs_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let editor = jwt_with_roles(vec!["editor".to_string()]);
+        let claims_only = test_jwt("tenant-a");
+        let reader = jwt_with_roles(vec!["reader".to_string()]);
+        let app = Router::new()
+            .route("/api/v1/ontology/types", get(ontology_types_handler))
+            .route(
+                "/api/v1/ontology/object-types",
+                post(upsert_object_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/link-types",
+                post(upsert_link_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/function-defs",
+                post(upsert_function_def_handler),
+            )
+            .with_state(state.clone());
+
+        let post_as = |token: &str, uri: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let created_object = app
+            .clone()
+            .oneshot(post_as(
+                &editor,
+                "/api/v1/ontology/object-types",
+                json!({
+                    "id": "HiddenRefAsset",
+                    "iri": "https://agentos.ontology/ev/HiddenRefAsset",
+                    "label": "Hidden ref asset",
+                    "description": "view_roles reference fixture",
+                    "icon": "Box",
+                    "color": "blue",
+                    "primary_key": "asset_id",
+                    "title_property": "asset_id",
+                    "properties": [
+                        { "name": "asset_id", "label": "Asset id", "prop_type": "string", "required": true }
+                    ],
+                    "permissions": { "view_roles": ["reader"], "edit_roles": ["editor"] }
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created_object.status(), StatusCode::OK);
+
+        let created_link = app
+            .clone()
+            .oneshot(post_as(
+                &editor,
+                "/api/v1/ontology/link-types",
+                json!({
+                    "id": "HiddenRefLink",
+                    "iri": "https://agentos.ontology/ev/HiddenRefLink",
+                    "label": "Hidden ref link",
+                    "description": "points at a restricted object type",
+                    "source": "FaultCode",
+                    "target": "HiddenRefAsset",
+                    "cardinality": "many_to_one"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created_link.status(), StatusCode::OK);
+
+        let created_function = app
+            .clone()
+            .oneshot(post_as(
+                &editor,
+                "/api/v1/ontology/function-defs",
+                json!({
+                    "id": "HiddenRefFn",
+                    "label": "Hidden ref function",
+                    "description": "applies to a restricted object type",
+                    "applies_to": "HiddenRefAsset",
+                    "returns": "string",
+                    "expression": "asset_id"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created_function.status(), StatusCode::OK);
+
+        let created_action = app
+            .clone()
+            .oneshot(post_as(
+                &editor,
+                "/api/v1/ontology/action-types",
+                json!({
+                    "id": "VisibleOnHidden",
+                    "iri": "https://agentos.ontology/ev/action/VisibleOnHidden",
+                    "label": "Visible on hidden",
+                    "description": "action is visible but applies_to is restricted",
+                    "applies_to": "HiddenRefAsset",
+                    "parameters": [],
+                    "preconditions": [],
+                    "side_effects": [],
+                    "icon": "Zap"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created_action.status(), StatusCode::OK);
+
+        let store = crate::knowledge_graph::ontology_store::OntologyStore::with_shared_store(
+            state.kg_store.clone(),
+        )
+        .unwrap();
+        store.ensure_seeded("ev-repair").unwrap();
+        let mut def = store.load_definition("ev-repair").unwrap();
+        def.interfaces
+            .push(crate::knowledge_graph::ontology_schema::InterfaceType {
+                id: "HiddenRefContract".into(),
+                iri: "https://agentos.ontology/ev/interface/HiddenRefContract".into(),
+                label: "Hidden ref contract".into(),
+                description: "interface link fixture".into(),
+                properties: vec![],
+                shared_properties: vec![],
+                extends: vec![],
+                links: vec![crate::knowledge_graph::ontology_schema::InterfaceLink {
+                    id: "hiddenRef".into(),
+                    target: "HiddenRefAsset".into(),
+                    cardinality: crate::knowledge_graph::ontology_layer::Cardinality::ManyToOne,
+                }],
+            });
+        store.write_definition(&def).unwrap();
+
+        let get_types = |token: &str| {
+            axum::http::Request::builder()
+                .uri("/api/v1/ontology/types")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+
+        let denied = app.clone().oneshot(get_types(&claims_only)).await.unwrap();
+        assert_eq!(denied.status(), StatusCode::OK);
+        let denied_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(denied.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let denied_text = denied_body.to_string();
+        assert!(
+            !denied_text.contains("HiddenRefAsset"),
+            "restricted object type id must not leak through catalog references, got: {denied_body}"
+        );
+        assert!(
+            denied_body["link_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != "HiddenRefLink"),
+            "link whose target is a hidden object type must be omitted"
+        );
+        assert!(
+            denied_body["functions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != "HiddenRefFn"),
+            "function whose applies_to is a hidden object type must be omitted"
+        );
+        assert!(
+            denied_body["action_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != "VisibleOnHidden"),
+            "visible action whose applies_to is a hidden object type must be omitted"
+        );
+        let hidden_contract_links = denied_body["interfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "HiddenRefContract")
+            .and_then(|item| item["links"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            hidden_contract_links
+                .iter()
+                .all(|item| item["target"] != "HiddenRefAsset"),
+            "interface link target must not name a hidden object type"
+        );
+        assert_eq!(
+            denied_body["counts"]["link_types"],
+            denied_body["link_types"].as_array().unwrap().len()
+        );
+        assert_eq!(
+            denied_body["counts"]["functions"],
+            denied_body["functions"].as_array().unwrap().len()
+        );
+        assert_eq!(
+            denied_body["counts"]["action_types"],
+            denied_body["action_types"].as_array().unwrap().len()
+        );
+
+        let allowed = app.oneshot(get_types(&reader)).await.unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        let allowed_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(allowed.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            allowed_body["object_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "HiddenRefAsset"),
+            "reader must see the restricted object type"
+        );
+        assert!(
+            allowed_body["link_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "HiddenRefLink" && item["target"] == "HiddenRefAsset"),
+            "reader must see the link that targets the restricted object type"
+        );
+        assert!(
+            allowed_body["functions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "HiddenRefFn" && item["applies_to"] == "HiddenRefAsset"),
+            "reader must see the function that applies to the restricted object type"
+        );
+        assert!(
+            allowed_body["action_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "VisibleOnHidden"
+                    && item["applies_to"] == "HiddenRefAsset"),
+            "reader must see the action that applies to the restricted object type"
+        );
+        assert!(
+            allowed_body["interfaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == "HiddenRefContract")
+                .and_then(|item| item["links"].as_array())
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "hiddenRef" && item["target"] == "HiddenRefAsset"),
+            "reader must see the interface link that targets the restricted object type"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn interface_action_object_type_must_match_target_instance() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_ifacetype_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let claims =
+            IsolationClaims::from_verified("tenant-a", "repair", "ontology-tester").unwrap();
+        let kg = KnowledgeGraphStore::with_shared_store(state.kg_store.clone()).unwrap();
+        kg.update_for_claims(
+            &claims,
+            &ClaimsGraphUpdate::insert_data(format!(
+                "<{}> a <{}> .",
+                ev_instance_iri("FaultCode", "P0A80"),
+                ev_term_iri("FaultCode"),
+            )),
+        )
+        .unwrap();
+        let token = test_jwt("tenant-a");
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/object-types",
+                post(upsert_object_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/actions/:id/invoke",
+                post(invoke_action_handler),
+            )
+            .with_state(state);
+        let post_json = |uri: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+        let ticket = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/object-types",
+                json!({
+                    "id": "ServiceTicket",
+                    "iri": "https://agentos.ontology/ev/ServiceTicket",
+                    "label": "Service ticket",
+                    "description": "second Diagnosable implementer",
+                    "icon": "Box",
+                    "color": "blue",
+                    "primary_key": "code",
+                    "title_property": "title",
+                    "implements": ["Diagnosable"],
+                    "properties": [
+                        { "name": "code", "label": "Code", "prop_type": "string", "required": true, "value_type": "FaultCodeToken" },
+                        { "name": "title", "label": "Title", "prop_type": "string", "required": true }
+                    ]
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(ticket.status(), StatusCode::OK);
+        let created = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/action-types",
+                json!({
+                    "id": "TagDiagnosable",
+                    "iri": "https://agentos.ontology/ev/action/TagDiagnosable",
+                    "label": "Tag diagnosable",
+                    "description": "interface-targeted fixture",
+                    "applies_to": "Diagnosable",
+                    "parameters": [],
+                    "preconditions": [],
+                    "side_effects": [],
+                    "icon": "Zap"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let mismatched = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({
+                    "dry_run": true,
+                    "object_type": "ServiceTicket",
+                    "target": "P0A80"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            mismatched.status(),
+            StatusCode::BAD_REQUEST,
+            "object_type must match the target instance type"
+        );
+        let mismatched_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(mismatched.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let mismatch_text = format!(
+            "{} {}",
+            mismatched_body["error"].as_str().unwrap_or_default(),
+            mismatched_body["detail"].as_str().unwrap_or_default()
+        );
+        assert!(
+            mismatch_text.contains("object_type") && mismatch_text.contains("FaultCode"),
+            "mismatch error should name object_type and the actual instance type, got: {mismatched_body}"
+        );
+
+        let matched = app
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({
+                    "dry_run": true,
+                    "object_type": "FaultCode",
+                    "target": "P0A80"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            matched.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "matching object_type and target instance should reach the executable check"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn interface_action_invoke_requires_implementing_object_type() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_ifaceact_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let token = test_jwt("tenant-a");
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/actions/:id/invoke",
+                post(invoke_action_handler),
+            )
+            .with_state(state);
+        let post_json = |uri: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let created = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/action-types",
+                json!({
+                    "id": "TagDiagnosable",
+                    "iri": "https://agentos.ontology/ev/action/TagDiagnosable",
+                    "label": "Tag diagnosable",
+                    "description": "interface-targeted fixture",
+                    "applies_to": "Diagnosable",
+                    "parameters": [],
+                    "preconditions": [],
+                    "side_effects": [],
+                    "icon": "Zap"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            created.status(),
+            StatusCode::OK,
+            "action targeting seeded interface Diagnosable should upsert"
+        );
+
+        let missing = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({ "dry_run": true }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+        let missing_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(missing.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            missing_body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("object_type"),
+            "interface action should require object_type, got: {missing_body}"
+        );
+
+        let wrong = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({ "dry_run": true, "object_type": "Vehicle" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+
+        let allowed = app
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({ "dry_run": true, "object_type": "FaultCode" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            allowed.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "implementing object type should pass target resolution and reach the executable check"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn interface_action_without_target_requires_implementer_and_does_not_write() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_ifacenotgt_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let claims =
+            IsolationClaims::from_verified("tenant-a", "repair", "ontology-tester").unwrap();
+        let kg = KnowledgeGraphStore::with_shared_store(state.kg_store.clone()).unwrap();
+        kg.update_for_claims(
+            &claims,
+            &ClaimsGraphUpdate::insert_data(format!(
+                "<{}> a <{}> .",
+                ev_instance_iri("FaultCode", "P0A80"),
+                ev_term_iri("FaultCode"),
+            )),
+        )
+        .unwrap();
+        let token = test_jwt("tenant-a");
+        let app = Router::new()
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/actions/:id/invoke",
+                post(invoke_action_handler),
+            )
+            .with_state(state.clone());
+        let post_json = |uri: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let created = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/action-types",
+                json!({
+                    "id": "TagDiagnosable",
+                    "iri": "https://agentos.ontology/ev/action/TagDiagnosable",
+                    "label": "Tag diagnosable",
+                    "description": "interface-targeted fixture",
+                    "applies_to": "Diagnosable",
+                    "parameters": [],
+                    "preconditions": [],
+                    "side_effects": [],
+                    "icon": "Zap"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let snapshot = |kg: &KnowledgeGraphStore| {
+            let mut rows = kg
+                .query_sparql_for_claims(&claims, "SELECT ?s ?p ?o WHERE { ?s ?p ?o }")
+                .unwrap()
+                .into_iter()
+                .map(|row| row.to_string())
+                .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        let before = snapshot(&kg);
+        assert!(
+            !before.is_empty(),
+            "fixture instance must be present before invoke"
+        );
+
+        let wrong = app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({ "dry_run": false, "object_type": "Vehicle" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            wrong.status(),
+            StatusCode::BAD_REQUEST,
+            "interface action without target must still require an implementing object_type"
+        );
+        let wrong_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(wrong.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            wrong_body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("does not implement"),
+            "non-implementer object_type should be rejected, got: {wrong_body}"
+        );
+        assert_eq!(
+            snapshot(&kg),
+            before,
+            "rejected interface invoke without target must not write the claims graph"
+        );
+
+        let allowed = app
+            .oneshot(post_json(
+                "/api/v1/ontology/actions/TagDiagnosable/invoke",
+                json!({ "dry_run": false, "object_type": "FaultCode" }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            allowed.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "implementing object_type without target should stop at the executable check"
+        );
+        let allowed_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(allowed.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(allowed_body["reason"], "custom_action_not_executable");
+        assert_eq!(
+            snapshot(&kg),
+            before,
+            "custom interface invoke without target must not write the claims graph"
+        );
 
         std::env::remove_var("AGENTOS_DATA_DIR");
         let _ = std::fs::remove_dir_all(tmp);
@@ -5687,6 +7504,7 @@ mod ontology_action_tests {
     fn mk_req(target: Option<&str>, params: Value, dry_run: bool) -> ActionInvokeRequest {
         ActionInvokeRequest {
             target: target.map(|s| s.to_string()),
+            object_type: None,
             params: params.as_object().cloned().unwrap_or_default(),
             dry_run,
             commit_strategy: ActionCommitStrategy::Auto,

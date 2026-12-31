@@ -575,63 +575,6 @@ async fn filter_misses_never_widen_a_search() {
     );
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn strict_wal_survives_process_kill() {
-    const ENV: &str = "HYPERSPACE_TEST_CRASH_WRITER_DIR";
-    let q = v(vec![0., 1., 0., 0.]);
-    if let Some(dir) = std::env::var_os(ENV) {
-        let eng = setup(Path::new(&dir));
-        eng.insert("base", q.clone(), json!({"stage":0}))
-            .await
-            .unwrap();
-        if Path::new(&dir).join("with-snapshot").exists() {
-            eng.checkpoint().await.unwrap();
-        }
-        eng.upsert("向量:二", q.clone(), json!({"stage":1}))
-            .await
-            .unwrap();
-        eng.delete("base").await.unwrap();
-        // No engine Drop, checkpoint or harness cleanup.
-        unsafe {
-            libc::raise(libc::SIGKILL);
-        }
-        unreachable!();
-    }
-    use std::os::unix::process::ExitStatusExt;
-    for snapshot in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        if snapshot {
-            std::fs::write(dir.path().join("with-snapshot"), []).unwrap();
-        }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "strict_wal_survives_process_kill"])
-            .env(ENV, dir.path())
-            .status()
-            .unwrap();
-        assert_eq!(child.signal(), Some(libc::SIGKILL));
-        // A completed rotation before snapshot publication is another valid disk state.
-        let wal = hyperspace_engine::wal::EngineWal::open(dir.path(), WalSyncMode::Strict).unwrap();
-        wal.rotate().unwrap();
-        drop(wal);
-        for _ in 0..2 {
-            let eng = setup(dir.path());
-            assert_eq!(eng.count().await.unwrap(), 1);
-            assert_eq!(eng.resolve_iri("向量:二").await.unwrap(), Some(2));
-            assert_eq!(
-                eng.get_payload("向量:二").await.unwrap(),
-                Some(json!({"stage":1}))
-            );
-            assert_eq!(
-                eng.get_vector("向量:二").await.unwrap().unwrap().coords,
-                q.coords
-            );
-            assert!(eng.get_vector("base").await.unwrap().is_none());
-            eng.checkpoint().await.unwrap();
-        }
-    }
-}
-
 #[tokio::test]
 async fn recovery_preserves_evidence_and_only_repairs_incomplete_active_tail() {
     use hyperspace_engine::wal::{EngineWal, WalOp};

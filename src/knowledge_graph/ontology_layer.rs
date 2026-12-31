@@ -18,7 +18,7 @@ pub fn ev(s: &str) -> String {
 }
 
 /// 属性数据类型。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PropertyType {
     String,
@@ -41,7 +41,7 @@ pub enum ObjectKind {
 }
 
 /// 对象类型的属性规格。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PropertySpec {
     pub name: String,
     pub label: String,
@@ -52,6 +52,15 @@ pub struct PropertySpec {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enum_values: Vec<String>,
+    /// Optional reusable value type that adds constraints on this property.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_type: Option<String>,
+    /// Optional shared-property id. When set, metadata is owned by that shared property.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_property: Option<String>,
+    /// Optional struct type. When set, the property value is an object of those fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub struct_type: Option<String>,
 }
 
 impl PropertySpec {
@@ -63,6 +72,9 @@ impl PropertySpec {
             required: false,
             description: None,
             enum_values: Vec::new(),
+            value_type: None,
+            shared_property: None,
+            struct_type: None,
         }
     }
     pub fn required(mut self) -> Self {
@@ -71,6 +83,14 @@ impl PropertySpec {
     }
     pub fn enums(mut self, vals: &[&str]) -> Self {
         self.enum_values = vals.iter().map(|s| s.to_string()).collect();
+        self
+    }
+    pub fn value_type(mut self, id: &str) -> Self {
+        self.value_type = Some(id.into());
+        self
+    }
+    pub fn struct_type(mut self, id: &str) -> Self {
+        self.struct_type = Some(id.into());
         self
     }
 }
@@ -90,6 +110,18 @@ pub struct ObjectType {
     #[serde(default)]
     pub kind: ObjectKind,
     pub properties: Vec<PropertySpec>,
+    /// Interfaces this object type implements. Empty on legacy documents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implements: Vec<String>,
+    /// Shared property ids imported onto this object type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_properties: Vec<String>,
+    /// Optional role gates. Empty lists keep claims-only access.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::knowledge_graph::ontology_schema::TypePermissions::is_empty"
+    )]
+    pub permissions: crate::knowledge_graph::ontology_schema::TypePermissions,
 }
 
 impl ObjectType {
@@ -140,6 +172,9 @@ pub struct ActionParam {
     pub prop_type: PropertyType,
     #[serde(default)]
     pub required: bool,
+    /// Optional value type that constrains this parameter at submission time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_type: Option<String>,
 }
 
 impl ActionParam {
@@ -149,6 +184,7 @@ impl ActionParam {
             label: label.into(),
             prop_type,
             required,
+            value_type: None,
         }
     }
 }
@@ -206,6 +242,15 @@ pub struct ActionType {
     /// 动作级护栏覆盖；未配置的项继承域默认值，不能用空值关闭内置护栏。
     #[serde(default)]
     pub guardrails: ActionGuardrailConfig,
+    /// Conditions checked before the action is allowed to execute.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submission_criteria: Vec<crate::knowledge_graph::ontology_schema::SubmissionCriterion>,
+    /// Optional role gates. Empty lists keep claims-only access.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::knowledge_graph::ontology_schema::TypePermissions::is_empty"
+    )]
+    pub permissions: crate::knowledge_graph::ontology_schema::TypePermissions,
 }
 
 /// FunctionDef — 动力层函数（派生属性 / AI 计算）。
@@ -230,6 +275,18 @@ pub struct OntologyDefinition {
     pub link_types: Vec<LinkType>,
     pub action_types: Vec<ActionType>,
     pub functions: Vec<FunctionDef>,
+    /// Reusable constrained scalar types. Empty on legacy documents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub value_types: Vec<crate::knowledge_graph::ontology_schema::ValueType>,
+    /// Property metadata reused across object types.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_properties: Vec<crate::knowledge_graph::ontology_schema::SharedProperty>,
+    /// Polymorphic contracts implemented by object types.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interfaces: Vec<crate::knowledge_graph::ontology_schema::InterfaceType>,
+    /// Named field groups used by struct properties.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structs: Vec<crate::knowledge_graph::ontology_schema::StructType>,
 }
 
 /// 知识包统计摘要。
@@ -337,6 +394,9 @@ fn obj(
         title_property: title.into(),
         kind: ObjectKind::Knowledge,
         properties: props,
+        implements: Vec::new(),
+        shared_properties: Vec::new(),
+        permissions: Default::default(),
     }
 }
 
@@ -443,7 +503,9 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
             "code",
             "title",
             vec![
-                ps("code", "故障码", PStr).required(),
+                ps("code", "故障码", PStr)
+                    .required()
+                    .value_type("FaultCodeToken"),
                 ps("title", "故障名称", PStr).required(),
                 ps("standard", "标准来源", Enum).enums(&["SAE J2012", "厂家自定义"]),
                 ps("meaning", "含义", Text),
@@ -594,7 +656,7 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
                 ps("battery_id", "电池ID", PStr).required(),
                 ps("chemistry", "电芯类型", Enum).enums(&["磷酸铁锂", "三元锂", "钠离子"]),
                 ps("capacity_kwh", "容量(kWh)", Number),
-                ps("soh", "健康度SOH(%)", Number),
+                ps("soh", "健康度SOH(%)", Number).value_type("SohPercent"),
                 ps("cycle_count", "循环次数", Integer),
                 ps("warranty_years", "质保年限", Integer),
             ],
@@ -799,6 +861,8 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
             ],
             icon: "ClipboardList".into(),
             guardrails: ActionGuardrailConfig::default(),
+            submission_criteria: vec![],
+            permissions: Default::default(),
         },
         ActionType {
             id: "UpdateBatterySoh".into(),
@@ -808,7 +872,10 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
             applies_to: "Battery".into(),
             parameters: vec![
                 ActionParam::new("battery_id", "电池ID", PropertyType::String, true),
-                ActionParam::new("soh", "健康度SOH(%)", PropertyType::Number, true),
+                ActionParam {
+                    value_type: Some("SohPercent".into()),
+                    ..ActionParam::new("soh", "健康度SOH(%)", PropertyType::Number, true)
+                },
             ],
             preconditions: vec!["电池对象已存在".into(), "SOH 取值范围 0-100".into()],
             side_effects: vec![SideEffect {
@@ -818,6 +885,26 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
             }],
             icon: "BatteryCharging".into(),
             guardrails: ActionGuardrailConfig::default(),
+            submission_criteria: vec![
+                crate::knowledge_graph::ontology_schema::SubmissionCriterion::All {
+                    criteria: vec![
+                        crate::knowledge_graph::ontology_schema::param_criterion(
+                            "soh",
+                            crate::knowledge_graph::ontology_schema::CompareOp::Gte,
+                            serde_json::json!(0),
+                            "SOH must be at least 0",
+                        ),
+                        crate::knowledge_graph::ontology_schema::param_criterion(
+                            "soh",
+                            crate::knowledge_graph::ontology_schema::CompareOp::Lte,
+                            serde_json::json!(100),
+                            "SOH must be at most 100",
+                        ),
+                    ],
+                    failure_message: "SOH must be between 0 and 100".into(),
+                },
+            ],
+            permissions: Default::default(),
         },
         ActionType {
             id: "MarkRecall".into(),
@@ -837,6 +924,8 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
             }],
             icon: "Megaphone".into(),
             guardrails: ActionGuardrailConfig::default(),
+            submission_criteria: vec![],
+            permissions: Default::default(),
         },
         ActionType {
             id: "AppendFaq".into(),
@@ -864,6 +953,8 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
             ],
             icon: "MessageCirclePlus".into(),
             guardrails: ActionGuardrailConfig::default(),
+            submission_criteria: vec![],
+            permissions: Default::default(),
         },
     ];
 
@@ -894,6 +985,24 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
         },
     ];
 
+    let mut object_types = object_types;
+    if let Some(fault) = object_types.iter_mut().find(|item| item.id == "FaultCode") {
+        fault.implements = vec!["Diagnosable".into()];
+    }
+    if let Some(source) = object_types.iter_mut().find(|item| item.id == "DataSource") {
+        source.shared_properties = vec!["captured_at".into()];
+        source
+            .properties
+            .retain(|property| property.name != "captured_at");
+    }
+    if let Some(cost) = object_types
+        .iter_mut()
+        .find(|item| item.id == "CostReference")
+    {
+        cost.properties
+            .push(ps("range", "费用区间", PStr).struct_type("CostRange"));
+    }
+
     OntologyDefinition {
         domain: "ev-repair".into(),
         guardrails: ActionGuardrailConfig::default(),
@@ -901,6 +1010,60 @@ pub fn ev_repair_ontology() -> OntologyDefinition {
         link_types,
         action_types,
         functions,
+        value_types: vec![
+            crate::knowledge_graph::ontology_schema::ValueType {
+                id: "SohPercent".into(),
+                label: "电池健康度百分比".into(),
+                description: "SOH 取值 0 到 100。".into(),
+                base_type: Number,
+                constraints: crate::knowledge_graph::ontology_schema::ValueConstraints {
+                    min: Some(0.0),
+                    max: Some(100.0),
+                    ..Default::default()
+                },
+            },
+            crate::knowledge_graph::ontology_schema::ValueType {
+                id: "FaultCodeToken".into(),
+                label: "故障码标识".into(),
+                description: "非空、长度受限的故障码。".into(),
+                base_type: PStr,
+                constraints: crate::knowledge_graph::ontology_schema::ValueConstraints {
+                    min_length: Some(1),
+                    max_length: Some(32),
+                    pattern: Some("^[A-Za-z0-9:_-]+$".into()),
+                    ..Default::default()
+                },
+            },
+        ],
+        shared_properties: vec![crate::knowledge_graph::ontology_schema::SharedProperty {
+            id: "captured_at".into(),
+            spec: ps("captured_at", "采集时间", DateTime),
+        }],
+        interfaces: vec![crate::knowledge_graph::ontology_schema::InterfaceType {
+            id: "Diagnosable".into(),
+            iri: ev("interface/Diagnosable"),
+            label: "可诊断对象".into(),
+            description: "具备故障码与名称、可进入诊断流程的对象。".into(),
+            properties: vec![
+                ps("code", "故障码", PStr)
+                    .required()
+                    .value_type("FaultCodeToken"),
+                ps("title", "故障名称", PStr).required(),
+            ],
+            shared_properties: vec![],
+            extends: vec![],
+            links: vec![],
+        }],
+        structs: vec![crate::knowledge_graph::ontology_schema::StructType {
+            id: "CostRange".into(),
+            label: "费用区间".into(),
+            description: "最低价、最高价与币种组成的结构化费用。".into(),
+            fields: vec![
+                ps("min_price", "最低价(元)", Number).required(),
+                ps("max_price", "最高价(元)", Number).required(),
+                ps("currency", "币种", PStr),
+            ],
+        }],
     }
 }
 

@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+- `GET /api/v1/ontology/types` now requires a verified identity by default and
+  omits object types and action types whose `view_roles` do not include the
+  caller. Hidden object type ids are also omitted from link endpoints, function
+  and action `applies_to`, interface link targets, and action side-effect
+  targets. Unauthenticated requests no longer receive role names or criterion
+  comparison values. There is no anonymous-read compatibility switch for this
+  route. Callers that previously read the catalog without credentials must send
+  a verified token.
 - Task terminal status is a single source of truth: failed or exhausted PDCA
   runs archive as `failed`, SSE reports `failed`, and archive never defaults a
   non-terminal record to `completed`. Non-retryable errors such as
@@ -33,7 +41,6 @@
 - Invocation terminal state is projected onto the bound task. PDCA dispatch
   timeout signals inner LLM and tool calls before the waiter returns.
   WorkspaceMonitor start failure stops startup.
-
 - Hardened claims-scoped KB retrieval: foreign KB ids now use a uniform
   not-found response, and KB ownership validation is cached and invalidated on
   vector mutations.

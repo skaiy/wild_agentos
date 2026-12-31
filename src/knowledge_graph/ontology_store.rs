@@ -135,7 +135,11 @@ impl OntologyStore {
 
     /// 把一份完整本体定义写入元命名图（domain 标记 + 四类元素）。
     /// 用于 seed；后续 CRUD 复用 `encode_element` 做单记录 upsert。
-    fn write_definition(&self, def: &OntologyDefinition) -> Result<(), String> {
+    pub(crate) fn write_definition(&self, def: &OntologyDefinition) -> Result<(), String> {
+        let report = crate::knowledge_graph::ontology_schema::validate_ontology(def);
+        if !report.valid {
+            return Err(report.error_message());
+        }
         let mut triples: Vec<String> = Vec::new();
         // domain 标记（挂在一个稳定的 domain 节点上，供 is_seeded 判定与列举）。
         let domain_iri = format!("{}domain/{}", META_NS, iri_frag(&def.domain));
@@ -153,6 +157,26 @@ impl OntologyStore {
             &domain_iri,
             &format!("{}guardrails", META_NS),
             &serde_json::to_string(&def.guardrails).map_err(|e| e.to_string())?,
+        ));
+        triples.push(fmt_lit(
+            &domain_iri,
+            &format!("{}valueTypes", META_NS),
+            &serde_json::to_string(&def.value_types).map_err(|e| e.to_string())?,
+        ));
+        triples.push(fmt_lit(
+            &domain_iri,
+            &format!("{}sharedProperties", META_NS),
+            &serde_json::to_string(&def.shared_properties).map_err(|e| e.to_string())?,
+        ));
+        triples.push(fmt_lit(
+            &domain_iri,
+            &format!("{}interfaces", META_NS),
+            &serde_json::to_string(&def.interfaces).map_err(|e| e.to_string())?,
+        ));
+        triples.push(fmt_lit(
+            &domain_iri,
+            &format!("{}structs", META_NS),
+            &serde_json::to_string(&def.structs).map_err(|e| e.to_string())?,
         ));
 
         for (i, o) in def.object_types.iter().enumerate() {
@@ -266,7 +290,42 @@ impl OntologyStore {
             link_types,
             action_types,
             functions,
+            value_types: self.load_domain_json_vec(domain, "valueTypes")?,
+            shared_properties: self.load_domain_json_vec(domain, "sharedProperties")?,
+            interfaces: self.load_domain_json_vec(domain, "interfaces")?,
+            structs: self.load_domain_json_vec(domain, "structs")?,
         })
+    }
+
+    /// Load an optional JSON array stored on the domain node. Missing predicates
+    /// mean a legacy snapshot and deserialize as an empty list.
+    #[allow(deprecated)]
+    fn load_domain_json_vec<T: serde::de::DeserializeOwned>(
+        &self,
+        domain: &str,
+        predicate: &str,
+    ) -> Result<Vec<T>, String> {
+        let domain_iri = Self::domain_iri(domain);
+        let q = format!(
+            "SELECT ?json WHERE {{ GRAPH <{g}> {{ <{domain_iri}> <{ns}{predicate}> ?json }} }} LIMIT 1",
+            g = META_GRAPH,
+            ns = META_NS,
+        );
+        match self.store.query(&q).map_err(|e| e.to_string())? {
+            QueryResults::Solutions(mut solutions) => match solutions.next() {
+                Some(Ok(solution)) => {
+                    let raw = solution
+                        .get("json")
+                        .map(|term| strip_literal(&term.to_string()))
+                        .ok_or_else(|| format!("domain {predicate} snapshot missing"))?;
+                    serde_json::from_str(&raw)
+                        .map_err(|e| format!("domain {predicate} snapshot is invalid: {e}"))
+                }
+                Some(Err(e)) => Err(e.to_string()),
+                None => Ok(Vec::new()),
+            },
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// 读取域级护栏 JSON；旧数据没有该谓词时返回空配置，以保持现有安全默认值。
@@ -463,6 +522,16 @@ impl OntologyStore {
 
     /// upsert ObjectType（新建或整体替换）。写前备份 meta 图。
     pub fn upsert_object_type(&self, domain: &str, obj: &ObjectType) -> Result<(), String> {
+        let mut def = self.load_definition(domain)?;
+        if let Some(existing) = def.object_types.iter_mut().find(|item| item.id == obj.id) {
+            *existing = obj.clone();
+        } else {
+            def.object_types.push(obj.clone());
+        }
+        let report = crate::knowledge_graph::ontology_schema::validate_ontology(&def);
+        if !report.valid {
+            return Err(report.error_message());
+        }
         let _ = self.backup_meta_graph();
         let value = serde_json::to_value(obj).map_err(|e| e.to_string())?;
         self.write_element(MetaKind::ObjectType, &obj.id, &obj.label, value, domain)
@@ -480,6 +549,16 @@ impl OntologyStore {
         }
         if !missing.is_empty() {
             return Err(format!("链接引用的对象类型不存在: {}", missing.join(", ")));
+        }
+        let mut def = self.load_definition(domain)?;
+        if let Some(existing) = def.link_types.iter_mut().find(|item| item.id == link.id) {
+            *existing = link.clone();
+        } else {
+            def.link_types.push(link.clone());
+        }
+        let report = crate::knowledge_graph::ontology_schema::validate_ontology(&def);
+        if !report.valid {
+            return Err(report.error_message());
         }
         let _ = self.backup_meta_graph();
         let value = serde_json::to_value(link).map_err(|e| e.to_string())?;
@@ -568,14 +647,33 @@ impl OntologyStore {
     // 复用阶段1的存储/备份/先删后插框架。动作与函数均为叶子元素（无下游引用），
     // 删除直接进行；upsert 校验 applies_to 引用的对象类型存在（防悬挂声明）。
 
+    fn applies_to_known(&self, domain: &str, applies_to: &str) -> Result<bool, String> {
+        let def = self.load_definition(domain)?;
+        Ok(def.object_types.iter().any(|item| item.id == applies_to)
+            || def.interfaces.iter().any(|item| item.id == applies_to))
+    }
+
     /// upsert ActionType（新建或整体替换）。校验 applies_to 对象存在；写前备份 meta 图。
     pub fn upsert_action_type(&self, domain: &str, action: &ActionType) -> Result<(), String> {
-        let obj_ids = self.load_ids(MetaKind::ObjectType)?;
-        if !obj_ids.iter().any(|o| o == &action.applies_to) {
+        if !self.applies_to_known(domain, &action.applies_to)? {
             return Err(format!(
-                "动作 applies_to 引用的对象类型不存在: {}",
+                "动作 applies_to 引用的对象类型或接口不存在: {}",
                 action.applies_to
             ));
+        }
+        let mut def = self.load_definition(domain)?;
+        if let Some(existing) = def
+            .action_types
+            .iter_mut()
+            .find(|item| item.id == action.id)
+        {
+            *existing = action.clone();
+        } else {
+            def.action_types.push(action.clone());
+        }
+        let report = crate::knowledge_graph::ontology_schema::validate_ontology(&def);
+        if !report.valid {
+            return Err(report.error_message());
         }
         let _ = self.backup_meta_graph();
         let value = serde_json::to_value(action).map_err(|e| e.to_string())?;
@@ -598,10 +696,9 @@ impl OntologyStore {
 
     /// upsert FunctionDef（新建或整体替换）。校验 applies_to 对象存在；写前备份 meta 图。
     pub fn upsert_function_def(&self, domain: &str, func: &FunctionDef) -> Result<(), String> {
-        let obj_ids = self.load_ids(MetaKind::ObjectType)?;
-        if !obj_ids.iter().any(|o| o == &func.applies_to) {
+        if !self.applies_to_known(domain, &func.applies_to)? {
             return Err(format!(
-                "函数 applies_to 引用的对象类型不存在: {}",
+                "函数 applies_to 引用的对象类型或接口不存在: {}",
                 func.applies_to
             ));
         }
@@ -762,7 +859,15 @@ mod tests {
             primary_key: "name".into(),
             title_property: "name".into(),
             kind: Default::default(),
-            properties: vec![],
+            properties: vec![super::super::ontology_layer::PropertySpec::new(
+                "name",
+                "名称",
+                super::super::ontology_layer::PropertyType::String,
+            )
+            .required()],
+            implements: vec![],
+            shared_properties: vec![],
+            permissions: Default::default(),
         }
     }
 
@@ -855,6 +960,8 @@ mod tests {
             side_effects: vec![],
             icon: "Zap".into(),
             guardrails: ActionGuardrailConfig::default(),
+            submission_criteria: vec![],
+            permissions: Default::default(),
         }
     }
 
@@ -915,6 +1022,20 @@ mod tests {
     }
 
     #[test]
+    fn test_upsert_action_accepts_interface_applies_to() {
+        let store = OntologyStore::new().unwrap();
+        store.ensure_seeded("ev-repair").unwrap();
+        store
+            .upsert_action_type("ev-repair", &sample_action("TagDiagnosable", "Diagnosable"))
+            .expect("seeded Diagnosable interface should be a valid action target");
+        let loaded = store.load_definition("ev-repair").unwrap();
+        assert!(loaded
+            .action_types
+            .iter()
+            .any(|action| action.id == "TagDiagnosable" && action.applies_to == "Diagnosable"));
+    }
+
+    #[test]
     fn test_upsert_and_update_function_def() {
         let store = OntologyStore::new().unwrap();
         store.ensure_seeded("ev-repair").unwrap();
@@ -947,6 +1068,21 @@ mod tests {
                 .upsert_function_def("ev-repair", &sample_function("Bad", "NoSuchObj"))
                 .is_err(),
             "applies_to 不存在对象应拒绝"
+        );
+    }
+
+    #[test]
+    fn test_upsert_object_unknown_interface_rejected() {
+        let store = OntologyStore::new().unwrap();
+        store.ensure_seeded("ev-repair").unwrap();
+        let mut obj = sample_obj("BrokenIface");
+        obj.implements = vec!["NoSuchInterface".into()];
+        let err = store
+            .upsert_object_type("ev-repair", &obj)
+            .expect_err("unknown interface must be rejected");
+        assert!(
+            err.contains("NoSuchInterface") && err.contains("unknown_interface"),
+            "store should return an actionable schema error, got: {err}"
         );
     }
 }
