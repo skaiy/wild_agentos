@@ -25,12 +25,10 @@ unused-ignored-advisory = "deny"
 # assessment of the locked tree as of 2026-11-13, with a review date.
 # They are not permission to pull a newer affected version.
 ignore = [
-    { id = "RUSTSEC-2025-0012", reason = "backoff 0.4.0 (via async-openai) is unmaintained and has no fixed release. Not a vulnerability advisory. Review 2027-02-13." },
     { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 is unmaintained. Upstream calls 1.3.3 complete, not a vulnerability. Direct dependency; replacement is out of scope here. Review 2027-02-13." },
     { id = "RUSTSEC-2024-0388", reason = "derivative 2.2.0 (via json-ld) is unmaintained and has no fixed release. Review 2027-02-13." },
     { id = "RUSTSEC-2021-0141", reason = "dotenv 0.15.0 is unmaintained. Direct dependency used to load env files; no vulnerability in the advisory. Replacement (dotenvy) is out of scope. Review 2027-02-13." },
     { id = "RUSTSEC-2026-0258", reason = "h2 0.3.27 empty-DATA memory growth, reached through tonic 0.10 / hyper 0.14. Patched in 0.4.16; the 0.3 line has no fix and this PR must not upgrade tonic. Follow-up. Review 2027-02-13." },
-    { id = "RUSTSEC-2024-0384", reason = "instant 0.1.13 (via backoff) is unmaintained and has no fixed release. Review 2027-02-13." },
     { id = "RUSTSEC-2026-0253", reason = "lru 0.16.4 pop() is unsound only if a key's Drop panics under catch_unwind. Fix is >=0.18.2, a breaking bump this PR must not take. Follow-up. Review 2027-02-13." },
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error 1.0.4 is an unmaintained proc-macro (via locspan-derive / json-ld). No fixed release. Review 2027-02-13." },
     { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.37.5 and 0.38.4 quadratic attribute check. Used by json-ld and rust-s3 on XML input. Fix is >=0.41.0, which this PR must not bump. Follow-up. Review 2027-02-13." },
