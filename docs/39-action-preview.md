@@ -1,0 +1,104 @@
+# 39. Ontology Action Preview, Approval, and Time-Travel
+
+> *A Chinese version is available in [39-action-preview.zh.md](39-action-preview.zh.md).*
+
+An agent must not change the live ontology without showing what would happen.
+This capability runs a typed action on an isolated branch, computes an impact
+preview, and only then applies, holds for approval, or rejects the change.
+
+It reuses the existing action types, isolation claims, guardrails, and audit
+interface. It is a data-branch overlay, not a process or container sandbox.
+
+## What happens on a proposal
+
+1. The caller must present verified `IsolationClaims`. Missing claims fail
+   closed with HTTP 401. Tenant, project, and graph names are minted by the
+   server.
+2. The engine copies the caller's production graph into
+   `graph://{tenant}/{project}/action-branch/{proposal_id}`.
+3. The typed action runs on that branch. Production stays unchanged.
+4. The engine computes:
+   - object, property, and link diffs
+   - downstream objects reached by ontology links
+   - a permission check for each changed object
+   - submission-criteria results
+   - guardrail results on the change set and resulting branch
+   - estimated side effects declared by the action type
+5. The preview is returned as a `ResultHandle` whose ViewTree uses only the
+   presentation whitelist: `page`, `section`, `heading`, `text`, `badge`,
+   `table`, `list`, `diff_row`, `key_value`, `warning`, `metric`.
+
+## Policy
+
+| Policy | Behavior |
+| --- | --- |
+| `preview_only` | Keep the branch and preview. Do not apply. |
+| `auto` | Apply immediately when the action is not high-risk and every check passed. |
+| `require_approval` | Always hold for a human decision. |
+
+`MarkRecall` is treated as high-risk even under `auto`. A high-risk proposal
+cannot be approved by the same actor who proposed it.
+
+If two proposals touch the same objects, the first successful apply wins. The
+second apply returns HTTP 409 and does not write production.
+
+## Apply, reject, revert
+
+Apply writes the stored change set to production in one update, records a
+before/after snapshot, appends a journal entry, and writes an audit record
+through the existing action-audit provenance path. If bookkeeping fails after
+the production write, the engine applies the inverse change set so production
+does not keep a half-recorded apply. Provenance write failures follow the
+existing best-effort audit contract and are logged.
+
+Reject drops the branch and leaves production unchanged.
+
+Revert applies the inverse change set only when the touched objects still
+match the post-apply state. Otherwise it refuses with HTTP 409.
+
+## Time-travel
+
+`GET /api/v1/ontology/action-proposals/:id/time-travel` reconstructs the
+ontology snapshot taken after that proposal was applied. A later revert does
+not rewrite that snapshot; time-travel still returns the post-apply state.
+
+`POST /api/v1/ontology/action-proposals/:id/replay` restores the pre-apply
+snapshot onto a temporary graph, re-runs the stored statements, and reports
+whether the recorded diff is reproduced.
+
+## HTTP API
+
+All routes require verified JWT isolation claims.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/ontology/action-proposals` | Propose an action and compute the preview |
+| `GET` | `/api/v1/ontology/action-proposals` | List proposals in the caller's scope |
+| `GET` | `/api/v1/ontology/action-proposals/:id` | Read one proposal and its ResultHandle |
+| `POST` | `/api/v1/ontology/action-proposals/:id/approve` | Approve and apply |
+| `POST` | `/api/v1/ontology/action-proposals/:id/reject` | Reject and drop the branch |
+| `POST` | `/api/v1/ontology/action-proposals/:id/apply` | Apply a previewed proposal |
+| `POST` | `/api/v1/ontology/action-proposals/:id/revert` | Revert an applied proposal |
+| `POST` | `/api/v1/ontology/action-proposals/:id/replay` | Replay a past proposal |
+| `GET` | `/api/v1/ontology/action-proposals/:id/time-travel` | Reconstruct state as of that apply |
+
+A proposal id from another tenant or project is indistinguishable from a
+missing id: both return 404.
+
+## Demo
+
+```bash
+./scripts/demo_action_preview.sh
+```
+
+The demo uses an in-memory graph and the fictional objects in
+`example-packs/action-preview-ev-repair/scenario.json`.
+
+## Boundaries
+
+- Custom action types remain non-executable until a generic executor exists.
+- Guardrails are the existing SPARQL ASK/COUNT checks, not full SHACL.
+- Replay compares the stored statements against the pre-apply snapshot. It
+  does not re-mint generated identifiers.
+- Direct `POST /api/v1/ontology/actions/:id/invoke` remains available and is
+  unchanged.

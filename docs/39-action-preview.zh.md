@@ -1,0 +1,89 @@
+# 39. 本体动作预览、审批与时间旅行
+
+> *英文版见 [39-action-preview.md](39-action-preview.md)。*
+
+智能体不能在未展示后果的情况下改写线上本体。本能力把带类型的动作放到隔离分支上执行，
+先算出影响预览，再决定自动落地、等待人工审批，或拒绝变更。
+
+它复用现有的动作类型、隔离声明、护栏和审计接口。这是数据分支叠加，不是进程或容器沙箱。
+
+## 一次提案会发生什么
+
+1. 调用方必须携带已验证的 `IsolationClaims`。缺少声明时以 HTTP 401 拒绝。租户、项目
+   和图名称由服务端铸造。
+2. 引擎把调用方的生产图复制到
+   `graph://{tenant}/{project}/action-branch/{proposal_id}`。
+3. 带类型的动作只在该分支上执行。生产图保持不变。
+4. 引擎计算：
+   - 对象、属性和链接差异
+   - 沿本体链接到达的下游对象
+   - 每个被改对象的权限检查
+   - 提交条件结果
+   - 针对变更集和分支结果的护栏结果
+   - 动作类型声明的预估副作用
+5. 预览以 `ResultHandle` 返回。ViewTree 只能使用展示白名单组件：`page`、`section`、
+   `heading`、`text`、`badge`、`table`、`list`、`diff_row`、`key_value`、`warning`、
+   `metric`。
+
+## 策略
+
+| 策略 | 行为 |
+| --- | --- |
+| `preview_only` | 保留分支和预览，不落地。 |
+| `auto` | 动作不是高风险且全部检查通过时立即落地。 |
+| `require_approval` | 一律等待人工决定。 |
+
+`MarkRecall` 即使在 `auto` 下也视为高风险。高风险提案不能由提出该提案的同一 actor 审批。
+
+若两个提案改到同一批对象，先成功落地的一方生效。第二次落地返回 HTTP 409，且不写生产图。
+
+## 落地、拒绝、回滚
+
+落地把已保存的变更集一次性写入生产图，记录落地前后快照，追加日志，并通过现有动作审计
+溯源路径写入审计记录。若生产写入之后的记账失败，引擎会写入反向变更集，避免留下只写了一半
+的落地。溯源写入失败沿用现有的尽力而为审计约定，并记录日志。
+
+拒绝会丢弃分支，生产图保持不变。
+
+回滚仅在被改对象仍与落地后状态一致时写入反向变更集。否则以 HTTP 409 拒绝。
+
+## 时间旅行
+
+`GET /api/v1/ontology/action-proposals/:id/time-travel` 重建该提案落地后的本体快照。
+之后的回滚不会改写该快照；时间旅行仍返回落地后的状态。
+
+`POST /api/v1/ontology/action-proposals/:id/replay` 把落地前快照放到临时图上，重跑已保存
+语句，并报告是否复现了当时记录的差异。
+
+## HTTP API
+
+所有路由都要求已验证的 JWT 隔离声明。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `POST` | `/api/v1/ontology/action-proposals` | 提出动作并计算预览 |
+| `GET` | `/api/v1/ontology/action-proposals` | 列出调用方作用域内的提案 |
+| `GET` | `/api/v1/ontology/action-proposals/:id` | 读取一条提案及其 ResultHandle |
+| `POST` | `/api/v1/ontology/action-proposals/:id/approve` | 审批并落地 |
+| `POST` | `/api/v1/ontology/action-proposals/:id/reject` | 拒绝并丢弃分支 |
+| `POST` | `/api/v1/ontology/action-proposals/:id/apply` | 落地一条已预览提案 |
+| `POST` | `/api/v1/ontology/action-proposals/:id/revert` | 回滚一条已落地提案 |
+| `POST` | `/api/v1/ontology/action-proposals/:id/replay` | 重放一条过去的提案 |
+| `GET` | `/api/v1/ontology/action-proposals/:id/time-travel` | 重建该次落地后的状态 |
+
+其他租户或项目的提案 id 与缺失 id 无法区分：两者都返回 404。
+
+## 演示
+
+```bash
+./scripts/demo_action_preview.sh
+```
+
+演示使用内存图，以及 `example-packs/action-preview-ev-repair/scenario.json` 中的虚构对象。
+
+## 边界
+
+- 自定义动作类型在通用执行器落地前仍不可执行。
+- 护栏仍是现有的 SPARQL ASK/COUNT 检查，不是完整 SHACL。
+- 重放用已保存语句对照落地前快照，不会重新铸造生成标识。
+- 原有的 `POST /api/v1/ontology/actions/:id/invoke` 仍然可用，行为不变。

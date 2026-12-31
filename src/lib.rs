@@ -26,6 +26,8 @@ pub mod causal;
 /// Renamed from `temporal` to `snapshots` for clarity.
 pub mod snapshots;
 
+/// Ontology action preview, approval, revert, and time-travel.
+pub mod action_preview;
 pub mod graph_backend;
 /// Topological feature extraction & neighborhood aggregation.
 ///

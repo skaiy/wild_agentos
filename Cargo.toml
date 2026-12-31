@@ -194,6 +194,10 @@ path = "src/bin/vector_store_check.rs"
 name = "kb-catalog-backfill"
 path = "src/bin/kb_catalog_backfill.rs"
 
+[[bin]]
+name = "action-preview-demo"
+path = "src/bin/action_preview_demo.rs"
+
 [[bench]]
 name = "bench_graph_backend"
 harness = false

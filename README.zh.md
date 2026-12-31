@@ -173,6 +173,7 @@ configuration。
   online corpus job/watcher 与 KE governance boundary
 - [本体 Action 数据沙箱](docs/15-ontology-action-sandbox.zh.md) — HITL staging、
   guardrail 与 audit
+- [本体动作预览](docs/39-action-preview.zh.md) — 分支预览、审批、回滚与时间旅行
 - [本体 KE Golden Freeze Policy](docs/22-ontology-ke-golden-freeze-policy.zh.md)
 - [本体问责](docs/27-ontology-accountability.zh.md) — PROV-O 伴生图、只读 API 与扫描预算
 - [EV 维修示例知识包](docs/24-ev-repair-example-pack.zh.md) — 虚构展示包、SHACL 与包级 CI 门

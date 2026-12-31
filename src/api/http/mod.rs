@@ -28,6 +28,7 @@ pub type SharedVectorStore = Arc<arc_swap::ArcSwapOption<HyperspaceStore>>;
 pub mod api_gov;
 pub mod iam;
 use api_gov::{ApiClient, ApiKey, ApiUsageState};
+pub mod action_preview;
 pub mod agents;
 pub mod api_clients;
 pub mod artifacts;
@@ -85,6 +86,15 @@ pub(crate) fn invalid_query_response() -> Response {
         .into_response()
 }
 
+use action_preview::{
+    apply_handler as apply_action_proposal_handler,
+    approve_handler as approve_action_proposal_handler, get_handler as get_action_proposal_handler,
+    list_handler as list_action_proposals_handler, propose_handler as propose_action_handler,
+    reject_handler as reject_action_proposal_handler,
+    replay_handler as replay_action_proposal_handler,
+    revert_handler as revert_action_proposal_handler,
+    time_travel_handler as time_travel_action_proposal_handler,
+};
 use agents::{
     activate_agent_revision_handler, create_agent_handler, create_agent_revision_handler,
     delete_agent_handler, list_agent_revisions_handler, list_agents_handler, load_user_agents,
@@ -844,6 +854,38 @@ pub fn build_router(
         .route(
             "/api/v1/ontology/action-approvals/:approval_id/discard",
             post(reject_action_approval_handler),
+        )
+        .route(
+            "/api/v1/ontology/action-proposals",
+            get(list_action_proposals_handler).post(propose_action_handler),
+        )
+        .route(
+            "/api/v1/ontology/action-proposals/:proposal_id",
+            get(get_action_proposal_handler),
+        )
+        .route(
+            "/api/v1/ontology/action-proposals/:proposal_id/approve",
+            post(approve_action_proposal_handler),
+        )
+        .route(
+            "/api/v1/ontology/action-proposals/:proposal_id/reject",
+            post(reject_action_proposal_handler),
+        )
+        .route(
+            "/api/v1/ontology/action-proposals/:proposal_id/apply",
+            post(apply_action_proposal_handler),
+        )
+        .route(
+            "/api/v1/ontology/action-proposals/:proposal_id/revert",
+            post(revert_action_proposal_handler),
+        )
+        .route(
+            "/api/v1/ontology/action-proposals/:proposal_id/replay",
+            post(replay_action_proposal_handler),
+        )
+        .route(
+            "/api/v1/ontology/action-proposals/:proposal_id/time-travel",
+            get(time_travel_action_proposal_handler),
         )
         .route(
             "/api/v1/ontology/entity-resolution/suggestions",

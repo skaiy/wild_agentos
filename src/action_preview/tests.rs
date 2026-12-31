@@ -1,0 +1,487 @@
+use std::sync::Arc;
+
+use oxigraph::store::Store;
+use serde_json::json;
+
+use super::engine::ActionPreviewEngine;
+use super::error::PreviewError;
+use super::graph;
+use super::types::{ApplyPolicy, ProposalStatus, ProposeRequest};
+use super::view::{ViewNode, COMPONENT_WHITELIST};
+use crate::isolation::IsolationClaims;
+use crate::knowledge_graph::provenance::prov_graph_iri_for_claims;
+use crate::knowledge_graph::store::{ClaimsGraphUpdate, KnowledgeGraphStore};
+
+fn claims(tenant: &str, actor: &str) -> IsolationClaims {
+    IsolationClaims::from_verified(tenant, "repair", actor).unwrap()
+}
+
+fn engine_with_seed(claims: &IsolationClaims) -> (ActionPreviewEngine, Arc<Store>) {
+    let store = Arc::new(Store::new().unwrap());
+    let kg = KnowledgeGraphStore::with_shared_store(store.clone()).unwrap();
+    let seed = format!(
+        "\
+         <{veh}> a <{vehc}> . \
+         <{veh}> <{vinp}> \"LVIN123\" . \
+         <{fault}> a <{faultc}> . \
+         <{fault}> <{codep}> \"P0A80\" . \
+         <{bat}> a <{batc}> . \
+         <{bat}> <{sohp}> \"80\"^^<http://www.w3.org/2001/XMLSchema#decimal> . \
+         <{model}> a <{modelc}> . \
+         <{veh}> <{hasbat}> <{bat}> . \
+         ",
+        veh = "https://agentos.ontology/ev/Vehicle/LVIN123",
+        vehc = "https://agentos.ontology/ev/Vehicle",
+        vinp = "https://agentos.ontology/ev/prop/vin",
+        fault = "https://agentos.ontology/ev/FaultCode/P0A80",
+        faultc = "https://agentos.ontology/ev/FaultCode",
+        codep = "https://agentos.ontology/ev/prop/code",
+        bat = "https://agentos.ontology/ev/Battery/BAT-001",
+        batc = "https://agentos.ontology/ev/Battery",
+        sohp = "https://agentos.ontology/ev/prop/soh",
+        model = "https://agentos.ontology/ev/VehicleModel/M-001",
+        modelc = "https://agentos.ontology/ev/VehicleModel",
+        hasbat = "https://agentos.ontology/ev/hasBattery",
+    );
+    kg.update_for_claims(claims, &ClaimsGraphUpdate::insert_data(seed))
+        .unwrap();
+    (ActionPreviewEngine::new(store.clone()), store)
+}
+
+fn production_count(store: &Store, claims: &IsolationClaims) -> usize {
+    graph::list_triples(store, &graph::production_graph(claims).unwrap())
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn preview_does_not_mutate_production() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&actor);
+    let before = production_count(&store, &actor);
+    let record = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "GenerateRepairOrder".into(),
+                target: Some("P0A80".into()),
+                params: json!({"vehicle_vin": "LVIN123"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::PreviewOnly,
+            },
+        )
+        .unwrap();
+    assert_eq!(record.status, ProposalStatus::Previewed);
+    assert!(!record.preview.change_set.added.is_empty());
+    assert!(record.preview.production_unchanged);
+    assert_eq!(production_count(&store, &actor), before);
+    assert!(record
+        .preview
+        .objects
+        .iter()
+        .any(|object| object.created && object.object_type.as_deref() == Some("RepairOrder")));
+    assert!(record
+        .preview
+        .downstream
+        .iter()
+        .any(|item| item.iri.contains("Vehicle/LVIN123") || item.iri.contains("FaultCode/P0A80")));
+    assert_eq!(record.result_handle.kind, "ontology_action_preview");
+    assert_view_whitelist(&record.result_handle.view);
+    assert!(!record.preview.permissions.is_empty());
+    assert!(record.preview.permissions.iter().all(|check| check.allowed));
+    assert!(!record.preview.submission_criteria.is_empty());
+    assert!(record
+        .preview
+        .submission_criteria
+        .iter()
+        .all(|criterion| criterion.passed));
+}
+
+fn assert_view_whitelist(node: &ViewNode) {
+    assert!(
+        COMPONENT_WHITELIST.contains(&node.component.as_str()),
+        "component {} is not on the presentation whitelist",
+        node.component
+    );
+    for child in &node.children {
+        assert_view_whitelist(child);
+    }
+}
+
+#[test]
+fn auto_apply_writes_production_and_audit_provenance() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&actor);
+    let before = production_count(&store, &actor);
+    let record = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "GenerateRepairOrder".into(),
+                target: Some("P0A80".into()),
+                params: json!({"vehicle_vin": "LVIN123", "assigned_to": "tech-7"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::Auto,
+            },
+        )
+        .unwrap();
+    assert_eq!(record.status, ProposalStatus::Applied);
+    assert!(production_count(&store, &actor) > before);
+    let kg = KnowledgeGraphStore::with_shared_store(store.clone()).unwrap();
+    let rows = kg
+        .query_sparql_for_claims(
+            &actor,
+            "SELECT ?s WHERE { ?s a <https://agentos.ontology/ev/RepairOrder> }",
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let prov = graph::list_triples(&store, &prov_graph_iri_for_claims(&actor).unwrap()).unwrap();
+    assert!(
+        prov.iter().any(|triple| {
+            triple.object.contains("applied") || triple.predicate.contains("decision")
+        }),
+        "apply must write an action-audit provenance record"
+    );
+}
+
+#[test]
+fn high_risk_recall_requires_a_different_approver() {
+    let proposer = claims("tenant-a", "agent-1");
+    let reviewer = claims("tenant-a", "reviewer-1");
+    let (engine, store) = engine_with_seed(&proposer);
+    let before = production_count(&store, &proposer);
+    let pending = engine
+        .propose(
+            &proposer,
+            ProposeRequest {
+                action_id: "MarkRecall".into(),
+                target: None,
+                params: json!({"model_id": "M-001", "recall_reason": "cell batch drift"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::Auto,
+            },
+        )
+        .unwrap();
+    assert_eq!(pending.status, ProposalStatus::PendingApproval);
+    assert_eq!(production_count(&store, &proposer), before);
+    let self_approve = engine.approve(&proposer, &pending.proposal_id);
+    assert!(matches!(self_approve, Err(PreviewError::Forbidden(_))));
+    let applied = engine.approve(&reviewer, &pending.proposal_id).unwrap();
+    assert_eq!(applied.status, ProposalStatus::Applied);
+    assert!(production_count(&store, &proposer) > before);
+}
+
+#[test]
+fn concurrent_battery_updates_detect_conflict() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, _) = engine_with_seed(&actor);
+    let first = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "UpdateBatterySoh".into(),
+                target: None,
+                params: json!({"battery_id": "BAT-001", "soh": 91})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::PreviewOnly,
+            },
+        )
+        .unwrap();
+    let second = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "UpdateBatterySoh".into(),
+                target: None,
+                params: json!({"battery_id": "BAT-001", "soh": 72})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::PreviewOnly,
+            },
+        )
+        .unwrap();
+    let applied = engine.apply(&actor, &first.proposal_id).unwrap();
+    assert_eq!(applied.status, ProposalStatus::Applied);
+    let conflict = engine.apply(&actor, &second.proposal_id);
+    assert!(matches!(conflict, Err(PreviewError::Conflict(_))));
+}
+
+#[test]
+fn threaded_applies_on_the_same_object_detect_conflict() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&actor);
+    let engine = Arc::new(engine);
+    let first = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "UpdateBatterySoh".into(),
+                target: None,
+                params: json!({"battery_id": "BAT-001", "soh": 91})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::PreviewOnly,
+            },
+        )
+        .unwrap();
+    let second = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "UpdateBatterySoh".into(),
+                target: None,
+                params: json!({"battery_id": "BAT-001", "soh": 72})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::PreviewOnly,
+            },
+        )
+        .unwrap();
+    let left = {
+        let engine = engine.clone();
+        let actor = actor.clone();
+        let proposal_id = first.proposal_id.clone();
+        std::thread::spawn(move || engine.apply(&actor, &proposal_id))
+    };
+    let right = {
+        let engine = engine.clone();
+        let actor = actor.clone();
+        let proposal_id = second.proposal_id.clone();
+        std::thread::spawn(move || engine.apply(&actor, &proposal_id))
+    };
+    let left = left.join().unwrap();
+    let right = right.join().unwrap();
+    let applied = [&left, &right]
+        .into_iter()
+        .filter(|result| result.is_ok())
+        .count();
+    let conflicted = [&left, &right]
+        .into_iter()
+        .filter(|result| matches!(result, Err(PreviewError::Conflict(_))))
+        .count();
+    assert_eq!(applied, 1);
+    assert_eq!(conflicted, 1);
+    let triples = graph::list_triples(&store, &graph::production_graph(&actor).unwrap()).unwrap();
+    let soh_values: Vec<_> = triples
+        .iter()
+        .filter(|triple| {
+            triple.subject.contains("Battery/BAT-001")
+                && triple.predicate == "<https://agentos.ontology/ev/prop/soh>"
+        })
+        .map(|triple| triple.object.clone())
+        .collect();
+    assert_eq!(soh_values.len(), 1);
+    assert!(soh_values[0].contains("91") || soh_values[0].contains("72"));
+}
+
+#[test]
+fn revert_restores_previous_property_value() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&actor);
+    let applied = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "UpdateBatterySoh".into(),
+                target: None,
+                params: json!({"battery_id": "BAT-001", "soh": 91})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::Auto,
+            },
+        )
+        .unwrap();
+    assert_eq!(applied.status, ProposalStatus::Applied);
+    let reverted = engine.revert(&actor, &applied.proposal_id).unwrap();
+    assert_eq!(reverted.status, ProposalStatus::Reverted);
+    let triples = graph::list_triples(&store, &graph::production_graph(&actor).unwrap()).unwrap();
+    assert!(triples.iter().any(|triple| {
+        triple.subject.contains("Battery/BAT-001")
+            && triple.predicate.contains("prop/soh")
+            && triple.object.contains("80")
+    }));
+}
+
+#[test]
+fn time_travel_and_replay_explain_an_applied_proposal() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, _) = engine_with_seed(&actor);
+    let applied = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "AppendFaq".into(),
+                target: Some("P0A80".into()),
+                params: json!({
+                    "code": "P0A80",
+                    "question": "Can the vehicle still drive?",
+                    "answer": "Stop and inspect the high-voltage battery."
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                policy: ApplyPolicy::Auto,
+            },
+        )
+        .unwrap();
+    let state = engine.state_at(&actor, &applied.proposal_id).unwrap();
+    assert!(state.triple_count > 0);
+    assert!(state
+        .triples
+        .iter()
+        .any(|triple| triple.subject.contains("/FAQ/")));
+    let replay = engine.replay(&actor, &applied.proposal_id).unwrap();
+    assert!(replay.matched, "{}", replay.explanation);
+}
+
+#[test]
+fn cross_tenant_proposal_is_invisible() {
+    let tenant_a = claims("tenant-a", "agent-1");
+    let tenant_b = claims("tenant-b", "agent-2");
+    let (engine, _) = engine_with_seed(&tenant_a);
+    let record = engine
+        .propose(
+            &tenant_a,
+            ProposeRequest {
+                action_id: "GenerateRepairOrder".into(),
+                target: Some("P0A80".into()),
+                params: json!({"vehicle_vin": "LVIN123"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::PreviewOnly,
+            },
+        )
+        .unwrap();
+    let missing = engine.get(&tenant_b, &record.proposal_id);
+    assert!(matches!(missing, Err(PreviewError::NotFound(_))));
+}
+
+#[test]
+fn missing_required_parameter_fails_closed() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&actor);
+    let before = production_count(&store, &actor);
+    let err = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "GenerateRepairOrder".into(),
+                target: Some("P0A80".into()),
+                params: serde_json::Map::new(),
+                policy: ApplyPolicy::Auto,
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(err, PreviewError::InvalidRequest(_)));
+    assert_eq!(production_count(&store, &actor), before);
+}
+
+#[test]
+fn require_approval_holds_until_a_reviewer_applies() {
+    let proposer = claims("tenant-a", "agent-1");
+    let reviewer = claims("tenant-a", "reviewer-1");
+    let (engine, store) = engine_with_seed(&proposer);
+    let before = production_count(&store, &proposer);
+    let pending = engine
+        .propose(
+            &proposer,
+            ProposeRequest {
+                action_id: "GenerateRepairOrder".into(),
+                target: Some("P0A80".into()),
+                params: json!({"vehicle_vin": "LVIN123"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::RequireApproval,
+            },
+        )
+        .unwrap();
+    assert_eq!(pending.status, ProposalStatus::PendingApproval);
+    assert_eq!(production_count(&store, &proposer), before);
+    let blocked = engine.apply(&proposer, &pending.proposal_id);
+    assert!(matches!(blocked, Err(PreviewError::Conflict(_))));
+    let applied = engine.approve(&reviewer, &pending.proposal_id).unwrap();
+    assert_eq!(applied.status, ProposalStatus::Applied);
+    assert!(production_count(&store, &proposer) > before);
+}
+
+#[test]
+fn reject_drops_the_branch_and_leaves_production_unchanged() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&actor);
+    let before = production_count(&store, &actor);
+    let preview = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "GenerateRepairOrder".into(),
+                target: Some("P0A80".into()),
+                params: json!({"vehicle_vin": "LVIN123"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::PreviewOnly,
+            },
+        )
+        .unwrap();
+    let rejected = engine.reject(&actor, &preview.proposal_id).unwrap();
+    assert_eq!(rejected.status, ProposalStatus::Rejected);
+    assert_eq!(production_count(&store, &actor), before);
+    let branch = graph::list_triples(&store, &preview.branch_graph).unwrap();
+    assert!(branch.is_empty());
+}
+
+#[test]
+fn revert_refuses_when_a_later_change_touched_the_same_object() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&actor);
+    let first = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "UpdateBatterySoh".into(),
+                target: None,
+                params: json!({"battery_id": "BAT-001", "soh": 91})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::Auto,
+            },
+        )
+        .unwrap();
+    engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "UpdateBatterySoh".into(),
+                target: None,
+                params: json!({"battery_id": "BAT-001", "soh": 72})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::Auto,
+            },
+        )
+        .unwrap();
+    let refused = engine.revert(&actor, &first.proposal_id);
+    assert!(matches!(refused, Err(PreviewError::Conflict(_))));
+    let triples = graph::list_triples(&store, &graph::production_graph(&actor).unwrap()).unwrap();
+    assert!(triples.iter().any(|triple| {
+        triple.subject.contains("Battery/BAT-001")
+            && triple.predicate.contains("prop/soh")
+            && triple.object.contains("72")
+    }));
+}
