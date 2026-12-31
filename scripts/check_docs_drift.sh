@@ -97,8 +97,8 @@ for file in files:
 needles = {
     Path("README.md"): ["./scripts/quickstart.sh", "wild-agent-os-core doctor", "wild-agent-os-core --help", "docs/00-quickstart.md", "./scripts/mint_local_token.sh", "build-essential", "libstdc++", "Arch Linux", "WSL", "0.0.0.0:50051", "127.0.0.1:50051"],
     Path("README.zh.md"): ["./scripts/quickstart.sh", "wild-agent-os-core doctor", "wild-agent-os-core --help", "docs/00-quickstart.zh.md", "./scripts/mint_local_token.sh", "build-essential", "libstdc++", "Arch Linux", "WSL", "0.0.0.0:50051", "127.0.0.1:50051"],
-    Path("docs/00-quickstart.md"): ["./scripts/quickstart.sh", "local echo", "./scripts/mint_local_token.sh", "wild-agent-os-core doctor", "Arch Linux", "WSL", "127.0.0.1:50051", "0.0.0.0:50051", "*.jwt", "*.auth.header", "AGENTOS_AUTH_MODE"],
-    Path("docs/00-quickstart.zh.md"): ["./scripts/quickstart.sh", "./scripts/mint_local_token.sh", "wild-agent-os-core doctor", "[local-echo]", "Arch Linux", "WSL", "127.0.0.1:50051", "0.0.0.0:50051", "*.jwt", "*.auth.header", "AGENTOS_AUTH_MODE"],
+    Path("docs/00-quickstart.md"): ["./scripts/quickstart.sh", "local echo", "./scripts/mint_local_token.sh", "wild-agent-os-core doctor", "Arch Linux", "WSL", "127.0.0.1:50051", "0.0.0.0:50051", "*.jwt", "*.auth.header", "AGENTOS_AUTH_MODE", ".JWT", ".AUTH.HEADER"],
+    Path("docs/00-quickstart.zh.md"): ["./scripts/quickstart.sh", "./scripts/mint_local_token.sh", "wild-agent-os-core doctor", "[local-echo]", "Arch Linux", "WSL", "127.0.0.1:50051", "0.0.0.0:50051", "*.jwt", "*.auth.header", "AGENTOS_AUTH_MODE", ".JWT", ".AUTH.HEADER"],
     Path(".env.example"): ["AGENTOS_JWT_SECRET", "./scripts/quickstart.sh", "AGENT_OS_GATEWAY_API_KEY", "AGENT_OS_EMBEDDING_ENABLED"],
     Path("CONTRIBUTING.md"): ["cd wild_agentos", "1.92.0", "make build", "libstdc++", "AGENTOS_JWT_SECRET", "./scripts/mint_local_token.sh"],
     Path("Makefile"): ["quickstart", "doctor", "docs-drift", "mint-token"],

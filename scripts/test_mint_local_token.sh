@@ -63,6 +63,9 @@ if grep -Fq "$SECRET" "$WORK/custom.out"; then
 fi
 git -C "$REPO_ROOT" check-ignore -q -- "$CUSTOM_JWT"
 git -C "$REPO_ROOT" check-ignore -q -- "$CUSTOM_HEADER"
+git -C "$REPO_ROOT" check-ignore -q -- "$REPO_ROOT/reviewer-local-token.JWT"
+git -C "$REPO_ROOT" check-ignore -q -- "$REPO_ROOT/reviewer-local.AUTH.HEADER"
+git -C "$REPO_ROOT" check-ignore -q -- "$REPO_ROOT/AUTH.HEADER"
 if git -C "$REPO_ROOT" check-ignore -q -- "$REPO_ROOT/src/cli.rs"; then
   echo "test_mint_local_token: ignore patterns hid an unrelated source file" >&2
   exit 1

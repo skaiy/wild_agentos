@@ -30,8 +30,12 @@ demo-tenant.jwt
 local-agent.jwt
 auth.header
 # Generated local credentials, including custom --out / --header names.
+# Character classes also match .JWT and .AUTH.HEADER on case-sensitive filesystems.
 *.jwt
 *.auth.header
+*.[jJ][wW][tT]
+*.[aA][uU][tT][hH].[hH][eE][aA][dD][eE][rR]
+[aA][uU][tT][hH].[hH][eE][aA][dD][eE][rR]
 
 # K8s 真实密钥(仅提交 secret.example.yaml)
 deploy/k8s/secret.yaml

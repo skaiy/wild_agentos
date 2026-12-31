@@ -562,28 +562,63 @@ fn check_oidc() -> Check {
     }
 }
 
-/// Strip URL userinfo so doctor never prints a username or password.
+const REDACTED_URL: &str = "(redacted URL)";
+
+/// Strip secrets from a gateway URL before doctor prints it.
+///
+/// Userinfo, query, and fragment are removed. A string that is not an
+/// `http`/`https` URL with a host is not printed verbatim: userinfo is
+/// dropped at the last `@`, and anything that still cannot be shown safely
+/// becomes a fixed placeholder.
 pub fn redact_url_for_display(url: &str) -> String {
-    if let Ok(mut parsed) = reqwest::Url::parse(url) {
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            let _ = parsed.set_username("");
-            let _ = parsed.set_password(None);
-            return parsed.to_string();
+    let trimmed = url.trim();
+    if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+        if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() {
+            return display_http_url(parsed);
         }
-        return url.to_string();
     }
-    redact_unparsed_userinfo(url)
+    redact_unparsed_url(trimmed)
 }
 
-fn redact_unparsed_userinfo(url: &str) -> String {
-    let Some(scheme_end) = url.find("://") else {
-        return url.to_string();
-    };
-    let rest = &url[scheme_end + 3..];
-    let Some(at) = rest.find('@') else {
-        return url.to_string();
-    };
-    format!("{}://{}", &url[..scheme_end], &rest[at + 1..])
+fn display_http_url(mut parsed: reqwest::Url) -> String {
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    parsed.to_string()
+}
+
+fn redact_unparsed_url(url: &str) -> String {
+    let without_query = strip_query_and_fragment(url);
+    if let Some(stripped) = strip_userinfo_at_last_at(without_query) {
+        if stripped.is_empty() || stripped.contains('@') {
+            return REDACTED_URL.to_string();
+        }
+        return stripped;
+    }
+    REDACTED_URL.to_string()
+}
+
+fn strip_query_and_fragment(url: &str) -> &str {
+    let without_fragment = url.split_once('#').map(|(head, _)| head).unwrap_or(url);
+    without_fragment
+        .split_once('?')
+        .map(|(head, _)| head)
+        .unwrap_or(without_fragment)
+}
+
+fn strip_userinfo_at_last_at(url: &str) -> Option<String> {
+    let at = url.rfind('@')?;
+    let rest = url[at + 1..].trim();
+    if rest.is_empty() {
+        return Some(String::new());
+    }
+    if let Some(scheme_end) = url.find("://") {
+        if scheme_end < at {
+            return Some(format!("{}://{rest}", &url[..scheme_end]));
+        }
+    }
+    Some(rest.to_string())
 }
 
 fn port_in_use(addr: SocketAddr) -> bool {
@@ -968,6 +1003,42 @@ mod tests {
         let fallback = redact_url_for_display("https://user:secret-pass@[invalid");
         assert!(!fallback.contains("secret-pass"), "{fallback}");
 
+        let with_query = redact_url_for_display(
+            "https://gateway.example.test/v1?api_key=secret-token&access_token=query-token",
+        );
+        assert!(!with_query.contains("secret-token"), "{with_query}");
+        assert!(!with_query.contains("query-token"), "{with_query}");
+        assert!(!with_query.contains("api_key"), "{with_query}");
+        assert!(!with_query.contains('?'), "{with_query}");
+        assert!(with_query.contains("gateway.example.test"), "{with_query}");
+
+        let with_fragment =
+            redact_url_for_display("https://gateway.example.test/v1#access_token=fragment-token");
+        assert!(!with_fragment.contains("fragment-token"), "{with_fragment}");
+        assert!(!with_fragment.contains('#'), "{with_fragment}");
+        assert!(
+            with_fragment.contains("gateway.example.test"),
+            "{with_fragment}"
+        );
+
+        let password_with_at =
+            redact_url_for_display("https://user:sec@ret-pass@[invalid?api_key=secret-token");
+        assert!(
+            !password_with_at.contains("sec@ret-pass"),
+            "{password_with_at}"
+        );
+        assert!(!password_with_at.contains("ret-pass"), "{password_with_at}");
+        assert!(
+            !password_with_at.contains("secret-token"),
+            "{password_with_at}"
+        );
+        assert!(!password_with_at.contains("user"), "{password_with_at}");
+
+        let no_scheme = redact_url_for_display("alice:secret-pass@gateway.example.test/v1");
+        assert!(!no_scheme.contains("secret-pass"), "{no_scheme}");
+        assert!(!no_scheme.contains("alice"), "{no_scheme}");
+        assert!(no_scheme.contains("gateway.example.test"), "{no_scheme}");
+
         let _guard = crate::api::http::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -977,7 +1048,7 @@ mod tests {
             .collect();
         env::set_var(
             "AGENT_OS_GATEWAY_BASE_URL",
-            "https://alice:secret-pass@gateway.example.test/v1",
+            "https://alice:secret-pass@gateway.example.test/v1?api_key=secret-token#fragment-token",
         );
         env::set_var("AGENT_OS_GATEWAY_API_KEY", "test-gateway-key-not-a-secret");
         let gateway = check_gateway();
@@ -989,6 +1060,14 @@ mod tests {
         assert!(
             !gateway.detail.contains("alice"),
             "doctor gateway detail leaked URL userinfo"
+        );
+        assert!(
+            !gateway.detail.contains("secret-token"),
+            "doctor gateway detail leaked a query token"
+        );
+        assert!(
+            !gateway.detail.contains("fragment-token"),
+            "doctor gateway detail leaked a fragment token"
         );
         assert!(gateway.detail.contains("gateway.example.test"));
         for (name, value) in saved {
