@@ -26,7 +26,7 @@ out of scope here.
 | Interfaces | Polymorphic contracts; object types implement them | Not modeled | `InterfaceType` with `extends` and link constraints; implementers must match properties and links |
 | Action types | Parameters, rules, submission criteria, side effects | Parameters, free-text preconditions, side effects, guardrails | Structured `submission_criteria` checked before invoke, including current-user and object-property conditions; `applies_to` may name an interface |
 | Functions | Executable ontology logic | Declarative `FunctionDef` with an expression string | Unchanged; expressions are still not executed here |
-| Ontology permissions | Resource and instance permissioning | Isolation claims on runtime graphs; type CRUD requires JWT claims | Optional `permissions.view_roles` / `edit_roles` on object and action types; empty lists keep the claims-only contract |
+| Ontology permissions | Resource and instance permissioning | Isolation claims on runtime graphs; type CRUD requires JWT claims | Optional `permissions.view_roles` / `edit_roles` on object and action types; empty lists keep the claims-only contract. `GET /api/v1/ontology/types` requires verified identity and filters by `view_roles` |
 | Pack / schema load | Invalid ontology fails with a field-level error | Example pack checked anchors and SHACL only | Optional `ontology/schema.json` is parsed and validated on pack load, with the file path and JSON line/column on parse failure |
 | Branching / proposals | Ontology branches and proposal review | Not in this line | Left to the branches/proposals work |
 
@@ -104,10 +104,16 @@ When `edit_roles` is set, type upsert, type delete, draft promotion that
 overwrites an existing object type, and action invoke require one of those
 roles or `PLATFORM_ADMIN`. A definition read failure during those checks
 returns HTTP 500. Draft promotion keeps existing `permissions` when the draft
-omits them. `view_roles` is stored and validated and does not take effect.
-`GET /api/v1/ontology/types` is unauthenticated: global type definitions can be
-read without credentials, including role names and criterion comparison values.
-That catalog does not include tenant instance data.
+omits them. When `view_roles` is set, `GET /api/v1/ontology/types` omits that
+object type or action type unless the caller holds one of those roles or
+`PLATFORM_ADMIN`. Empty `view_roles` keep the type visible to any caller with
+verified identity.
+
+`GET /api/v1/ontology/types` requires a verified identity by default.
+Unauthenticated requests receive HTTP 401 and do not receive role names or
+criterion comparison values. The response is the global type catalog and does
+not include tenant instance data. There is no anonymous-read compatibility
+switch for this route.
 
 Ontology type definitions are stored under a globally fixed domain key
 (`ONT_DOMAIN`). The catalog is shared across tenants and is not partitioned
@@ -140,14 +146,18 @@ file so the new model is visible in CI.
   `interfaces`, and `structs`. Older clients that ignore unknown fields keep
   working.
 - Stored meta snapshots without the new domain predicates load as empty lists.
+- **Migration:** `GET /api/v1/ontology/types` previously answered without
+  credentials and returned every type, including role names and criterion
+  comparison values. Callers must now send a verified identity. Types whose
+  `view_roles` do not include the caller are omitted from the catalog.
+  There is no environment switch that restores anonymous reads of this route.
 
 ## Remaining gaps
 
 - Functions are still declarations; there is no isolated function runtime.
 - Ontology permissions are type-level role lists, not Foundry-style project
-  roles, markings, or instance ACLs. `GET /api/v1/ontology/types` does not
-  filter by `view_roles` and remains unauthenticated. Runtime data access
-  continues to use verified isolation claims.
+  roles, markings, or instance ACLs. Runtime data access continues to use
+  verified isolation claims.
 - Interface-targeted actions resolve one concrete implementer per invoke; they
   do not yet fan out across every implementer.
 - Current-user groups are modeled as roles on the verified identity, not as a

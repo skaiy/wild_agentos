@@ -25,7 +25,7 @@
 | 接口 | 多态契约，对象类型实现接口 | 未建模 | `InterfaceType` 支持 `extends` 与链接约束；实现方必须匹配属性与链接 |
 | 动作类型 | 参数、规则、提交条件、副作用 | 参数、自由文本前置条件、副作用、护栏 | 结构化 `submission_criteria`，调用前校验，含当前用户与对象属性条件；`applies_to` 可以指向接口 |
 | 函数 | 可执行的本体逻辑 | 带表达式字符串的声明式 `FunctionDef` | 不变；本里程碑仍不执行表达式 |
-| 本体权限 | 资源与实例权限 | 运行时图使用隔离 claims；类型 CRUD 需要 JWT claims | 对象类型与动作类型可选 `permissions.view_roles` / `edit_roles`；空列表保持仅 claims 契约 |
+| 本体权限 | 资源与实例权限 | 运行时图使用隔离 claims；类型 CRUD 需要 JWT claims | 对象类型与动作类型可选 `permissions.view_roles` / `edit_roles`；空列表保持仅 claims 契约。`GET /api/v1/ontology/types` 需要已验证身份，并按 `view_roles` 过滤 |
 | 包 / schema 加载 | 非法本体以字段级错误失败 | 示例包只检查锚点与 SHACL | 包加载时可选解析并校验 `ontology/schema.json`；解析失败给出文件路径与 JSON 行列 |
 | 分支 / 提案 | 本体分支与提案评审 | 本线不做 | 留给分支/提案工作 |
 
@@ -90,9 +90,13 @@
 空列表保持原先仅 claims 的契约。设置了 `edit_roles` 时，类型 upsert、类型删除、
 覆盖已有对象类型的草稿提升，以及动作 invoke 需要其中之一或 `PLATFORM_ADMIN`。
 这些检查若读定义失败则返回 HTTP 500。草稿提升在草稿省略 `permissions` 时保留
-已有权限。`view_roles` 会被存储并校验，目前不生效。
-`GET /api/v1/ontology/types` 不鉴权：全局类型定义可被未认证读取，包含角色名和
-条件比较值，不含租户实例数据。
+已有权限。设置了 `view_roles` 时，`GET /api/v1/ontology/types` 会省略该对象类型
+或动作类型，除非调用方持有其中之一或 `PLATFORM_ADMIN`。空的 `view_roles` 仍对
+任何已验证身份可见。
+
+`GET /api/v1/ontology/types` 默认要求已验证身份。未认证请求返回 HTTP 401，不会
+拿到角色名或条件比较值。响应是全局类型目录，不含租户实例数据。该路由没有匿名
+只读兼容开关。
 
 本体类型定义存放在全局固定的 domain 键（`ONT_DOMAIN`）下。该目录在租户之间
 共享，不按租户分开。运行时实例数据仍在租户 claims 图上。
@@ -117,13 +121,15 @@ EV 维修示例包新增 `ontology/schema.json` 与 `package.ontology_schema`。
 - `GET /api/v1/ontology/types` 新增 `value_types`、`shared_properties`、
   `interfaces`、`structs`。忽略未知字段的旧客户端仍可工作。
 - 缺少新 domain 谓词的已存 meta 快照按空列表加载。
+- **迁移：** `GET /api/v1/ontology/types` 原先无需凭据即可返回全部类型，包括
+  角色名和条件比较值。调用方现在必须携带已验证身份。`view_roles` 不包含调用方
+  的类型会从目录中省略。没有环境开关可以恢复该路由的匿名读取。
 
 ## 剩余差距
 
 - 函数仍是声明，没有隔离的函数运行时。
 - 本体权限是类型级角色列表，还不是 Foundry 风格的项目角色、标记或实例 ACL。
-  `GET /api/v1/ontology/types` 不按 `view_roles` 过滤，并且仍不鉴权。运行时数据
-  访问继续使用已验证的隔离 claims。
+  运行时数据访问继续使用已验证的隔离 claims。
 - 以接口为目标的动作每次 invoke 解析一个具体实现方，尚不会对全部实现方扇出。
 - 当前用户组按已验证身份上的角色建模，没有独立的用户组目录。
 - 本体分支与提案不在本文实现范围内。
