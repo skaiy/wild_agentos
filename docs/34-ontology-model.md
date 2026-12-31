@@ -107,7 +107,10 @@ returns HTTP 500. Draft promotion keeps existing `permissions` when the draft
 omits them. When `view_roles` is set, `GET /api/v1/ontology/types` omits that
 object type or action type unless the caller holds one of those roles or
 `PLATFORM_ADMIN`. Empty `view_roles` keep the type visible to any caller with
-verified identity.
+verified identity. A hidden object type id is also omitted from link
+`source`/`target`, function `applies_to`, interface link `target`, and any
+remaining action `applies_to` or side-effect `target_object_type`. A link,
+function, or action that would otherwise name a hidden object type is omitted.
 
 `GET /api/v1/ontology/types` requires a verified identity by default.
 Unauthenticated requests receive HTTP 401 and do not receive role names or

@@ -6,7 +6,9 @@
 
 - `GET /api/v1/ontology/types` now requires a verified identity by default and
   omits object types and action types whose `view_roles` do not include the
-  caller. Unauthenticated requests no longer receive role names or criterion
+  caller. Hidden object type ids are also omitted from link endpoints, function
+  and action `applies_to`, interface link targets, and action side-effect
+  targets. Unauthenticated requests no longer receive role names or criterion
   comparison values. There is no anonymous-read compatibility switch for this
   route. Callers that previously read the catalog without credentials must send
   a verified token.

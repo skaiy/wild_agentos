@@ -394,11 +394,7 @@ pub(crate) async fn ontology_types_handler(
         store.load_definition("ev-repair").ok()
     })()
     .unwrap_or_else(crate::knowledge_graph::ontology_layer::ev_repair_ontology);
-    let admin = crate::api::http::iam::PLATFORM_ADMIN_ROLE;
-    ont.object_types
-        .retain(|item| item.permissions.allows_view(&identity.roles, admin));
-    ont.action_types
-        .retain(|item| item.permissions.allows_view(&identity.roles, admin));
+    filter_ontology_types_for_view(&mut ont, &identity.roles);
     Json(json!({
         "domain": ont.domain,
         "counts": {
@@ -421,6 +417,43 @@ pub(crate) async fn ontology_types_handler(
         "structs": ont.structs,
     }))
     .into_response()
+}
+
+fn filter_ontology_types_for_view(
+    ont: &mut crate::knowledge_graph::ontology_layer::OntologyDefinition,
+    roles: &[String],
+) {
+    let admin = crate::api::http::iam::PLATFORM_ADMIN_ROLE;
+    ont.object_types
+        .retain(|item| item.permissions.allows_view(roles, admin));
+    ont.action_types
+        .retain(|item| item.permissions.allows_view(roles, admin));
+    let visible_objects: std::collections::HashSet<String> = ont
+        .object_types
+        .iter()
+        .map(|item| item.id.clone())
+        .collect();
+    let visible_interfaces: std::collections::HashSet<String> =
+        ont.interfaces.iter().map(|item| item.id.clone()).collect();
+    let reference_visible =
+        |id: &str| visible_objects.contains(id) || visible_interfaces.contains(id);
+    ont.link_types.retain(|link| {
+        visible_objects.contains(&link.source) && visible_objects.contains(&link.target)
+    });
+    ont.functions
+        .retain(|func| reference_visible(&func.applies_to));
+    ont.action_types.retain(|action| {
+        reference_visible(&action.applies_to)
+            && action
+                .side_effects
+                .iter()
+                .all(|effect| reference_visible(&effect.target_object_type))
+    });
+    for interface in &mut ont.interfaces {
+        interface
+            .links
+            .retain(|link| reference_visible(&link.target));
+    }
 }
 
 /// GET /api/v1/ontology/guardrails — 返回当前 claims 已认证调用方可读取的域默认护栏。
@@ -5956,6 +5989,281 @@ mod ontology_crud_tests {
                 .iter()
                 .any(|item| item["id"] == "ReaderOnlyAction"),
             "caller with a matching view_roles entry must see the restricted action type"
+        );
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn ontology_types_hides_restricted_object_ids_in_references() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("agentos_typesrefs_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+        let state = make_state(&tmp);
+        let editor = jwt_with_roles(vec!["editor".to_string()]);
+        let claims_only = test_jwt("tenant-a");
+        let reader = jwt_with_roles(vec!["reader".to_string()]);
+        let app = Router::new()
+            .route("/api/v1/ontology/types", get(ontology_types_handler))
+            .route(
+                "/api/v1/ontology/object-types",
+                post(upsert_object_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/link-types",
+                post(upsert_link_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/action-types",
+                post(upsert_action_type_handler),
+            )
+            .route(
+                "/api/v1/ontology/function-defs",
+                post(upsert_function_def_handler),
+            )
+            .with_state(state.clone());
+
+        let post_as = |token: &str, uri: &str, body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        let created_object = app
+            .clone()
+            .oneshot(post_as(
+                &editor,
+                "/api/v1/ontology/object-types",
+                json!({
+                    "id": "HiddenRefAsset",
+                    "iri": "https://agentos.ontology/ev/HiddenRefAsset",
+                    "label": "Hidden ref asset",
+                    "description": "view_roles reference fixture",
+                    "icon": "Box",
+                    "color": "blue",
+                    "primary_key": "asset_id",
+                    "title_property": "asset_id",
+                    "properties": [
+                        { "name": "asset_id", "label": "Asset id", "prop_type": "string", "required": true }
+                    ],
+                    "permissions": { "view_roles": ["reader"], "edit_roles": ["editor"] }
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created_object.status(), StatusCode::OK);
+
+        let created_link = app
+            .clone()
+            .oneshot(post_as(
+                &editor,
+                "/api/v1/ontology/link-types",
+                json!({
+                    "id": "HiddenRefLink",
+                    "iri": "https://agentos.ontology/ev/HiddenRefLink",
+                    "label": "Hidden ref link",
+                    "description": "points at a restricted object type",
+                    "source": "FaultCode",
+                    "target": "HiddenRefAsset",
+                    "cardinality": "many_to_one"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created_link.status(), StatusCode::OK);
+
+        let created_function = app
+            .clone()
+            .oneshot(post_as(
+                &editor,
+                "/api/v1/ontology/function-defs",
+                json!({
+                    "id": "HiddenRefFn",
+                    "label": "Hidden ref function",
+                    "description": "applies to a restricted object type",
+                    "applies_to": "HiddenRefAsset",
+                    "returns": "string",
+                    "expression": "asset_id"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created_function.status(), StatusCode::OK);
+
+        let created_action = app
+            .clone()
+            .oneshot(post_as(
+                &editor,
+                "/api/v1/ontology/action-types",
+                json!({
+                    "id": "VisibleOnHidden",
+                    "iri": "https://agentos.ontology/ev/action/VisibleOnHidden",
+                    "label": "Visible on hidden",
+                    "description": "action is visible but applies_to is restricted",
+                    "applies_to": "HiddenRefAsset",
+                    "parameters": [],
+                    "preconditions": [],
+                    "side_effects": [],
+                    "icon": "Zap"
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created_action.status(), StatusCode::OK);
+
+        let store = crate::knowledge_graph::ontology_store::OntologyStore::with_shared_store(
+            state.kg_store.clone(),
+        )
+        .unwrap();
+        store.ensure_seeded("ev-repair").unwrap();
+        let mut def = store.load_definition("ev-repair").unwrap();
+        def.interfaces
+            .push(crate::knowledge_graph::ontology_schema::InterfaceType {
+                id: "HiddenRefContract".into(),
+                iri: "https://agentos.ontology/ev/interface/HiddenRefContract".into(),
+                label: "Hidden ref contract".into(),
+                description: "interface link fixture".into(),
+                properties: vec![],
+                shared_properties: vec![],
+                extends: vec![],
+                links: vec![crate::knowledge_graph::ontology_schema::InterfaceLink {
+                    id: "hiddenRef".into(),
+                    target: "HiddenRefAsset".into(),
+                    cardinality: crate::knowledge_graph::ontology_layer::Cardinality::ManyToOne,
+                }],
+            });
+        store.write_definition(&def).unwrap();
+
+        let get_types = |token: &str| {
+            axum::http::Request::builder()
+                .uri("/api/v1/ontology/types")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+
+        let denied = app.clone().oneshot(get_types(&claims_only)).await.unwrap();
+        assert_eq!(denied.status(), StatusCode::OK);
+        let denied_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(denied.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let denied_text = denied_body.to_string();
+        assert!(
+            !denied_text.contains("HiddenRefAsset"),
+            "restricted object type id must not leak through catalog references, got: {denied_body}"
+        );
+        assert!(
+            denied_body["link_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != "HiddenRefLink"),
+            "link whose target is a hidden object type must be omitted"
+        );
+        assert!(
+            denied_body["functions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != "HiddenRefFn"),
+            "function whose applies_to is a hidden object type must be omitted"
+        );
+        assert!(
+            denied_body["action_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != "VisibleOnHidden"),
+            "visible action whose applies_to is a hidden object type must be omitted"
+        );
+        let hidden_contract_links = denied_body["interfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "HiddenRefContract")
+            .and_then(|item| item["links"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            hidden_contract_links
+                .iter()
+                .all(|item| item["target"] != "HiddenRefAsset"),
+            "interface link target must not name a hidden object type"
+        );
+        assert_eq!(
+            denied_body["counts"]["link_types"],
+            denied_body["link_types"].as_array().unwrap().len()
+        );
+        assert_eq!(
+            denied_body["counts"]["functions"],
+            denied_body["functions"].as_array().unwrap().len()
+        );
+        assert_eq!(
+            denied_body["counts"]["action_types"],
+            denied_body["action_types"].as_array().unwrap().len()
+        );
+
+        let allowed = app.oneshot(get_types(&reader)).await.unwrap();
+        assert_eq!(allowed.status(), StatusCode::OK);
+        let allowed_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(allowed.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            allowed_body["object_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "HiddenRefAsset"),
+            "reader must see the restricted object type"
+        );
+        assert!(
+            allowed_body["link_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "HiddenRefLink" && item["target"] == "HiddenRefAsset"),
+            "reader must see the link that targets the restricted object type"
+        );
+        assert!(
+            allowed_body["functions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "HiddenRefFn" && item["applies_to"] == "HiddenRefAsset"),
+            "reader must see the function that applies to the restricted object type"
+        );
+        assert!(
+            allowed_body["action_types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "VisibleOnHidden"
+                    && item["applies_to"] == "HiddenRefAsset"),
+            "reader must see the action that applies to the restricted object type"
+        );
+        assert!(
+            allowed_body["interfaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == "HiddenRefContract")
+                .and_then(|item| item["links"].as_array())
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "hiddenRef" && item["target"] == "HiddenRefAsset"),
+            "reader must see the interface link that targets the restricted object type"
         );
 
         std::env::remove_var("AGENTOS_DATA_DIR");

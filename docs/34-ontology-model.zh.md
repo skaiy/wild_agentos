@@ -92,7 +92,9 @@
 这些检查若读定义失败则返回 HTTP 500。草稿提升在草稿省略 `permissions` 时保留
 已有权限。设置了 `view_roles` 时，`GET /api/v1/ontology/types` 会省略该对象类型
 或动作类型，除非调用方持有其中之一或 `PLATFORM_ADMIN`。空的 `view_roles` 仍对
-任何已验证身份可见。
+任何已验证身份可见。被隐藏的对象类型 id 也不会出现在链接的 `source`/`target`、
+函数的 `applies_to`、接口链接的 `target`，以及仍可见动作的 `applies_to` 或
+side-effect `target_object_type`。会点名隐藏对象类型的链接、函数或动作会被省略。
 
 `GET /api/v1/ontology/types` 默认要求已验证身份。未认证请求返回 HTTP 401，不会
 拿到角色名或条件比较值。响应是全局类型目录，不含租户实例数据。该路由没有匿名

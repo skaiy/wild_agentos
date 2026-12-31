@@ -135,7 +135,7 @@ impl OntologyStore {
 
     /// 把一份完整本体定义写入元命名图（domain 标记 + 四类元素）。
     /// 用于 seed；后续 CRUD 复用 `encode_element` 做单记录 upsert。
-    fn write_definition(&self, def: &OntologyDefinition) -> Result<(), String> {
+    pub(crate) fn write_definition(&self, def: &OntologyDefinition) -> Result<(), String> {
         let report = crate::knowledge_graph::ontology_schema::validate_ontology(def);
         if !report.valid {
             return Err(report.error_message());
