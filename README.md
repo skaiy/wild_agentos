@@ -273,6 +273,7 @@ production HS256 configuration.
   and claims-scoped query of client login, session, upload, and review events
 - [Outbound A2A adapter](docs/19-a2a-outbound.md)
 - [Private-deployment benchmark](docs/19-private-deploy-benchmark.md)
+- [Performance and cost benchmarks](docs/38-performance.md)
 - [Design detail](docs/13-DESIGN_DETAIL.md)
 
 ## Contributing

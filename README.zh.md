@@ -234,6 +234,7 @@ configuration。
   Admin 与内核 API 的当前覆盖范围及访问边界
 - [Outbound A2A adapter](docs/19-a2a-outbound.md)
 - [Private-deployment benchmark](docs/19-private-deploy-benchmark.md)
+- [性能与成本基准](docs/38-performance.zh.md)
 - [设计细节](docs/13-DESIGN_DETAIL.zh.md)
 
 ## 参与贡献
