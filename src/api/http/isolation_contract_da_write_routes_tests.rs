@@ -28,11 +28,26 @@ use crate::tools::prompt_registry::PromptVersion;
 const SECRET: &str = "test-hs256-secret-at-least-32-bytes-long";
 
 fn env(dir: &std::path::Path, strict: bool) -> EnvGuard {
+    let key_path = dir.join("test-skill-publisher.key");
+    {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine};
+        use ed25519_dalek::SigningKey;
+        let signing_key = SigningKey::from_bytes(&[42u8; 32]);
+        std::fs::write(
+            &key_path,
+            format!("{}\n", B64.encode(signing_key.to_bytes())),
+        )
+        .unwrap();
+    }
     let mut vars = vec![
         ("AGENTOS_AUTH_MODE", "hs256".to_string()),
         ("AGENTOS_JWT_SECRET", SECRET.to_string()),
         ("AGENTOS_DATA_DIR", dir.to_string_lossy().into_owned()),
         (PLATFORM_ADMIN_TENANT_ENV, "platform".to_string()),
+        (
+            "AGENTOS_SKILL_SIGNING_KEY_FILE",
+            key_path.to_string_lossy().into_owned(),
+        ),
     ];
     if strict {
         vars.push(("AGENTOS_AUTH_STRICT", "true".to_string()));

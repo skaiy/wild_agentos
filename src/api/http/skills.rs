@@ -700,9 +700,16 @@ pub(crate) async fn list_skills_handler(State(state): State<Arc<AppState>>) -> i
         .iter()
         .map(|s| {
             let status = state.core.skills.verify_skill_signature(s);
+            let (publication, published) = state.core.skills.publication_status(s);
             let mut v = serde_json::to_value(s).unwrap_or(Value::Null);
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("signature_status".into(), json!(status.as_str()));
+                obj.insert("publication_status".into(), json!(publication));
+                obj.insert("published".into(), json!(published));
+                obj.insert(
+                    "runtime_access".into(),
+                    json!(if published { "allowed" } else { "restricted" }),
+                );
             }
             v
         })
@@ -825,13 +832,14 @@ pub(crate) async fn skill_manifest_handler(
 pub(crate) async fn register_skill_handler(
     State(state): State<Arc<AppState>>,
     identity: UserIdentity,
-    Json(skill): Json<SkillMeta>,
+    Json(mut skill): Json<SkillMeta>,
 ) -> impl IntoResponse {
     // #302: the SkillRegistry and the persisted user skills are process-global
     // (no tenant/project scope), so writes need a platform administrator.
     if let Err(e) = identity.require_platform_admin("skill registry writes") {
         return e.into_response();
     }
+    state.core.skills.prepare_admission_signature(&mut skill);
     if skill.skill_iri.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -1383,7 +1391,7 @@ pub(crate) async fn import_git_skill_handler(
             .into_response();
     }
 
-    let skill = SkillMeta {
+    let mut skill = SkillMeta {
         skill_iri: skill_iri.clone(),
         name: name.clone(),
         description,
@@ -1394,12 +1402,19 @@ pub(crate) async fn import_git_skill_handler(
         input_schema: serde_json::Value::Object(Default::default()),
         output_schema: serde_json::Value::Object(Default::default()),
         compiled_template: String::new(),
-        signature: None,
-        signature_algorithm: None,
+        signature: yaml_fields
+            .get("signature")
+            .cloned()
+            .or_else(|| yaml_fields.get("package.signature").cloned()),
+        signature_algorithm: yaml_fields
+            .get("signature_algorithm")
+            .cloned()
+            .or_else(|| Some("ed25519".into())),
         input_mapping: HashMap::new(),
         output_mapping: HashMap::new(),
         skill_types,
     };
+    state.core.skills.prepare_admission_signature(&mut skill);
 
     // 走技能准入流水线（Git 来源）：Security/Test 阶段会对克隆目录做敏感扫描与示例夹具校验，
     // 因此流水线必须在 cleanup 清理克隆目录之前执行。
@@ -1588,7 +1603,7 @@ pub(crate) async fn pipeline_rerun_handler(
             return super::config::catalog_store_failure("skills", &error).into_response();
         }
     };
-    let skill = match skills.into_iter().find(|s| s.skill_iri == req.skill_iri) {
+    let mut skill = match skills.into_iter().find(|s| s.skill_iri == req.skill_iri) {
         Some(s) => s,
         None => {
             return (
@@ -1600,6 +1615,7 @@ pub(crate) async fn pipeline_rerun_handler(
                 .into_response();
         }
     };
+    state.core.skills.prepare_admission_signature(&mut skill);
 
     use crate::tools::skill_pipeline::{run_pipeline, PipelineContext, PipelineSource};
     let mut ctx = PipelineContext::local(PipelineSource::Rerun, identity.user_id.clone());
@@ -1708,6 +1724,17 @@ mod tests {
         })
     }
 
+    fn signed_skill_json(
+        registry: &crate::tools::skill_registry::SkillRegistry,
+        mut body: Value,
+    ) -> Value {
+        let mut skill: SkillMeta = serde_json::from_value(body.clone()).unwrap();
+        crate::tools::skill_registry::SkillRegistry::sign_skill_for_test(registry, &mut skill);
+        body["signature"] = serde_json::json!(skill.signature);
+        body["signature_algorithm"] = serde_json::json!("ed25519");
+        body
+    }
+
     fn sample_skill() -> SkillMeta {
         SkillMeta {
             skill_iri: "skill://test/hello".into(),
@@ -1736,7 +1763,8 @@ mod tests {
         std::env::set_var("AGENTOS_DATA_DIR", &tmp);
 
         let registry = crate::tools::skill_registry::SkillRegistry::new();
-        let skill = sample_skill();
+        let mut skill = sample_skill();
+        crate::tools::skill_registry::SkillRegistry::sign_skill_for_test(&registry, &mut skill);
         let mut ctx = crate::tools::skill_pipeline::PipelineContext {
             source: crate::tools::skill_pipeline::PipelineSource::Git,
             triggered_by: "tester".into(),
@@ -2704,16 +2732,19 @@ version: \"2.0.0\"\n\
                 "/api/v1/skills/pipeline-runs",
                 get(list_pipeline_runs_handler),
             )
-            .with_state(state);
+            .with_state(state.clone());
 
         let _auth = platform_admin_env();
         let ident = platform_admin_bearer();
-        let skill = serde_json::json!({
+        let skill = signed_skill_json(
+            &state.core.skills,
+            serde_json::json!({
             "skill_iri": "skill://platform/ok", "name": "合法技能", "description": "有效",
             "version": "1.0.0", "category": "test", "security_level": "standard",
             "allowed_roles": ["DA"], "input_schema": {"type": "object"},
             "output_schema": {"type": "object"}, "compiled_template": "{{x}}"
-        });
+            }),
+        );
         let (st, body) = post_json(&router, "/api/v1/skills", skill, Some(&ident)).await;
         assert_eq!(st, StatusCode::CREATED, "合法技能应 201，body={body}");
         assert_eq!(body["gate_passed"], true);
@@ -2742,6 +2773,46 @@ version: \"2.0.0\"\n\
         assert!(listed["runs"][0].get("publisher_tenant_id").is_none());
         assert!(listed["runs"][0].get("publisher_project_id").is_none());
         assert_eq!(body["pipeline_run"]["publisher_tenant_id"], "platform");
+
+        std::env::remove_var("AGENTOS_DATA_DIR");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// Unsigned skills cannot pass admission or publish.
+    #[tokio::test]
+    async fn test_pipeline_manual_register_unsigned_422() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("pipeline_unsigned_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("AGENTOS_DATA_DIR", &tmp);
+
+        let state = make_state(&tmp);
+        let router = Router::new()
+            .route("/api/v1/skills", post(register_skill_handler))
+            .with_state(state.clone());
+
+        let _auth = platform_admin_env();
+        let ident = platform_admin_bearer();
+        let skill = serde_json::json!({
+            "skill_iri": "skill://platform/unsigned", "name": "unsigned", "description": "no signature",
+            "version": "1.0.0", "category": "test", "security_level": "standard",
+            "allowed_roles": ["DA"], "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"}, "compiled_template": "{{x}}"
+        });
+        let (st, body) = post_json(&router, "/api/v1/skills", skill, Some(&ident)).await;
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsigned skill should 422, body={body}"
+        );
+        assert_eq!(body["gate_passed"], false);
+        assert_eq!(body["published"], false);
+        assert_eq!(body["signature_status"], "unsigned");
+        assert!(state
+            .core
+            .skills
+            .get_skill("skill://platform/unsigned")
+            .is_none());
 
         std::env::remove_var("AGENTOS_DATA_DIR");
         let _ = std::fs::remove_dir_all(tmp);
@@ -2828,16 +2899,19 @@ version: \"2.0.0\"\n\
                 "/api/v1/skills/pipeline-runs",
                 get(list_pipeline_runs_handler),
             )
-            .with_state(state);
+            .with_state(state.clone());
 
         let _auth = platform_admin_env();
         let ident = platform_admin_bearer();
-        let skill = serde_json::json!({
+        let skill = signed_skill_json(
+            &state.core.skills,
+            serde_json::json!({
             "skill_iri": "skill://platform/rerun", "name": "可重跑技能", "description": "有效",
             "version": "1.0.0", "category": "test", "security_level": "standard",
             "allowed_roles": ["DA"], "input_schema": {"type": "object"},
             "output_schema": {"type": "object"}, "compiled_template": "{{x}}"
-        });
+            }),
+        );
         let (st, _) = post_json(&router, "/api/v1/skills", skill, Some(&ident)).await;
         assert_eq!(st, StatusCode::CREATED);
 

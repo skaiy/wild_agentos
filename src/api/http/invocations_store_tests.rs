@@ -25,6 +25,7 @@ fn new_invocation() -> NewInvocation {
             ..InvocationRequest::default()
         },
         agent_definition: None,
+        resolution_manifest: None,
         task_iri: None,
         idempotency: None,
     }
@@ -281,6 +282,7 @@ fn invocations_lifecycle_audit_events_are_capped() {
         revision: 1,
         request: InvocationRequest::default(),
         agent_definition: None,
+        resolution_manifest: None,
         task_iri: None,
         result: None,
         error: None,

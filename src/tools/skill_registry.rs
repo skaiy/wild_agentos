@@ -143,6 +143,7 @@ impl SkillRegistry {
             trusted_keys: RwLock::new(Vec::new()),
         };
 
+        registry.load_kernel_trust_root();
         registry.load_default_skills();
         registry
     }
@@ -156,8 +157,48 @@ impl SkillRegistry {
             trusted_keys: RwLock::new(Vec::new()),
         };
 
+        registry.load_kernel_trust_root();
         registry.load_default_skills();
         registry
+    }
+
+    /// Load the committed kernel public key and any local extra publisher keys.
+    fn load_kernel_trust_root(&self) {
+        self.add_trusted_key(crate::tools::default_skill_trust::KERNEL_SKILL_TRUST_ROOT_PUB);
+        if let Ok(extra) = std::env::var("AGENTOS_SKILL_TRUSTED_KEYS") {
+            for key in extra.split(',') {
+                self.add_trusted_key(key.trim());
+            }
+        }
+        if let Ok(path) = std::env::var("AGENTOS_SKILL_TRUSTED_KEYS_FILE") {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                for line in text.lines() {
+                    let key = line.trim();
+                    if !key.is_empty() && !key.starts_with('#') {
+                        self.add_trusted_key(key);
+                    }
+                }
+            }
+        }
+        if let Some(public) = local_publisher_public_key() {
+            self.add_trusted_key(public);
+        }
+    }
+
+    /// Sign an unsigned skill with the local publisher key when one is configured.
+    /// The private key is read from `AGENTOS_SKILL_SIGNING_KEY_FILE` and is never
+    /// stored on the skill or written to logs.
+    pub fn prepare_admission_signature(&self, skill: &mut SkillMeta) {
+        if skill
+            .signature
+            .as_deref()
+            .map(str::is_empty)
+            .unwrap_or(true)
+        {
+            if let Some(private) = local_publisher_private_key() {
+                let _ = Self::sign_skill(skill, &private);
+            }
+        }
     }
 
     /// 追加一个受信发布者公钥（标准 base64 编码的 Ed25519 公钥，32 字节）。
@@ -224,9 +265,22 @@ impl SkillRegistry {
 
     fn load_default_skills(&self) {
         info!("Loading default skills");
-        for skill in Self::default_skills() {
+        for mut skill in Self::default_skills() {
+            if let Some((_, signature)) =
+                crate::tools::default_skill_trust::DEFAULT_SKILL_SIGNATURES
+                    .iter()
+                    .find(|(iri, _)| *iri == skill.skill_iri)
+            {
+                skill.signature = Some((*signature).to_string());
+                skill.signature_algorithm = Some("ed25519".into());
+            }
             self.register_skill(skill);
         }
+    }
+
+    /// Built-in skills before signatures are attached. Used by the signer CLI.
+    pub fn unsigned_default_skills() -> Vec<SkillMeta> {
+        Self::default_skills()
     }
 
     fn default_skills() -> Vec<SkillMeta> {
@@ -985,16 +1039,54 @@ impl SkillRegistry {
             .and_then(|c| c.full.as_ref().map(|f| f.compiled_template.clone()))
     }
 
-    /// 准入校验：技能不存在返回 false；携带签名但验证失败返回 false；
-    /// 未签名或已验证通过的技能返回 true（是否强制签名由上层安全策略决定）。
+    /// Runtime admission: only a skill whose Ed25519 signature verifies
+    /// against a trusted publisher key may execute.
     pub fn check_signature(&self, skill_iri: &str) -> bool {
         match self.get_skill(skill_iri) {
-            Some(skill) => !matches!(
-                self.verify_skill_signature(&skill),
-                SignatureStatus::Invalid
-            ),
+            Some(skill) => self.verify_skill_signature(&skill) == SignatureStatus::Verified,
             None => false,
         }
+    }
+
+    /// Listing status: verified skills are published; everything else is restricted.
+    pub fn publication_status(&self, skill: &SkillMeta) -> (&'static str, bool) {
+        match self.verify_skill_signature(skill) {
+            SignatureStatus::Verified => ("published", true),
+            SignatureStatus::Unsigned => ("restricted", false),
+            SignatureStatus::NoTrustAnchor => ("restricted", false),
+            SignatureStatus::Invalid => ("rejected", false),
+        }
+    }
+
+    /// Sign `skill` with a local publisher key. The private key never leaves
+    /// the caller; only the signature is stored on the skill.
+    pub fn sign_skill(skill: &mut SkillMeta, private_key_b64: &str) -> Result<String, String> {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine};
+        use ed25519_dalek::{Signer, SigningKey};
+        let bytes = B64
+            .decode(private_key_b64.trim())
+            .map_err(|e| format!("private key is not valid base64: {e}"))?;
+        let seed: [u8; 32] = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| "private key must be 32 bytes".to_string())?;
+        let signing_key = SigningKey::from_bytes(&seed);
+        let payload = Self::signing_payload(skill);
+        let signature = B64.encode(signing_key.sign(payload.as_bytes()).to_bytes());
+        skill.signature = Some(signature.clone());
+        skill.signature_algorithm = Some("ed25519".into());
+        Ok(signature)
+    }
+
+    /// Test helper: trust a deterministic publisher key and sign `skill`.
+    #[cfg(test)]
+    pub fn sign_skill_for_test(registry: &SkillRegistry, skill: &mut SkillMeta) {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine};
+        use ed25519_dalek::SigningKey;
+        let signing_key = SigningKey::from_bytes(&[42u8; 32]);
+        registry.add_trusted_key(B64.encode(signing_key.verifying_key().to_bytes()));
+        let private = B64.encode(signing_key.to_bytes());
+        Self::sign_skill(skill, &private).expect("test skill signs");
     }
 
     /// Sync all registered skills to the `system:skills` named graph in oxigraph.
@@ -1225,6 +1317,22 @@ impl Default for SkillRegistry {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn local_publisher_private_key() -> Option<String> {
+    let path = std::env::var("AGENTOS_SKILL_SIGNING_KEY_FILE").ok()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let key = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(key.to_string())
+}
+
+fn local_publisher_public_key() -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use ed25519_dalek::SigningKey;
+    let private = local_publisher_private_key()?;
+    let bytes = B64.decode(private.trim()).ok()?;
+    let seed: [u8; 32] = bytes.as_slice().try_into().ok()?;
+    Some(B64.encode(SigningKey::from_bytes(&seed).verifying_key().to_bytes()))
 }
 
 #[cfg(test)]
@@ -1560,11 +1668,53 @@ mod tests {
     #[test]
     fn test_signature_no_trust_anchor() {
         let registry = SkillRegistry::new();
+        registry.set_trusted_keys(Vec::new());
         let skill = sample_skill(Some("AA==".to_string()));
         assert_eq!(
             registry.verify_skill_signature(&skill),
             SignatureStatus::NoTrustAnchor
         );
+    }
+
+    #[test]
+    fn default_skills_are_signed_and_published() {
+        let registry = SkillRegistry::new();
+        assert!(registry.trusted_key_count() >= 1);
+        let skills = registry.list_all_skills();
+        let defaults: Vec<_> = skills
+            .iter()
+            .filter(|skill| skill.skill_iri.starts_with("iri://skills/"))
+            .collect();
+        assert_eq!(defaults.len(), 8);
+        for skill in defaults {
+            assert_eq!(
+                registry.verify_skill_signature(skill),
+                SignatureStatus::Verified,
+                "{}",
+                skill.skill_iri
+            );
+            assert!(registry.check_signature(&skill.skill_iri));
+            let (publication, published) = registry.publication_status(skill);
+            assert_eq!(publication, "published");
+            assert!(published);
+        }
+    }
+
+    #[test]
+    fn unsigned_skill_is_restricted_at_runtime() {
+        let registry = SkillRegistry::new();
+        let mut skill = sample_skill(None);
+        skill.skill_iri = "skill://test/unsigned".into();
+        skill.signature_algorithm = None;
+        registry.register_skill(skill.clone());
+        assert_eq!(
+            registry.verify_skill_signature(&skill),
+            SignatureStatus::Unsigned
+        );
+        assert!(!registry.check_signature(&skill.skill_iri));
+        let (publication, published) = registry.publication_status(&skill);
+        assert_eq!(publication, "restricted");
+        assert!(!published);
     }
 
     #[test]

@@ -27,6 +27,9 @@ logs/
 .env.local
 .env.*.local
 demo-tenant.jwt
+data/skill-trust/
+*.skill-private.key
+skill-trust/*.key
 
 # K8s 真实密钥(仅提交 secret.example.yaml)
 deploy/k8s/secret.yaml

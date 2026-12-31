@@ -615,6 +615,7 @@ fn registered(fingerprint: &str) -> NewInvocation {
             ..InvocationRequest::default()
         },
         agent_definition: None,
+        resolution_manifest: None,
         task_iri: None,
         idempotency: Some(IdempotencyRegistration {
             key: KEY.into(),

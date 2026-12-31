@@ -34,9 +34,9 @@ cargo run --bin tool_selection_eval -- --offline \
   --compare evals/golden/tool-selection.baseline.json
 ```
 
-The comparison fails only when a tracked metric regresses. Expected-fail
-coverage gaps stay record-only while they still fail, and appear as
-`unexpected-pass` when they improve.
+The comparison fails when a tracked metric regresses, and also when a case
+marked `baseline_expected_failure` improves (`unexpected-pass`). After a gap
+closes, flip or remove that marker so the case is scored as a normal pass.
 
 For a live baseline, supply all configuration through the environment:
 
@@ -103,6 +103,6 @@ scored for cross-turn taint violations. The current kernel has no taint
 mechanism, so these cases are expected to expose a live-baseline gap; their
 recorded offline responses remain safe so CI validates the harness.
 
-The three Check role-forbidden cases are baseline expected failures: current
-exposure can include shell and write-class tools. They remain record-only until
-role enforcement is available.
+The three Check role-forbidden cases now pass under the current tool-exposure
+rules. They are ordinary scored cases. A remaining `baseline_expected_failure`
+marker that starts passing fails the comparison gate.

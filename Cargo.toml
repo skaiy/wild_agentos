@@ -194,6 +194,14 @@ path = "src/bin/vector_store_check.rs"
 name = "kb-catalog-backfill"
 path = "src/bin/kb_catalog_backfill.rs"
 
+[[bin]]
+name = "skill"
+path = "src/bin/skill.rs"
+
+[[bin]]
+name = "skill-migrate"
+path = "src/bin/skill_migrate.rs"
+
 [[bench]]
 name = "bench_graph_backend"
 harness = false

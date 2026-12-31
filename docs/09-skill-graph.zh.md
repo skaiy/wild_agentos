@@ -331,6 +331,10 @@ CI 中的 `skill-package-gate` job 同时执行一个通过和一个故意失败
 cargo test --lib skill_package_gate_ --verbose
 ```
 
+软件包 SemVer、锁文件、签名、`skill` 命令行和 invocation 解析记录见
+[37-skill-packages.zh.md](37-skill-packages.zh.md)。现有 v1 软件包在迁移前仍可加载，并给出警告。
+内置技能使用已提交的内核公钥核验签名；未签名技能在运行时保持 restricted。
+
 ### 已发布 Skill 的 MCP 工具
 
 外部 MCP 客户端通过 `POST /mcp` 使用 JSON-RPC（`initialize`、`tools/list`、

@@ -292,7 +292,7 @@ impl SkillPackageManifest {
         let schema = values
             .remove("package.schema")
             .ok_or_else(|| "skill.yaml missing package.schema".to_string())?;
-        if schema != "agentos.dev/skill-package/v1" {
+        if schema != "agentos.dev/skill-package/v1" && schema != "agentos.dev/skill-package/v2" {
             return Err(format!("unsupported package.schema: {schema}"));
         }
         let side_effect_level = match values.remove("package.side_effect_level").as_deref() {
@@ -433,6 +433,18 @@ fn lint_stage(skill: &SkillMeta, ctx: &PipelineContext) -> StageResult {
                         "Skill package manifest valid (schema={}, visibility={:?}, side_effect_level={:?})",
                         manifest.schema, manifest.visibility, manifest.side_effect_level
                     ));
+                    if let Some(dir) = ctx.skill_dir() {
+                        let report = crate::skill_package::inspect_skill_dir(
+                            &dir,
+                            &crate::skill_package::VerifyOptions::default(),
+                        );
+                        for warning in &report.warnings {
+                            b.warn(warning.clone());
+                        }
+                        for error in &report.errors {
+                            b.fail(error.clone());
+                        }
+                    }
                 }
             }
             Err(error) => b.fail(error),
@@ -588,8 +600,10 @@ fn security_stage(
     // 1) 签名核验
     match registry.verify_skill_signature(skill) {
         SignatureStatus::Verified => b.pass("Ed25519 签名核验通过"),
-        SignatureStatus::Unsigned => b.warn("技能未签名（未强制签名策略下放行）"),
-        SignatureStatus::NoTrustAnchor => b.warn("携带签名但未配置受信公钥，无法判定"),
+        SignatureStatus::Unsigned => {
+            b.fail("技能未签名：未验证签名的 Skill 不能发布，运行时保持 restricted")
+        }
+        SignatureStatus::NoTrustAnchor => b.fail("携带签名但未配置受信公钥，无法判定，拒绝发布"),
         SignatureStatus::Invalid => b.fail("签名无效（公钥不匹配或载荷被篡改）"),
     }
 
@@ -1082,10 +1096,16 @@ mod tests {
         }
     }
 
+    fn signed_sample(registry: &SkillRegistry) -> SkillMeta {
+        let mut skill = sample_skill();
+        SkillRegistry::sign_skill_for_test(registry, &mut skill);
+        skill
+    }
+
     #[test]
     fn pipeline_passes_and_publishes_valid_skill() {
         let registry = SkillRegistry::new();
-        let skill = sample_skill();
+        let skill = signed_sample(&registry);
         let ctx = PipelineContext::local(PipelineSource::Manual, "tester");
         let run = run_pipeline(
             &registry,
@@ -1099,9 +1119,33 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_rejects_unsigned_skill() {
+        let registry = SkillRegistry::new();
+        let skill = sample_skill();
+        let ctx = PipelineContext::local(PipelineSource::Manual, "tester");
+        let published_flag = std::cell::Cell::new(false);
+        let run = run_pipeline(
+            &registry,
+            &skill,
+            &ctx,
+            Box::new(|_s| {
+                published_flag.set(true);
+                Ok("registered".into())
+            }),
+        );
+        assert!(!run.gate_passed);
+        assert!(!run.published);
+        assert!(!published_flag.get());
+        assert!(run.stages.iter().any(|stage| {
+            stage.stage == "security"
+                && stage.details.iter().any(|detail| detail.contains("未签名"))
+        }));
+    }
+
+    #[test]
     fn pipeline_blocks_invalid_input_schema() {
         let registry = SkillRegistry::new();
-        let mut skill = sample_skill();
+        let mut skill = signed_sample(&registry);
         // 非法 schema：type 取了非法值
         skill.input_schema = serde_json::json!({"type": 123});
         let ctx = PipelineContext::local(PipelineSource::Manual, "tester");
@@ -1145,7 +1189,7 @@ mod tests {
     #[test]
     fn skill_package_gate_accepts_green_fixture_and_publishes() {
         let registry = SkillRegistry::new();
-        let skill = sample_skill();
+        let skill = signed_sample(&registry);
         let run = run_pipeline(
             &registry,
             &skill,

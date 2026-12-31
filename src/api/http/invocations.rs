@@ -697,6 +697,104 @@ async fn resolve_agent(
     Ok(Some(definition))
 }
 
+fn json_string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Pin skills, knowledge packs, ontology hashes, and the prompt hash for this
+/// invocation. The same inputs always produce the same `resolution_sha256`.
+async fn resolution_manifest_for_create(
+    state: &AppState,
+    claims: &IsolationClaims,
+    request: &InvocationRequest,
+    definition: Option<&super::agents::AgentDefinitionRevision>,
+) -> Result<crate::skill_package::ResolutionManifest, ApiError> {
+    let mut skill_iris = Vec::new();
+    let mut pack_ids = Vec::new();
+    let mut skills_from_revision = true;
+    if let Some(agent_id) = request.agent_id.as_deref() {
+        let agents = state.user_agents.read().await;
+        if let Some(agent) = agents.iter().find(|agent| {
+            agent.get("id").and_then(Value::as_str) == Some(agent_id)
+                && agent.get("tenant_id").and_then(Value::as_str) == Some(claims.tenant_id())
+                && agent.get("project_id").and_then(Value::as_str) == Some(claims.project_id())
+        }) {
+            if let Some(definition) = definition {
+                if let Some(skills) = &definition.skills {
+                    skill_iris = skills.clone();
+                } else {
+                    skill_iris = json_string_list(agent.get("skills"));
+                    skills_from_revision = false;
+                }
+                if let Some(packs) = &definition.knowledge_pack_ids {
+                    pack_ids = packs.clone();
+                } else {
+                    pack_ids = json_string_list(agent.get("knowledge_pack_ids"));
+                }
+            }
+        }
+    }
+
+    let skills_registry = state.core.skills.clone();
+    let packs = state.knowledge_packs.read().await.clone();
+    crate::skill_package::resolve_invocation(
+        &crate::skill_package::ResolveRequest {
+            agent_id: request.agent_id.as_deref(),
+            agent_revision: request.agent_revision.as_deref(),
+            system_prompt: definition.map(|d| d.system_prompt.as_str()),
+            model: definition.map(|d| d.model.as_str()),
+            skill_iris: &skill_iris,
+            knowledge_pack_ids: &pack_ids,
+            skills_from_revision,
+        },
+        |iri| {
+            skills_registry.get_skill(iri).and_then(|skill| {
+                crate::skill_package::skill_content_sha256(
+                    &skill.skill_iri,
+                    &skill.version,
+                    &skill.compiled_template,
+                    &skill.input_schema,
+                    &skill.output_schema,
+                )
+                .ok()
+                .map(|hash| (skill.version, hash))
+            })
+        },
+        |id| {
+            packs.iter().find_map(|pack| {
+                if pack.get("id").and_then(Value::as_str) == Some(id) {
+                    let version = pack
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    crate::skill_package::pack_content_sha256(pack)
+                        .ok()
+                        .map(|hash| (version, hash))
+                } else {
+                    None
+                }
+            })
+        },
+    )
+    .map_err(|error| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "resolution_failed",
+            error,
+        )
+    })
+}
+
 /// `POST /v1/invocations` with optional `Idempotency-Key`.
 ///
 /// Order: claims (401/403) → key syntax (400) → replay lookup on the
@@ -775,6 +873,13 @@ pub(crate) async fn create_invocation_handler(
         Ok(definition) => definition,
         Err(error) => return error.into_response(),
     };
+    let resolution_manifest =
+        match resolution_manifest_for_create(&state, claims, &request, agent_definition.as_ref())
+            .await
+        {
+            Ok(manifest) => Some(manifest),
+            Err(error) => return error.into_response(),
+        };
     let store = match store_of(&state) {
         Ok(store) => store,
         Err(error) => return error.into_response(),
@@ -789,6 +894,7 @@ pub(crate) async fn create_invocation_handler(
     let new = NewInvocation {
         request,
         agent_definition,
+        resolution_manifest,
         task_iri: None,
         idempotency: registration,
     };
