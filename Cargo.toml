@@ -18,7 +18,7 @@ dashmap = "6.0"
 glob = "0.3"
 oxigraph = { version = "0.5", features = ["rdf-12"] }
 parking_lot = "0.12"
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 tempfile = "3.10"
 thiserror = "2.0"
@@ -50,7 +50,6 @@ async-stream = "0.3"
 async-trait = { workspace = true }
 
 # LLM 通信
-async-openai = "0.20"
 # rustls only: default features minus `default-tls` (native-tls/OpenSSL), so the
 # runtime image needs no libssl. Keep the other defaults explicit.
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "charset", "http2", "system-proxy"] }
