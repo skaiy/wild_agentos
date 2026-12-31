@@ -16,13 +16,7 @@ if [[ $# -ne 0 ]]; then
 fi
 
 output_dir="${RUNTIME_BENCH_OUTPUT_DIR:-target/runtime-perf-bench}"
-case "$output_dir" in
-  target/*) ;;
-  *)
-    echo "RUNTIME_BENCH_OUTPUT_DIR must be below target/ to prevent accidental deletion." >&2
-    exit 64
-    ;;
-esac
+python3 "$repo_root/scripts/require_target_output_dir.py" "$repo_root" "$output_dir"
 
 server_bin="${AGENTOS_PERF_SERVER_BIN:-}"
 if [[ -z "$server_bin" ]]; then

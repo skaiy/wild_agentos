@@ -28,7 +28,13 @@ CI 或更快的本地冒烟：
 ```
 
 可用 `RUNTIME_BENCH_OUTPUT_DIR` 把报告放到 `target/` 下的其他目录。
+该路径必须是相对路径，不能包含 `..`，并且解析后必须位于仓库
+`target/` 之下。绝对路径以及 `target/../../x` 这类值会在任何删除之前被拒绝。
+`runtime-perf-bench --output` 使用同一规则。
 可用 `AGENTOS_PERF_SERVER_BIN` 指向已经构建好的 `wild-agent-os-core`。
+
+`./scripts/test_perf_gates.sh` 会检查 `target/../../x` 被拒绝，以及缺少
+延迟字段的报告无法通过 CI 门禁。
 
 图后端 Criterion 基准：
 

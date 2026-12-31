@@ -9,7 +9,7 @@ use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -64,12 +64,11 @@ struct TokenCase {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
     let micro = args.iter().any(|arg| arg == "--micro");
-    let output_dir = arg_value(&args, "--output")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("target/runtime-perf-bench"));
+    let repo_root = repo_root();
+    let requested_output = arg_value(&args, "--output").unwrap_or("target/runtime-perf-bench");
+    let output_dir = constrain_output_dir(&repo_root, requested_output)?;
     fs::create_dir_all(&output_dir)?;
 
-    let repo_root = repo_root();
     let server_bin = server_binary(&repo_root)?;
     let work = output_dir.join("work");
     let _ = fs::remove_dir_all(&work);
@@ -548,6 +547,54 @@ fn free_port() -> Result<u16, std::io::Error> {
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn resolve_loose(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let mut missing = Vec::new();
+    let mut current = path.to_path_buf();
+    while !current.exists() {
+        if let Some(name) = current.file_name() {
+            missing.push(name.to_os_string());
+        }
+        if !current.pop() {
+            break;
+        }
+    }
+    let mut resolved = current.canonicalize()?;
+    for name in missing.into_iter().rev() {
+        resolved.push(name);
+    }
+    Ok(resolved)
+}
+
+fn constrain_output_dir(
+    repo_root: &Path,
+    raw: &str,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if raw.is_empty() {
+        return Err("output path is empty".into());
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return Err("output path must be relative and below target/".into());
+    }
+    if raw.contains("..") {
+        return Err("output path must not contain ..".into());
+    }
+    if path.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err("output path must not contain ..".into());
+    }
+    let target = resolve_loose(&repo_root.join("target"))?;
+    let resolved = resolve_loose(&repo_root.join(path))?;
+    if resolved == target || !resolved.starts_with(&target) {
+        return Err("output path must resolve below the repository target/ directory".into());
+    }
+    Ok(resolved)
 }
 
 fn server_binary(repo_root: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {

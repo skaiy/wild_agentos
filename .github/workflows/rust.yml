@@ -111,6 +111,8 @@ jobs:
       run: ./scripts/bench_private_deploy.sh --micro
     # Hang/stall gate: median of 3 debug ci-micro runs. Bounds sit far above
     # local debug measurements so shared-runner noise does not fail the build.
+    - name: Performance gate self-check
+      run: ./scripts/test_perf_gates.sh
     - name: Runtime performance regression check
       run: ./scripts/check_perf_regression.sh
     - name: Run tests
