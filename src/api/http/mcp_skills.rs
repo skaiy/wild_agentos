@@ -394,6 +394,16 @@ pub(crate) async fn skill_mcp_handler(
                 )
                     .into_response();
             }
+            if let Err(pin_error) = crate::tools::tool_executor::enforce_recorded_skill_pin(
+                &state.core.skills,
+                &skill.skill_iri,
+            ) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(mcp_error(-32003, pin_error, message.id)),
+                )
+                    .into_response();
+            }
             if !arguments.is_object() {
                 return (
                     StatusCode::BAD_REQUEST,

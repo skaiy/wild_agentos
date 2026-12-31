@@ -1543,7 +1543,7 @@ impl ToolExecutor {
         }
 
         if let Some(registry) = self.shared_skill_registry.read().clone() {
-            if let Some(skill_iri) = registry.skill_iri_for_call(name) {
+            for skill_iri in registry.skill_iris_for_call(name) {
                 if !registry.check_signature(&skill_iri) {
                     return Ok(ToolOutcome::denied(
                         PolicyGate::SyscallGate,
@@ -1563,6 +1563,16 @@ impl ToolExecutor {
                     ));
                 }
             }
+        } else if SkillRegistry::call_name_requires_registry(name) {
+            return Ok(ToolOutcome::denied(
+                PolicyGate::SyscallGate,
+                json!({
+                    "error": format!(
+                        "Skill {name} is restricted: signature cannot be verified without a registry"
+                    ),
+                    "tool": name,
+                }),
+            ));
         }
 
         let result = if name == "tool_search" {

@@ -150,11 +150,15 @@ cargo test --lib skill_package_gate_ --verbose
 Package SemVer, lockfiles, signatures, the `skill` CLI, and invocation
 resolution are described in [37-skill-packages.md](37-skill-packages.md).
 Existing v1 packages still load and emit warnings until they are migrated.
-Built-in skills are signed against the committed kernel public key; unsigned
-skills stay restricted at runtime. The tool executor and MCP `tools/call`
-refuse a skill whose signature is not verified. Existing unsigned user skills
-remain listed but cannot execute until they are signed; the migration path is
-in [37-skill-packages.md](37-skill-packages.md).
+Built-in `iri://skills/*` skills verify only against the committed kernel
+public key. Environment trust keys verify tenant and package skills only.
+Unsigned skills stay restricted at runtime. The tool executor and MCP
+`tools/call` refuse a skill whose signature is not verified, check every
+skill that shares the called name, and enforce a recorded pin. With no
+recorded pin, the current revision runs, and a newly signed revision takes
+effect. A standalone executor with no registry refuses skill names. Existing
+unsigned user skills remain listed but cannot execute until they are signed;
+the migration path is in [37-skill-packages.md](37-skill-packages.md).
 
 ### Published Skill MCP tools
 

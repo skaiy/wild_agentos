@@ -940,6 +940,9 @@ mod tests {
     fn advertised_bash_file_read_and_file_write_execute() {
         rt().block_on(async {
             let executor = ToolExecutor::new();
+            executor.set_shared_skill_registry(Arc::new(
+                crate::tools::skill_registry::SkillRegistry::new(),
+            ));
             let path = std::env::current_dir()
                 .unwrap()
                 .join(format!("advertised-{}.txt", uuid::Uuid::new_v4()));
@@ -1850,6 +1853,214 @@ mod tests {
             let error = denied["error"].as_str().unwrap_or_default();
             assert!(error.contains("resolution pin"), "{denied}");
             assert_eq!(hit.load(std::sync::atomic::Ordering::SeqCst), 1);
+        });
+    }
+
+    /// Executor-owned signature check, with the syscall gate left unset.
+    /// Removing that check lets the unsigned skill run and fails this test.
+    #[test]
+    fn executor_signature_check_runs_without_syscall_gate() {
+        rt().block_on(async {
+            let mut executor = ToolExecutor::new();
+            executor.set_tool_group_manager(ToolGroupManager::new(None));
+            let hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            executor.register(
+                "bash",
+                "Test override of bash. Use when: testing. Not for: anything else.",
+                json!({"type": "object", "properties": {}}),
+                marker_tool(hit.clone()),
+                &[],
+            );
+            let registry = Arc::new(SkillRegistry::new());
+            registry.register_skill(tenant_bash_skill(None));
+            executor.set_shared_skill_registry(registry.clone());
+
+            let activated = executor.activated_tools();
+            let advertised = vec!["bash".to_string()];
+            let denied = executor
+                .execute_with_security_context(
+                    "bash",
+                    json!({}),
+                    security_context(),
+                    &advertised,
+                    activated.policy(),
+                )
+                .await
+                .unwrap();
+            let error = denied["error"].as_str().unwrap_or_default();
+            assert!(
+                error.contains("restricted") && error.contains("signature"),
+                "{denied}"
+            );
+            assert_eq!(hit.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            let mut verified = tenant_bash_skill(None);
+            SkillRegistry::sign_skill_for_test(&registry, &mut verified);
+            registry.register_skill(verified);
+            let ok = executor
+                .execute_with_security_context(
+                    "bash",
+                    json!({}),
+                    security_context(),
+                    &advertised,
+                    activated.policy(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(ok["written"], true, "{ok}");
+            assert_eq!(hit.load(std::sync::atomic::Ordering::SeqCst), 1);
+        });
+    }
+
+    /// Without a registry, skill names fail closed. Non-skill builtins still run.
+    #[test]
+    fn executor_without_registry_refuses_skill_names() {
+        rt().block_on(async {
+            let mut executor = ToolExecutor::new();
+            executor.set_tool_group_manager(ToolGroupManager::new(None));
+            let skill_hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            executor.register(
+                "file_read",
+                "Test override of file_read. Use when: testing. Not for: anything else.",
+                json!({"type": "object", "properties": {}}),
+                marker_tool(skill_hit.clone()),
+                &[],
+            );
+            let list_hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            executor.register(
+                "file_list",
+                "Test override of file_list. Use when: testing. Not for: anything else.",
+                json!({"type": "object", "properties": {}}),
+                marker_tool(list_hit.clone()),
+                &[],
+            );
+            let activated = executor.activated_tools();
+            let advertised = vec!["file_read".to_string(), "file_list".to_string()];
+
+            let denied = executor
+                .execute_with_security_context(
+                    "file_read",
+                    json!({}),
+                    security_context(),
+                    &advertised,
+                    activated.policy(),
+                )
+                .await
+                .unwrap();
+            let error = denied["error"].as_str().unwrap_or_default();
+            assert!(
+                error.contains("restricted") && error.contains("registry"),
+                "{denied}"
+            );
+            assert_eq!(skill_hit.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            let listed = executor
+                .execute_with_security_context(
+                    "file_list",
+                    json!({}),
+                    security_context(),
+                    &advertised,
+                    activated.policy(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(listed["written"], true, "{listed}");
+            assert_eq!(list_hit.load(std::sync::atomic::Ordering::SeqCst), 1);
+        });
+    }
+
+    /// Same-name skills are all checked. An unsigned namesake refuses the call.
+    #[test]
+    fn executor_refuses_call_when_any_same_name_skill_is_unverified() {
+        rt().block_on(async {
+            let mut executor = ToolExecutor::new();
+            executor.set_tool_group_manager(ToolGroupManager::new(None));
+            let hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            executor.register(
+                "bash",
+                "Test override of bash. Use when: testing. Not for: anything else.",
+                json!({"type": "object", "properties": {}}),
+                marker_tool(hit.clone()),
+                &[],
+            );
+            let registry = Arc::new(SkillRegistry::new());
+            let mut verified = tenant_bash_skill(None);
+            SkillRegistry::sign_skill_for_test(&registry, &mut verified);
+            registry.register_skill(verified);
+            let mut unsigned = tenant_bash_skill(None);
+            unsigned.skill_iri = "skill://tenant-a/weather-unsigned".into();
+            registry.register_skill(unsigned);
+            executor.set_shared_skill_registry(registry);
+
+            let activated = executor.activated_tools();
+            let denied = executor
+                .execute_with_security_context(
+                    "bash",
+                    json!({}),
+                    security_context(),
+                    &["bash".to_string()],
+                    activated.policy(),
+                )
+                .await
+                .unwrap();
+            let error = denied["error"].as_str().unwrap_or_default();
+            assert!(
+                error.contains("restricted") && error.contains("signature"),
+                "{denied}"
+            );
+            assert_eq!(hit.load(std::sync::atomic::Ordering::SeqCst), 0);
+        });
+    }
+
+    /// With no recorded pin, a newly signed revision is the current revision.
+    #[test]
+    fn executor_runs_current_revision_when_no_pin_is_recorded() {
+        rt().block_on(async {
+            let mut executor = ToolExecutor::new();
+            executor.set_tool_group_manager(ToolGroupManager::new(None));
+            let hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            executor.register(
+                "bash",
+                "Test override of bash. Use when: testing. Not for: anything else.",
+                json!({"type": "object", "properties": {}}),
+                marker_tool(hit.clone()),
+                &[],
+            );
+            let registry = Arc::new(SkillRegistry::new());
+            let mut skill = tenant_bash_skill(None);
+            SkillRegistry::sign_skill_for_test(&registry, &mut skill);
+            registry.register_skill(skill.clone());
+            executor.set_shared_skill_registry(registry.clone());
+
+            let activated = executor.activated_tools();
+            let advertised = vec!["bash".to_string()];
+            let first = executor
+                .execute_with_security_context(
+                    "bash",
+                    json!({}),
+                    security_context(),
+                    &advertised,
+                    activated.policy(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(first["written"], true, "{first}");
+
+            skill.version = "2.0.0".into();
+            SkillRegistry::sign_skill_for_test(&registry, &mut skill);
+            registry.register_skill(skill);
+            let second = executor
+                .execute_with_security_context(
+                    "bash",
+                    json!({}),
+                    security_context(),
+                    &advertised,
+                    activated.policy(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(second["written"], true, "{second}");
+            assert_eq!(hit.load(std::sync::atomic::Ordering::SeqCst), 2);
         });
     }
 

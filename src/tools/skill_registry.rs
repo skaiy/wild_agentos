@@ -185,10 +185,34 @@ impl SkillRegistry {
         }
     }
 
+    /// Built-in skills live under `iri://skills/` and verify only against the
+    /// committed kernel public key.
+    pub fn is_kernel_skill_iri(skill_iri: &str) -> bool {
+        skill_iri.starts_with("iri://skills/")
+    }
+
+    /// Default skill names that are also built-in tools.
+    pub fn is_default_skill_name(name: &str) -> bool {
+        crate::tools::default_skill_trust::DEFAULT_SKILL_SIGNATURES
+            .iter()
+            .any(|(iri, _)| iri.rsplit('/').next() == Some(name))
+    }
+
+    /// A call name that must be treated as a skill when no registry is attached.
+    pub fn call_name_requires_registry(name: &str) -> bool {
+        name.starts_with("iri://")
+            || name.starts_with("skill://")
+            || Self::is_default_skill_name(name)
+    }
+
     /// Sign an unsigned skill with the local publisher key when one is configured.
     /// The private key is read from `AGENTOS_SKILL_SIGNING_KEY_FILE` and is never
-    /// stored on the skill or written to logs.
+    /// stored on the skill or written to logs. Built-in `iri://skills/*` skills
+    /// are not signed with a local or environment publisher key.
     pub fn prepare_admission_signature(&self, skill: &mut SkillMeta) {
+        if Self::is_kernel_skill_iri(&skill.skill_iri) {
+            return;
+        }
         if skill
             .signature
             .as_deref()
@@ -246,12 +270,24 @@ impl SkillRegistry {
             return SignatureStatus::Invalid;
         }
 
+        let payload = Self::signing_payload(skill);
+        if Self::is_kernel_skill_iri(&skill.skill_iri) {
+            let kernel = crate::tools::default_skill_trust::KERNEL_SKILL_TRUST_ROOT_PUB;
+            return match crate::skill_graph::security::verify_ed25519(
+                kernel,
+                payload.as_bytes(),
+                sig,
+            ) {
+                Ok(true) => SignatureStatus::Verified,
+                _ => SignatureStatus::Invalid,
+            };
+        }
+
         let keys = self.trusted_keys.read();
         if keys.is_empty() {
             return SignatureStatus::NoTrustAnchor;
         }
 
-        let payload = Self::signing_payload(skill);
         for key in keys.iter() {
             if let Ok(true) =
                 crate::skill_graph::security::verify_ed25519(key, payload.as_bytes(), sig)
@@ -895,11 +931,33 @@ impl SkillRegistry {
     /// Resolve a call name to a skill IRI when the name is a skill IRI or a
     /// registered skill name. Builtin tools that are not skills return `None`.
     pub fn skill_iri_for_call(&self, name: &str) -> Option<String> {
+        self.skill_iris_for_call(name).into_iter().next()
+    }
+
+    /// Every skill IRI that a call name can address. A call by IRI returns that
+    /// IRI. A call by name returns every registered skill that shares the name,
+    /// so an unsigned namesake cannot hide behind a verified skill.
+    pub fn skill_iris_for_call(&self, name: &str) -> Vec<String> {
         if self.get_skill(name).is_some() {
-            Some(name.to_string())
-        } else {
-            self.skill_iri_for_tool_name(name)
+            return vec![name.to_string()];
         }
+        let mut iris: Vec<String> = self
+            .skills
+            .read()
+            .values()
+            .filter(|cached| cached.basic.name == name)
+            .map(|cached| cached.basic.skill_iri.clone())
+            .collect();
+        iris.sort();
+        iris.dedup();
+        iris
+    }
+
+    /// First skill IRI for `name` whose signature is not verified.
+    pub fn unverified_skill_iri_for_call(&self, name: &str) -> Option<String> {
+        self.skill_iris_for_call(name)
+            .into_iter()
+            .find(|iri| !self.check_signature(iri))
     }
 
     /// A recorded resolved pin must match the live skill revision and hash.
@@ -1669,7 +1727,7 @@ mod tests {
 
     fn sample_skill(sig: Option<String>) -> SkillMeta {
         SkillMeta {
-            skill_iri: "iri://skills/signed_demo".to_string(),
+            skill_iri: "skill://test/signed_demo".to_string(),
             name: "signed_demo".to_string(),
             description: "demo".to_string(),
             version: "1.0.0".to_string(),
@@ -1762,7 +1820,7 @@ mod tests {
             SignatureStatus::Verified
         );
         registry.register_skill(signed);
-        assert!(registry.check_signature("iri://skills/signed_demo"));
+        assert!(registry.check_signature("skill://test/signed_demo"));
     }
 
     #[test]
@@ -1778,7 +1836,92 @@ mod tests {
             SignatureStatus::Invalid
         );
         registry.register_skill(signed);
-        assert!(!registry.check_signature("iri://skills/signed_demo"));
+        assert!(!registry.check_signature("skill://test/signed_demo"));
+    }
+
+    #[test]
+    fn tenant_key_cannot_verify_or_sign_builtin_skill() {
+        let registry = SkillRegistry::new();
+        let mut skill = registry
+            .get_skill("iri://skills/file_read")
+            .expect("default skill");
+        let payload = SkillRegistry::signing_payload(&skill);
+        let (pk, sig) = ed25519_sign(7, &payload);
+        registry.add_trusted_key(pk);
+        skill.signature = Some(sig);
+        skill.signature_algorithm = Some("ed25519".into());
+        assert_eq!(
+            registry.verify_skill_signature(&skill),
+            SignatureStatus::Invalid
+        );
+        registry.register_skill(skill);
+        assert!(!registry.check_signature("iri://skills/file_read"));
+
+        let _lock = crate::api::http::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join("publisher.key");
+        use base64::{engine::general_purpose::STANDARD as B64, Engine};
+        use ed25519_dalek::SigningKey;
+        let signing_key = SigningKey::from_bytes(&[42u8; 32]);
+        std::fs::write(
+            &key_path,
+            format!("{}\n", B64.encode(signing_key.to_bytes())),
+        )
+        .unwrap();
+        let previous = std::env::var_os("AGENTOS_SKILL_SIGNING_KEY_FILE");
+        std::env::set_var("AGENTOS_SKILL_SIGNING_KEY_FILE", &key_path);
+
+        let mut unsigned = registry
+            .get_skill("iri://skills/file_write")
+            .expect("default skill");
+        unsigned.signature = None;
+        unsigned.signature_algorithm = None;
+        registry.prepare_admission_signature(&mut unsigned);
+        assert!(unsigned.signature.is_none());
+
+        let mut tenant = sample_skill(None);
+        tenant.signature = None;
+        tenant.signature_algorithm = None;
+        registry.prepare_admission_signature(&mut tenant);
+        assert!(tenant.signature.is_some());
+        registry.add_trusted_key(B64.encode(signing_key.verifying_key().to_bytes()));
+        assert_eq!(
+            registry.verify_skill_signature(&tenant),
+            SignatureStatus::Verified
+        );
+
+        match previous {
+            Some(value) => std::env::set_var("AGENTOS_SKILL_SIGNING_KEY_FILE", value),
+            None => std::env::remove_var("AGENTOS_SKILL_SIGNING_KEY_FILE"),
+        }
+    }
+
+    #[test]
+    fn same_name_skills_all_require_verified_signatures() {
+        let registry = SkillRegistry::new();
+        let mut verified = sample_skill(None);
+        verified.skill_iri = "skill://test/weather-a".into();
+        verified.name = "weather".into();
+        SkillRegistry::sign_skill_for_test(&registry, &mut verified);
+        registry.register_skill(verified);
+
+        let mut unsigned = sample_skill(None);
+        unsigned.skill_iri = "skill://test/weather-b".into();
+        unsigned.name = "weather".into();
+        unsigned.signature = None;
+        unsigned.signature_algorithm = None;
+        registry.register_skill(unsigned);
+
+        let iris = registry.skill_iris_for_call("weather");
+        assert_eq!(iris.len(), 2, "{iris:?}");
+        assert_eq!(
+            registry.unverified_skill_iri_for_call("weather").as_deref(),
+            Some("skill://test/weather-b")
+        );
+        assert!(registry.check_signature("skill://test/weather-a"));
+        assert!(!registry.check_signature("skill://test/weather-b"));
     }
 
     #[test]

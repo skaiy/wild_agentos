@@ -2838,6 +2838,94 @@ async fn mcp_tools_call_rejects_unsigned_published_skill_and_accepts_verified() 
     assert!(unsigned.get("result").is_none() || unsigned["result"].is_null());
 }
 
+/// MCP tools/call checks a recorded pin. With no pin, the current signed
+/// revision is accepted, including a newly signed revision.
+#[tokio::test]
+async fn mcp_tools_call_checks_recorded_pin_and_accepts_current_revision_without_pin() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _env = env(dir.path(), false);
+    let state = test_state(dir.path());
+    let iri = "skill://tenant-a/pinned-weather";
+    publish_exposed_skill(&state, iri, "tenant-a", "project-a");
+    let app = router(state.clone());
+    let da = token("tenant-a", &["DA"], Some("project-a"));
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/v1/mcp/skill-exposures",
+        Caller::Bearer(&da),
+        json!({"skill_iri": iri, "tool_name": "pinned.lookup", "enabled": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let call_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "pinned.lookup", "arguments": {}}
+    });
+    let (status, accepted) = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        Caller::Bearer(&da),
+        call_body.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(
+        accepted["result"]["content"][0]["json"]["status"],
+        "accepted"
+    );
+
+    let skill = state.core.skills.get_skill(iri).expect("published skill");
+    let stale_pin = crate::skill_package::SkillPin {
+        iri: iri.into(),
+        version: "0.0.1".into(),
+        content_sha256: crate::skill_package::skill_content_sha256(
+            &skill.skill_iri,
+            &skill.version,
+            &skill.compiled_template,
+            &skill.input_schema,
+            &skill.output_schema,
+        )
+        .unwrap(),
+        resolved: true,
+    };
+    let (status, denied) = crate::tools::tool_executor::scope_skill_pins(
+        Some(vec![stale_pin]),
+        call(
+            &app,
+            Method::POST,
+            "/mcp",
+            Caller::Bearer(&da),
+            call_body.clone(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("resolution pin"),
+        "{denied}"
+    );
+
+    let mut next = skill;
+    next.version = "2.0.0".into();
+    crate::tools::skill_registry::SkillRegistry::sign_skill_for_test(&state.core.skills, &mut next);
+    state.core.skills.register_skill(next);
+    let (status, current) = call(&app, Method::POST, "/mcp", Caller::Bearer(&da), call_body).await;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert_eq!(
+        current["result"]["content"][0]["json"]["status"],
+        "accepted"
+    );
+}
+
 fn publish_unsigned_exposed_skill(state: &AppState, iri: &str, tenant_id: &str, project_id: &str) {
     use crate::tools::skill_pipeline::{PipelineRun, PipelineSource, SkillVisibility};
     use crate::tools::skill_registry::SkillMeta;

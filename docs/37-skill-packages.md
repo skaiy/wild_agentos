@@ -71,15 +71,26 @@ That writes `data/skill-trust/publisher.key` (mode 600, gitignored) and
 admission, set `AGENTOS_SKILL_SIGNING_KEY_FILE` to the private key path.
 Never commit a private key.
 
+Two trust anchors apply. Built-in `iri://skills/*` skills verify only against
+the committed kernel public key. Keys appended by the deploy process through
+`AGENTOS_SKILL_TRUSTED_KEYS` or `AGENTOS_SKILL_TRUSTED_KEYS_FILE` verify
+tenant and package skills only. Those keys cannot verify or sign a built-in
+skill. Admission signing with `AGENTOS_SKILL_SIGNING_KEY_FILE` also skips
+built-in skills.
+
 `GET /api/v1/skills` reports `signature_status`, `publication_status`,
 `published`, and `runtime_access`. Only a verified signature is `published`
 with `runtime_access: allowed`. Unsigned, untrusted, or invalid skills stay
 `restricted` and cannot execute. The tool executor and `POST /mcp`
 `tools/call` apply that rule when the called name resolves to a skill.
-Builtin tools that are not skills are unchanged. A missing trust anchor does
-not skip signature-byte checks and does not make a skill executable. When an
-invocation records a resolved skill pin, execution refuses a different
-revision or content hash.
+When several registered skills share a name, every one of them must verify.
+A standalone executor with no skill registry refuses skill names and still
+runs builtin tools that are not skills. Builtin tools that are not skills
+are unchanged. A missing trust anchor does not skip signature-byte checks
+and does not make a skill executable. When an invocation records a resolved
+skill pin, the executor and MCP `tools/call` refuse a different revision or
+content hash. When no pin is recorded, the current revision runs. A newly
+signed revision then takes effect.
 
 Admission lint also checks `compiled_template` before the skill is trusted:
 the text must stay within 512 KiB and JSON depth 64. The lint scan does not

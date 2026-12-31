@@ -65,13 +65,22 @@ cargo run --locked --bin skill -- trust-init
 `AGENTOS_SKILL_TRUSTED_KEYS_FILE`。若要在准入时签名，将
 `AGENTOS_SKILL_SIGNING_KEY_FILE` 指向私钥路径。不要提交私钥。
 
+信任锚分两类。内置 `iri://skills/*` 技能只用仓库中提交的内核公钥核验。
+部署进程通过 `AGENTOS_SKILL_TRUSTED_KEYS` 或
+`AGENTOS_SKILL_TRUSTED_KEYS_FILE` 追加的密钥只核验租户或软件包技能，
+不能核验或签署内置技能。`AGENTOS_SKILL_SIGNING_KEY_FILE` 的准入签名
+同样跳过内置技能。
+
 `GET /api/v1/skills` 返回 `signature_status`、`publication_status`、`published`
 和 `runtime_access`。只有核验通过的签名才是 `published` 且
 `runtime_access: allowed`。未签名、无信任锚或签名无效的技能保持 `restricted`，
 不能执行。当调用名解析到某个技能时，工具执行器和 `POST /mcp` 的
-`tools/call` 执行同一规则。不是技能的内置工具不受影响。缺少信任锚不会跳过
-签名字节核验，也不会让技能变为可执行。若 invocation 记录了已解析的技能钉扎，
-执行时会拒绝不同的修订或内容哈希。
+`tools/call` 执行同一规则。多个已注册技能同名时，每一个都必须核验通过。
+没有接 registry 的独立 executor 遇到技能名称时失败关闭，不是技能的内置工具
+仍可执行。不是技能的内置工具不受影响。缺少信任锚不会跳过签名字节核验，
+也不会让技能变为可执行。若 invocation 记录了已解析的技能钉扎，执行器和
+MCP `tools/call` 都会拒绝不同的修订或内容哈希。没有记录钉扎时，按当前
+修订执行；新签名的修订会生效。
 
 准入 Lint 在信任技能之前还会检查 `compiled_template`：文本不得超过 512 KiB，
 JSON 深度不得超过 64。该扫描不把模板反序列化成解析树。同一 Lint 阶段会编译
