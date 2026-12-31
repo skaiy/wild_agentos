@@ -143,6 +143,73 @@ tokio::task_local! {
     static TOOL_MICRO_OWNER: Option<MicroToolOwner>;
 }
 
+tokio::task_local! {
+    /// Skill pins recorded on the current invocation's resolution manifest.
+    /// Absent outside an invocation that stored a manifest.
+    static TOOL_SKILL_PINS: Option<Vec<crate::skill_package::SkillPin>>;
+}
+
+fn invocation_skill_pins(
+) -> &'static parking_lot::Mutex<HashMap<String, Vec<crate::skill_package::SkillPin>>> {
+    static PINS: std::sync::OnceLock<
+        parking_lot::Mutex<HashMap<String, Vec<crate::skill_package::SkillPin>>>,
+    > = std::sync::OnceLock::new();
+    PINS.get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
+}
+
+/// Bind recorded pins to a task so spawned agent runs still see them.
+pub fn bind_invocation_skill_pins(task_iri: &str, pins: Vec<crate::skill_package::SkillPin>) {
+    invocation_skill_pins()
+        .lock()
+        .insert(task_iri.to_string(), pins);
+}
+
+/// Drop pins bound to a finished invocation task.
+pub fn clear_invocation_skill_pins(task_iri: &str) {
+    invocation_skill_pins().lock().remove(task_iri);
+}
+
+/// Scope recorded skill pins around one invocation's tool calls.
+pub async fn scope_skill_pins<F, T>(pins: Option<Vec<crate::skill_package::SkillPin>>, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    TOOL_SKILL_PINS.scope(pins, fut).await
+}
+
+fn recorded_skill_pins() -> Option<Vec<crate::skill_package::SkillPin>> {
+    if let Ok(Some(pins)) = TOOL_SKILL_PINS.try_with(|pins| pins.clone()) {
+        return Some(pins);
+    }
+    let task_iri = TOOL_CALLER_CONTEXT
+        .try_with(|context| {
+            context
+                .as_ref()
+                .and_then(|context| context.task_iri.clone())
+        })
+        .ok()
+        .flatten()?;
+    invocation_skill_pins().lock().get(&task_iri).cloned()
+}
+
+/// If the current invocation recorded a pin for `skill_iri`, the live skill
+/// must still match that revision and content hash.
+pub fn enforce_recorded_skill_pin(registry: &SkillRegistry, skill_iri: &str) -> Result<(), String> {
+    let Some(pins) = recorded_skill_pins() else {
+        return Ok(());
+    };
+    let Some(pin) = pins.iter().find(|pin| pin.iri == skill_iri) else {
+        return Ok(());
+    };
+    if registry.recorded_pin_matches(pin) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Skill {skill_iri} does not match the recorded resolution pin"
+        ))
+    }
+}
+
 fn current_micro_owner() -> Option<MicroToolOwner> {
     TOOL_MICRO_OWNER
         .try_with(|owner| owner.clone())
@@ -1472,6 +1539,29 @@ impl ToolExecutor {
                     PolicyGate::SyscallGate,
                     json!({"error": format!("SyscallGate rejected: {}", e)}),
                 ));
+            }
+        }
+
+        if let Some(registry) = self.shared_skill_registry.read().clone() {
+            if let Some(skill_iri) = registry.skill_iri_for_call(name) {
+                if !registry.check_signature(&skill_iri) {
+                    return Ok(ToolOutcome::denied(
+                        PolicyGate::SyscallGate,
+                        json!({
+                            "error": format!(
+                                "Skill {skill_iri} is restricted: signature is not verified"
+                            ),
+                            "tool": name,
+                            "skill_iri": skill_iri,
+                        }),
+                    ));
+                }
+                if let Err(message) = enforce_recorded_skill_pin(&registry, &skill_iri) {
+                    return Ok(ToolOutcome::denied(
+                        PolicyGate::SyscallGate,
+                        json!({"error": message, "tool": name, "skill_iri": skill_iri}),
+                    ));
+                }
             }
         }
 

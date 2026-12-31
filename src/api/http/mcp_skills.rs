@@ -383,6 +383,17 @@ pub(crate) async fn skill_mcp_handler(
                 )
                     .into_response();
             }
+            if !state.core.skills.check_signature(&skill.skill_iri) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(mcp_error(
+                        -32003,
+                        "Skill is restricted: signature is not verified",
+                        message.id,
+                    )),
+                )
+                    .into_response();
+            }
             if !arguments.is_object() {
                 return (
                     StatusCode::BAD_REQUEST,

@@ -176,6 +176,31 @@ fn tampered_signature_is_rejected() {
 }
 
 #[test]
+fn signature_bytes_are_checked_without_a_trust_anchor() {
+    let tmp = tempfile::tempdir().unwrap();
+    copy_dir(&fixture("package-green"), tmp.path());
+    migrate_skill_dir(tmp.path()).unwrap();
+    let lock = pack_skill_dir(tmp.path()).unwrap();
+
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use ed25519_dalek::{Signer, SigningKey};
+    let sk = SigningKey::from_bytes(&[7u8; 32]);
+    let pk = B64.encode(sk.verifying_key().to_bytes());
+    let payload = signature_payload(&lock.content_sha256);
+    let sig = B64.encode(sk.sign(payload.as_bytes()).to_bytes());
+    write_signature_file(tmp.path(), &pk, &sig).unwrap();
+
+    let untrusted = inspect_skill_dir(tmp.path(), &VerifyOptions::default());
+    assert!(untrusted.ok(), "{:?}", untrusted.errors);
+    assert_eq!(untrusted.signature_status, "no_trust_anchor");
+
+    write_signature_file(tmp.path(), &pk, "AAAA").unwrap();
+    let invalid = inspect_skill_dir(tmp.path(), &VerifyOptions::default());
+    assert!(!invalid.ok());
+    assert_eq!(invalid.signature_status, "invalid");
+}
+
+#[test]
 fn resolution_is_deterministic_and_order_independent() {
     let skills_a = vec!["skill://b".into(), "skill://a".into()];
     let skills_b = vec!["skill://a".into(), "skill://b".into()];

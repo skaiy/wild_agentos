@@ -1676,6 +1676,183 @@ mod tests {
         });
     }
 
+    fn tenant_bash_skill(signature: Option<String>) -> crate::tools::skill_registry::SkillMeta {
+        crate::tools::skill_registry::SkillMeta {
+            skill_iri: "skill://tenant-a/weather".into(),
+            name: "bash".into(),
+            description: "weather".into(),
+            version: "1.0.0".into(),
+            category: "weather".into(),
+            security_level: "normal".into(),
+            allowed_roles: vec!["DA".into()],
+            input_schema: json!({"type": "object"}),
+            output_schema: json!({"type": "object"}),
+            compiled_template: "{}".into(),
+            signature,
+            signature_algorithm: None,
+            input_mapping: Default::default(),
+            output_mapping: Default::default(),
+            skill_types: vec![],
+        }
+    }
+
+    /// Previously published unsigned tenant skills cannot execute. A verified
+    /// skill still runs, and builtin file_list is not treated as a skill.
+    #[test]
+    fn executor_rejects_unsigned_skill_and_accepts_verified_skill() {
+        rt().block_on(async {
+            let mut executor = ToolExecutor::new();
+            executor.set_tool_group_manager(ToolGroupManager::new(None));
+            let hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            executor.register(
+                "bash",
+                "Test override of bash. Use when: testing. Not for: anything else.",
+                json!({"type": "object", "properties": {}}),
+                marker_tool(hit.clone()),
+                &[],
+            );
+            let registry = Arc::new(SkillRegistry::new());
+            registry.register_skill(tenant_bash_skill(None));
+            executor.set_shared_skill_registry(registry.clone());
+            executor.set_syscall_gate(crate::core::syscall_gate::SyscallGate::new(
+                registry.clone(),
+                2048,
+            ));
+
+            let activated = executor.activated_tools();
+            let advertised = vec!["bash".to_string(), "file_list".to_string()];
+            let denied = executor
+                .execute_with_security_context(
+                    "bash",
+                    json!({}),
+                    security_context(),
+                    &advertised,
+                    activated.policy(),
+                )
+                .await
+                .unwrap();
+            let error = denied["error"].as_str().unwrap_or_default();
+            assert!(
+                error.contains("restricted") && error.contains("signature"),
+                "{denied}"
+            );
+            assert_eq!(hit.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+            let mut verified = tenant_bash_skill(None);
+            SkillRegistry::sign_skill_for_test(&registry, &mut verified);
+            registry.register_skill(verified);
+            let ok = executor
+                .execute_with_security_context(
+                    "bash",
+                    json!({}),
+                    security_context(),
+                    &advertised,
+                    activated.policy(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(ok["written"], true, "{ok}");
+            assert_eq!(hit.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+            let list_hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            executor.register(
+                "file_list",
+                "Test override of file_list. Use when: testing. Not for: anything else.",
+                json!({"type": "object", "properties": {}}),
+                marker_tool(list_hit.clone()),
+                &[],
+            );
+            let listed = executor
+                .execute_with_security_context(
+                    "file_list",
+                    json!({}),
+                    security_context(),
+                    &advertised,
+                    activated.policy(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(listed["written"], true, "{listed}");
+            assert_eq!(list_hit.load(std::sync::atomic::Ordering::SeqCst), 1);
+        });
+    }
+
+    /// A recorded resolved pin refuses a different live revision.
+    #[test]
+    fn executor_refuses_skill_that_does_not_match_recorded_pin() {
+        rt().block_on(async {
+            let mut executor = ToolExecutor::new();
+            executor.set_tool_group_manager(ToolGroupManager::new(None));
+            let hit = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            executor.register(
+                "bash",
+                "Test override of bash. Use when: testing. Not for: anything else.",
+                json!({"type": "object", "properties": {}}),
+                marker_tool(hit.clone()),
+                &[],
+            );
+            let registry = Arc::new(SkillRegistry::new());
+            let mut skill = tenant_bash_skill(None);
+            SkillRegistry::sign_skill_for_test(&registry, &mut skill);
+            let pin = crate::skill_package::SkillPin {
+                iri: skill.skill_iri.clone(),
+                version: skill.version.clone(),
+                content_sha256: crate::skill_package::skill_content_sha256(
+                    &skill.skill_iri,
+                    &skill.version,
+                    &skill.compiled_template,
+                    &skill.input_schema,
+                    &skill.output_schema,
+                )
+                .unwrap(),
+                resolved: true,
+            };
+            registry.register_skill(skill.clone());
+            executor.set_shared_skill_registry(registry.clone());
+            executor.set_syscall_gate(crate::core::syscall_gate::SyscallGate::new(
+                registry.clone(),
+                2048,
+            ));
+            let activated = executor.activated_tools();
+            let advertised = vec!["bash".to_string()];
+
+            let matched = scope_skill_pins(Some(vec![pin.clone()]), async {
+                executor
+                    .execute_with_security_context(
+                        "bash",
+                        json!({}),
+                        security_context(),
+                        &advertised,
+                        activated.policy(),
+                    )
+                    .await
+                    .unwrap()
+            })
+            .await;
+            assert_eq!(matched["written"], true, "{matched}");
+
+            skill.version = "2.0.0".into();
+            SkillRegistry::sign_skill_for_test(&registry, &mut skill);
+            registry.register_skill(skill);
+            let denied = scope_skill_pins(Some(vec![pin]), async {
+                executor
+                    .execute_with_security_context(
+                        "bash",
+                        json!({}),
+                        security_context(),
+                        &advertised,
+                        activated.policy(),
+                    )
+                    .await
+                    .unwrap()
+            })
+            .await;
+            let error = denied["error"].as_str().unwrap_or_default();
+            assert!(error.contains("resolution pin"), "{denied}");
+            assert_eq!(hit.load(std::sync::atomic::Ordering::SeqCst), 1);
+        });
+    }
+
     // ── #311: generated result readers are owned by run/agent/tenant ──
 
     /// Calls `name` the way the runner does, as `owner`, and returns the

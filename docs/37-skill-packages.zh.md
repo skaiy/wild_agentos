@@ -68,7 +68,10 @@ cargo run --locked --bin skill -- trust-init
 `GET /api/v1/skills` 返回 `signature_status`、`publication_status`、`published`
 和 `runtime_access`。只有核验通过的签名才是 `published` 且
 `runtime_access: allowed`。未签名、无信任锚或签名无效的技能保持 `restricted`，
-不能执行。
+不能执行。当调用名解析到某个技能时，工具执行器和 `POST /mcp` 的
+`tools/call` 执行同一规则。不是技能的内置工具不受影响。缺少信任锚不会跳过
+签名字节核验，也不会让技能变为可执行。若 invocation 记录了已解析的技能钉扎，
+执行时会拒绝不同的修订或内容哈希。
 
 准入 Lint 在信任技能之前还会检查 `compiled_template`：文本不得超过 512 KiB，
 JSON 深度不得超过 64。该扫描不把模板反序列化成解析树。同一 Lint 阶段会编译

@@ -398,10 +398,23 @@ fn verify_signature(
             sig.algorithm
         ));
     }
+    let payload = signature_payload(&lock.content_sha256);
+    // Always check the signature bytes against the declared public key.
+    // A missing trust anchor must not skip that check or make the package
+    // executable.
+    if !matches!(
+        crate::skill_graph::security::verify_ed25519(
+            &sig.public_key,
+            payload.as_bytes(),
+            &sig.signature
+        ),
+        Ok(true)
+    ) {
+        return Err("package signature is invalid for the declared public key".into());
+    }
     if options.trusted_keys.is_empty() {
         return Ok("no_trust_anchor".into());
     }
-    let payload = signature_payload(&lock.content_sha256);
     let mut matched_key = false;
     for key in &options.trusted_keys {
         if key.trim() == sig.public_key.trim() {

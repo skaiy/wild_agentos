@@ -892,6 +892,39 @@ impl SkillRegistry {
             .map(|cached| cached.basic.skill_iri.clone())
     }
 
+    /// Resolve a call name to a skill IRI when the name is a skill IRI or a
+    /// registered skill name. Builtin tools that are not skills return `None`.
+    pub fn skill_iri_for_call(&self, name: &str) -> Option<String> {
+        if self.get_skill(name).is_some() {
+            Some(name.to_string())
+        } else {
+            self.skill_iri_for_tool_name(name)
+        }
+    }
+
+    /// A recorded resolved pin must match the live skill revision and hash.
+    pub fn recorded_pin_matches(&self, pin: &crate::skill_package::SkillPin) -> bool {
+        if !pin.resolved {
+            return false;
+        }
+        let Some(skill) = self.get_skill(&pin.iri) else {
+            return false;
+        };
+        if skill.version != pin.version {
+            return false;
+        }
+        crate::skill_package::skill_content_sha256(
+            &skill.skill_iri,
+            &skill.version,
+            &skill.compiled_template,
+            &skill.input_schema,
+            &skill.output_schema,
+        )
+        .ok()
+        .as_deref()
+            == Some(pin.content_sha256.as_str())
+    }
+
     pub fn get_skill_basic(&self, skill_iri: &str) -> Option<SkillBasic> {
         let skills = self.skills.read();
         skills.get(skill_iri).map(|c| c.basic.clone())

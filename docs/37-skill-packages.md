@@ -74,7 +74,12 @@ Never commit a private key.
 `GET /api/v1/skills` reports `signature_status`, `publication_status`,
 `published`, and `runtime_access`. Only a verified signature is `published`
 with `runtime_access: allowed`. Unsigned, untrusted, or invalid skills stay
-`restricted` and cannot execute.
+`restricted` and cannot execute. The tool executor and `POST /mcp`
+`tools/call` apply that rule when the called name resolves to a skill.
+Builtin tools that are not skills are unchanged. A missing trust anchor does
+not skip signature-byte checks and does not make a skill executable. When an
+invocation records a resolved skill pin, execution refuses a different
+revision or content hash.
 
 Admission lint also checks `compiled_template` before the skill is trusted:
 the text must stay within 512 KiB and JSON depth 64. The lint scan does not
