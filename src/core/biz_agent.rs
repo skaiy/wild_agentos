@@ -145,7 +145,7 @@ impl BizAgent {
                 output: None,
                 jsonld_output: None,
                 artifacts: Vec::new(),
-                errors: vec![e.to_string()],
+                errors: vec![crate::gateway::recorded_error_class(&e)],
                 turn_count: 0,
                 tool_call_count: 0,
                 five_w2h_updates: None,
@@ -206,7 +206,7 @@ impl BizAgent {
                 };
                 let role = self.role();
 
-                let handle = tokio::spawn(async move {
+                let handle = crate::observability::spawn_with_context(async move {
                     let sub = BizAgent::new(sub_id, role, &agent_md, runner, config);
                     sub.execute_mono(sub_ctx).await
                 });

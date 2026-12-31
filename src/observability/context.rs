@@ -1,6 +1,7 @@
 //! Request-scoped correlation context for logs, metrics, and timelines.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::future::Future;
 
 tokio::task_local! {
     static OBS_CONTEXT: ObsContext;
@@ -11,7 +12,27 @@ thread_local! {
 }
 
 tokio::task_local! {
-    static LLM_CONFIG_FAILED: std::cell::Cell<bool>;
+    static LLM_CONFIG_FAILED: Cell<bool>;
+}
+
+/// Restores the previous thread-local context when a scope ends or is dropped.
+struct ThreadContextGuard {
+    previous: Option<ObsContext>,
+}
+
+impl ThreadContextGuard {
+    fn install(ctx: ObsContext) -> Self {
+        let previous = THREAD_CONTEXT.with(|slot| slot.replace(Some(ctx)));
+        Self { previous }
+    }
+}
+
+impl Drop for ThreadContextGuard {
+    fn drop(&mut self) {
+        THREAD_CONTEXT.with(|slot| {
+            *slot.borrow_mut() = self.previous.take();
+        });
+    }
 }
 
 /// Stable attributes carried on every span in one invocation or task.
@@ -64,12 +85,19 @@ impl ObsContext {
     }
 }
 
-/// Current context from the Tokio task, then the thread fallback.
+/// Current correlation context.
+///
+/// Async tasks read only the task-local value. They never inherit a leftover
+/// thread-local tenant. Synchronous work outside a Tokio runtime may still
+/// read the thread-local installed by [`scope_sync`].
 pub fn current_context() -> Option<ObsContext> {
-    OBS_CONTEXT
-        .try_with(|ctx| ctx.clone())
-        .ok()
-        .or_else(|| THREAD_CONTEXT.with(|slot| slot.borrow().clone()))
+    if let Ok(ctx) = OBS_CONTEXT.try_with(|ctx| ctx.clone()) {
+        return Some(ctx);
+    }
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return None;
+    }
+    THREAD_CONTEXT.with(|slot| slot.borrow().clone())
 }
 
 /// True only inside the current invocation after `llm_not_configured`.
@@ -86,27 +114,48 @@ pub fn mark_permanent_llm_config_error() {
     let _ = LLM_CONFIG_FAILED.try_with(|flag| flag.set(true));
 }
 
-/// Run `fut` with `ctx` installed on this task and thread.
+/// Run `fut` with `ctx` installed on this task. A Drop guard restores any
+/// previous thread-local value if the future is cancelled or times out.
 pub async fn scope<F, T>(ctx: ObsContext, fut: F) -> T
 where
-    F: std::future::Future<Output = T>,
+    F: Future<Output = T>,
 {
-    let previous = THREAD_CONTEXT.with(|slot| slot.replace(Some(ctx.clone())));
-    let result = LLM_CONFIG_FAILED
-        .scope(std::cell::Cell::new(false), OBS_CONTEXT.scope(ctx, fut))
-        .await;
-    THREAD_CONTEXT.with(|slot| {
-        *slot.borrow_mut() = previous;
-    });
-    result
+    let _thread = ThreadContextGuard::install(ctx.clone());
+    LLM_CONFIG_FAILED
+        .scope(Cell::new(false), OBS_CONTEXT.scope(ctx, fut))
+        .await
 }
 
 /// Install `ctx` on the current thread for synchronous work.
 pub fn scope_sync<T>(ctx: ObsContext, f: impl FnOnce() -> T) -> T {
-    let previous = THREAD_CONTEXT.with(|slot| slot.replace(Some(ctx)));
-    let result = f();
-    THREAD_CONTEXT.with(|slot| {
-        *slot.borrow_mut() = previous;
-    });
-    result
+    let _guard = ThreadContextGuard::install(ctx);
+    f()
+}
+
+/// Spawn `fut` with the current task context copied in. A task with no
+/// context records as untenanted and does not inherit a leftover thread value.
+pub fn spawn_with_context<F>(fut: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let ctx = current_context();
+    let failed = permanent_llm_config_error_seen();
+    tokio::spawn(async move {
+        match ctx {
+            Some(ctx) => {
+                let thread_ctx = ctx.clone();
+                LLM_CONFIG_FAILED
+                    .scope(
+                        Cell::new(failed),
+                        OBS_CONTEXT.scope(ctx, async move {
+                            let _thread = ThreadContextGuard::install(thread_ctx);
+                            fut.await
+                        }),
+                    )
+                    .await
+            }
+            None => fut.await,
+        }
+    })
 }

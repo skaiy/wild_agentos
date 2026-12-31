@@ -515,6 +515,7 @@ impl ObservabilitySettings {
                     "observability.otlp.endpoint must be an http:// or https:// URL".to_string(),
                 );
             }
+            crate::observability::otlp::normalize_endpoint(endpoint)?;
             if self.otlp.timeout_ms == 0 {
                 return Err("observability.otlp.timeout_ms must be >= 1".to_string());
             }

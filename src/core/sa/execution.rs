@@ -277,7 +277,7 @@ impl SupervisorAgent {
             let tid = cycle_id.to_string();
             let runner_clone = runner.clone();
 
-            handles.push(tokio::spawn(async move {
+            handles.push(crate::observability::spawn_with_context(async move {
                 let agent_id = format!("{}_{}_{}", tid, role, uuid::Uuid::new_v4().hyphenated());
                 let mut agent = AgentInstance::new(agent_id, role);
                 let iri = ctx.task_iri.clone();
@@ -997,7 +997,7 @@ impl SupervisorAgent {
                                 output: None,
                                 jsonld_output: None,
                                 artifacts: vec![],
-                                errors: vec![],
+                                errors: vec![crate::gateway::recorded_error_class(&e)],
                                 turn_count: 0,
                                 tool_call_count: 0,
                                 five_w2h_updates: None,

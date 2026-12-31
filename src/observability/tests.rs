@@ -223,7 +223,16 @@ async fn otlp_export_does_not_follow_redirects() {
         axum::serve(redirect_listener, redirect).await.unwrap();
     });
 
-    let response = otlp::test_client()
+    let exporter = otlp::OtlpExporter::from_settings(&crate::config::settings::OtlpSettings {
+        enabled: true,
+        endpoint: format!("http://{redirect_addr}"),
+        timeout_ms: 3000,
+    })
+    .expect("production OTLP exporter");
+    let client = exporter
+        .http_client()
+        .expect("enabled exporter has the production client");
+    let response = client
         .post(format!("http://{redirect_addr}/v1/traces"))
         .header("content-type", "application/json")
         .body("{}")
@@ -356,4 +365,99 @@ fn json_log_redacts_assignment_text_without_breaking_json() {
     );
     assert!(!input.contains("hunter2"), "{redacted}");
     assert!(input.contains("[REDACTED]"), "{redacted}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn spawned_task_does_not_write_another_tenant_timeline() {
+    let guard = InvocationGuard::start("inv_spawn_iso_a", "tenant-a", "project-a", None, None);
+    crate::observability::spans::scope_invocation(&guard, async {
+        let seen = tokio::spawn(async {
+            let ctx = context::current_context();
+            record_llm_call("spawned-model", 1, 1, None, 1, "ok", None);
+            ctx
+        })
+        .await
+        .expect("spawned task");
+        assert!(
+            seen.is_none(),
+            "an independent spawn must not inherit the parent tenant"
+        );
+
+        let passed = context::spawn_with_context(async {
+            context::current_context()
+                .and_then(|ctx| ctx.tenant)
+                .unwrap_or_default()
+        })
+        .await
+        .expect("spawn with context");
+        assert_eq!(passed, "tenant-a");
+    })
+    .await;
+    guard.finish("ok", None);
+
+    let timeline = super::runtime()
+        .timelines
+        .load("inv_spawn_iso_a")
+        .expect("timeline");
+    assert_eq!(timeline.tenant.as_deref(), Some("tenant-a"));
+    assert!(
+        timeline
+            .steps
+            .iter()
+            .all(|step| step.kind != "llm" || step.name != "spawned-model"),
+        "an unscoped spawn must not write the parent tenant timeline"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_scope_does_not_leave_tenant_on_later_records() {
+    let guard = InvocationGuard::start(
+        "inv_cancel_iso",
+        "tenant-cancel",
+        "project-cancel",
+        None,
+        None,
+    );
+    let timed_out = tokio::time::timeout(
+        std::time::Duration::from_millis(20),
+        crate::observability::spans::scope_invocation(&guard, async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }),
+    )
+    .await;
+    assert!(timed_out.is_err(), "the scoped future must be cancelled");
+    assert!(
+        context::current_context().is_none(),
+        "a cancelled scope must not leave tenant context on the worker"
+    );
+    record_llm_call("after-cancel", 1, 1, None, 1, "ok", None);
+    guard.finish("error", Some("cancelled"));
+
+    let timeline = super::runtime()
+        .timelines
+        .load("inv_cancel_iso")
+        .expect("timeline");
+    assert!(
+        timeline
+            .steps
+            .iter()
+            .all(|step| step.kind != "llm" || step.name != "after-cancel"),
+        "a later record must not carry the cancelled tenant"
+    );
+}
+
+#[test]
+fn otlp_endpoint_refuses_link_local_and_metadata_hosts() {
+    for endpoint in [
+        "http://169.254.169.254",
+        "http://169.254.1.1:4318",
+        "http://[fe80::1]:4318",
+        "http://metadata.google.internal",
+        "http://100.100.100.200",
+    ] {
+        let err = otlp::normalize_endpoint(endpoint).expect_err(endpoint);
+        assert!(err.contains("link-local or metadata"), "{endpoint}: {err}");
+    }
+    assert!(otlp::normalize_endpoint("http://127.0.0.1:4318").is_ok());
+    assert!(otlp::normalize_endpoint("http://10.0.0.8:4318").is_ok());
 }

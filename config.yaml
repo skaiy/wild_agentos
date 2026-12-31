@@ -146,8 +146,9 @@ logging:
     - "secret"
 
 # OTLP export is off until an operator sets enabled: true.
-# The HTTP client uses rustls. endpoint is the collector base URL;
-# traces are posted to {endpoint}/v1/traces.
+# The HTTP client uses rustls and does not follow redirects.
+# endpoint is the collector base URL; traces are posted to {endpoint}/v1/traces.
+# Loopback and private collectors are allowed. Link-local and metadata hosts are refused.
 observability:
   otlp:
     enabled: false

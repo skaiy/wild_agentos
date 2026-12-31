@@ -326,7 +326,7 @@ pub(crate) async fn stream_task_handler(
             let finish_task = task_iri.clone();
             let shutdown = state.shutdown.clone();
             tokio::spawn(async move {
-                let execution = tokio::spawn(async move {
+                let execution = crate::observability::spawn_with_context(async move {
                     executor.execute(spec).await;
                 });
 

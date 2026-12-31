@@ -37,13 +37,7 @@ impl OtlpExporter {
             return Ok(Self::disabled());
         }
         let endpoint = normalize_endpoint(&settings.endpoint)?;
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(settings.timeout_ms.max(1)))
-            .use_rustls_tls()
-            // A collector redirect must not send telemetry to another host.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| format!("otlp client: {e}"))?;
+        let client = production_client(Duration::from_millis(settings.timeout_ms.max(1)))?;
         Ok(Self {
             enabled: true,
             endpoint,
@@ -55,6 +49,12 @@ impl OtlpExporter {
 
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// HTTP client used for OTLP export. Tests use this production client.
+    #[cfg(test)]
+    pub(crate) fn http_client(&self) -> Option<&reqwest::Client> {
+        self.client.as_ref()
     }
 
     pub fn record(&self, step: TimelineStep) {
@@ -124,17 +124,17 @@ impl OtlpExporter {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_client() -> reqwest::Client {
+fn production_client(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
+        .timeout(timeout)
         .use_rustls_tls()
+        // A collector redirect must not send telemetry to another host.
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .expect("otlp test client")
+        .map_err(|e| format!("otlp client: {e}"))
 }
 
-fn normalize_endpoint(raw: &str) -> Result<String, String> {
+pub(crate) fn normalize_endpoint(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("observability.otlp.endpoint is empty".to_string());
@@ -142,10 +142,54 @@ fn normalize_endpoint(raw: &str) -> Result<String, String> {
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return Err("observability.otlp.endpoint must be an http(s) URL".to_string());
     }
+    refuse_unsafe_otlp_host(trimmed)?;
     if trimmed.ends_with("/v1/traces") {
         Ok(trimmed.to_string())
     } else {
         Ok(format!("{}/v1/traces", trimmed.trim_end_matches('/')))
+    }
+}
+
+/// Loopback and private collectors stay allowed. Link-local and cloud
+/// metadata hosts are refused.
+fn refuse_unsafe_otlp_host(endpoint: &str) -> Result<(), String> {
+    let url = reqwest::Url::parse(endpoint)
+        .map_err(|_| "observability.otlp.endpoint must be an http(s) URL".to_string())?;
+    let Some(host) = url.host_str() else {
+        return Err("observability.otlp.endpoint must include a host".to_string());
+    };
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    let lowered = host.to_ascii_lowercase();
+    if matches!(
+        lowered.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "metadata" | "instance-data"
+    ) {
+        return Err(
+            "observability.otlp.endpoint must not use a link-local or metadata host".to_string(),
+        );
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_link_local_or_metadata_ip(ip) {
+            return Err(
+                "observability.otlp.endpoint must not use a link-local or metadata host"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn is_link_local_or_metadata_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let [a, b, _, _] = ip.octets();
+            (a == 169 && b == 254) || ip == std::net::Ipv4Addr::new(100, 100, 100, 200)
+        }
+        std::net::IpAddr::V6(ip) => {
+            let first = ip.segments()[0];
+            first & 0xffc0 == 0xfe80
+                || ip == std::net::Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)
+        }
     }
 }
 

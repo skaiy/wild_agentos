@@ -26,8 +26,12 @@ Use it to open the same run again from the invocation resource or the task.
 Timelines are stored under `<data_dir>/invocation_timelines/<invocation_id>.json`.
 Writes are atomic and owner-only. A timeline keeps at most 2,000 steps.
 Finished timelines stay in memory only up to 256 runs; older finished runs
-are read back from disk. Timeline files older than 7 days are removed, and
-in-memory timelines older than 7 days are dropped with them.
+are read back from disk. Running timelines are kept even when that bound is
+reached, and a running timeline is not deleted just because it has been idle
+for 7 days. Finished timeline files older than 7 days are removed, and
+finished in-memory timelines older than 7 days are dropped with them.
+Async work reads correlation context from the current task only. A spawned
+task records under a tenant only when that context is passed in.
 
 ## Logs
 
@@ -100,6 +104,9 @@ format.
 OTLP export is off until `observability.otlp.enabled` is `true`. The client
 uses rustls and does not follow redirects. `endpoint` is the collector base
 URL; spans are posted to `{endpoint}/v1/traces` as OTLP/HTTP JSON.
+Loopback and private collector addresses remain allowed so a local or
+in-cluster collector can be used. Link-local and cloud metadata hosts are
+refused.
 
 ```yaml
 observability:

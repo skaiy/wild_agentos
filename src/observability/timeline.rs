@@ -91,18 +91,16 @@ impl TimelineStore {
     pub fn push_step(&self, invocation_id: &str, step: TimelineStep) {
         let snapshot = {
             let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
-            let timeline = memory
-                .entry(invocation_id.to_string())
-                .or_insert_with(|| Timeline {
-                    invocation_id: invocation_id.to_string(),
-                    trace_id: step.trace_id.clone(),
-                    tenant: None,
-                    project: None,
-                    agent: None,
-                    task_iri: None,
-                    replay_ref: invocation_id.to_string(),
-                    steps: Vec::new(),
-                });
+            if !memory.contains_key(invocation_id) {
+                if let Some(loaded) = self.load_from_disk(invocation_id) {
+                    memory.insert(invocation_id.to_string(), loaded);
+                }
+            }
+            let Some(timeline) = memory.get_mut(invocation_id) else {
+                // A missing running timeline must not be replaced by a
+                // tenant-less stub that would overwrite the original file.
+                return;
+            };
             if timeline.steps.len() < MAX_STEPS {
                 timeline.steps.push(step);
             }
@@ -202,6 +200,9 @@ impl TimelineStore {
                 if !expired {
                     continue;
                 }
+                if timeline_file_is_running(&path) {
+                    continue;
+                }
                 if std::fs::remove_file(&path).is_ok() {
                     removed += 1;
                     if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
@@ -232,6 +233,11 @@ impl TimelineStore {
         let cutoff = SystemTime::now()
             .checked_sub(TIMELINE_RETENTION)
             .unwrap_or(SystemTime::UNIX_EPOCH);
+        let bytes = std::fs::read(&path).ok()?;
+        let timeline: Timeline = serde_json::from_slice(&bytes).ok()?;
+        if timeline_is_running(&timeline) {
+            return Some(timeline);
+        }
         if std::fs::metadata(&path)
             .and_then(|meta| meta.modified())
             .is_ok_and(|modified| modified < cutoff)
@@ -239,8 +245,7 @@ impl TimelineStore {
             let _ = std::fs::remove_file(&path);
             return None;
         }
-        let bytes = std::fs::read(path).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        Some(timeline)
     }
 
     fn persist(&self, timeline: &Timeline) -> std::io::Result<()> {
@@ -272,6 +277,13 @@ fn timeline_is_running(timeline: &Timeline) -> bool {
         .is_some_and(|step| step.outcome == "running")
 }
 
+fn timeline_file_is_running(path: &Path) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Timeline>(&bytes).ok())
+        .is_some_and(|timeline| timeline_is_running(&timeline))
+}
+
 fn timeline_older_than(timeline: &Timeline, cutoff: SystemTime) -> bool {
     let stamp = timeline
         .steps
@@ -298,13 +310,7 @@ fn evict_memory(memory: &mut HashMap<String, Timeline>, keep: Option<&str>) {
                 keep.is_none_or(|keep_id| id.as_str() != keep_id) && timeline_finished(timeline)
             })
             .map(|(id, _)| id.clone())
-            .next()
-            .or_else(|| {
-                memory
-                    .keys()
-                    .find(|id| keep.is_none_or(|keep_id| id.as_str() != keep_id))
-                    .cloned()
-            });
+            .next();
         let Some(id) = victim else {
             break;
         };
@@ -413,5 +419,67 @@ mod tests {
         store.sweep_expired();
         assert_eq!(store.memory_len(), 0);
         assert!(store.load("inv_mem_old").is_none());
+    }
+
+    #[test]
+    fn retention_keeps_running_timelines_older_than_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TimelineStore::from_data_dir(dir.path());
+        store.start_invocation(running_timeline("inv_running_old"));
+        let path = store.path_for("inv_running_old");
+        let past = SystemTime::now() - TIMELINE_RETENTION - Duration::from_secs(60);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(past).unwrap();
+        drop(file);
+        store.sweep_expired();
+        assert!(path.exists(), "a running timeline must not be deleted");
+        let loaded = store.load("inv_running_old").expect("running timeline");
+        assert_eq!(loaded.tenant.as_deref(), Some("tenant-a"));
+        assert_eq!(loaded.steps[0].outcome, "running");
+    }
+
+    #[test]
+    fn memory_does_not_evict_running_timelines_over_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TimelineStore::from_data_dir(dir.path());
+        for i in 0..(MAX_MEMORY_TIMELINES + 3) {
+            store.start_invocation(running_timeline(&format!("inv_run_{i}")));
+        }
+        assert!(
+            store.memory_len() > MAX_MEMORY_TIMELINES,
+            "running timelines stay in memory when none have finished"
+        );
+        assert!(store.load("inv_run_0").is_some());
+    }
+
+    #[test]
+    fn missing_running_timeline_is_not_replaced_by_a_tenantless_stub() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TimelineStore::from_data_dir(dir.path());
+        store.start_invocation(running_timeline("inv_keep_tenant"));
+        {
+            let mut memory = store.memory.lock().unwrap_or_else(|e| e.into_inner());
+            memory.remove("inv_keep_tenant");
+        }
+        store.push_step(
+            "inv_keep_tenant",
+            TimelineStep {
+                step_id: "llm-1".into(),
+                parent_step_id: None,
+                kind: "llm".into(),
+                name: "demo-model".into(),
+                trace_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                span_id: "cccccccccccccccc".into(),
+                started_at: "2026-12-31T00:00:02Z".into(),
+                ended_at: Some("2026-12-31T00:00:03Z".into()),
+                latency_ms: Some(1),
+                outcome: "ok".into(),
+                error_class: None,
+                attrs: serde_json::Map::new(),
+            },
+        );
+        let loaded = store.load("inv_keep_tenant").expect("original timeline");
+        assert_eq!(loaded.tenant.as_deref(), Some("tenant-a"));
+        assert!(loaded.steps.iter().any(|step| step.kind == "llm"));
     }
 }

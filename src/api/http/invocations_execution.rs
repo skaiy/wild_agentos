@@ -826,7 +826,8 @@ async fn run_invocation_body(
     // The terminal state comes only from what `execute` returns. Events on the
     // shared bus can come from other components (the memory scheduler emits
     // `TASK_COMPLETED`) or from callers, so the bridge never reads them (#337).
-    let mut execution = tokio::spawn(async move { executor.execute(spec).await });
+    let mut execution =
+        crate::observability::spawn_with_context(async move { executor.execute(spec).await });
 
     let join = tokio::select! {
         biased;

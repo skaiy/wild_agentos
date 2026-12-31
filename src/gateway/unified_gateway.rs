@@ -23,7 +23,17 @@ pub fn is_permanent_llm_config_error(error: &CoreError) -> bool {
 /// Exact class match for a recorded PDCA error. A retryable message that merely
 /// mentions the class token is not permanent.
 pub fn is_permanent_llm_config_class(class: &str) -> bool {
-    class == LLM_NOT_CONFIGURED
+    class == LLM_NOT_CONFIGURED || class == CoreError::LlmNotConfigured.to_string()
+}
+
+/// Recorded PDCA error text for a typed failure. Permanent LLM configuration
+/// errors keep the exact class token so a later cycle can stop.
+pub fn recorded_error_class(error: &CoreError) -> String {
+    if is_permanent_llm_config_error(error) {
+        LLM_NOT_CONFIGURED.to_string()
+    } else {
+        error.to_string()
+    }
 }
 
 fn llm_not_configured_error() -> CoreError {
@@ -2138,6 +2148,17 @@ mod tests {
             "failed",
             "llm_not_configured",
             &["llm_not_configured".to_string()]
+        ));
+        assert_eq!(super::recorded_error_class(&error), "llm_not_configured");
+        assert!(!super::should_retry_pdca_after_failure(
+            "failed",
+            "Wave node dispatch failed: llm_not_configured",
+            &[super::recorded_error_class(&error)]
+        ));
+        assert!(!super::should_retry_pdca_after_failure(
+            "failed",
+            &error.to_string(),
+            &[error.to_string()]
         ));
         let retryable = CoreError::Internal {
             message: "upstream mentioned llm_not_configured during a 503".to_string(),
