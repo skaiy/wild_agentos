@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- Ontology action proposal close states are now `rejected` and `withdrawn`.
+  Clients that only recognize `rejected` must also recognize `withdrawn`.
 - Task terminal status is a single source of truth: failed or exhausted PDCA
   runs archive as `failed`, SSE reports `failed`, and archive never defaults a
   non-terminal record to `completed`. Non-retryable errors such as
@@ -33,7 +35,6 @@
 - Invocation terminal state is projected onto the bound task. PDCA dispatch
   timeout signals inner LLM and tool calls before the waiter returns.
   WorkspaceMonitor start failure stops startup.
-
 - Hardened claims-scoped KB retrieval: foreign KB ids now use a uniform
   not-found response, and KB ownership validation is cached and invalidated on
   vector mutations.

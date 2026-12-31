@@ -197,6 +197,8 @@ production HS256 configuration.
   online corpus jobs/watchers and KE governance boundaries
 - [Ontology Action data sandbox](docs/15-ontology-action-sandbox.md) — HITL
   staging, guardrails, and audit
+- [Ontology action preview](docs/39-action-preview.md) — branch preview,
+  approval, revert, and time-travel
 - [Ontology KE golden-freeze policy](docs/22-ontology-ke-golden-freeze-policy.md)
 - [Admin control-plane API matrix](docs/23-admin-control-plane-api-matrix.md) —
   current Admin-to-kernel API coverage and access boundaries

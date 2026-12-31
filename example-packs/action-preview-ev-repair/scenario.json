@@ -1,0 +1,57 @@
+{
+  "id": "action-preview-ev-repair",
+  "fictional_data_only": true,
+  "description": "Propose, preview, approve, conflict-check, revert, and time-travel ontology actions against a fictional EV-repair graph.",
+  "seed": [
+    {
+      "type": "Vehicle",
+      "key": "LVIN123"
+    },
+    {
+      "type": "FaultCode",
+      "key": "P0A80"
+    },
+    {
+      "type": "Battery",
+      "key": "BAT-001",
+      "soh": 80
+    },
+    {
+      "type": "VehicleModel",
+      "key": "M-001"
+    }
+  ],
+  "steps": [
+    {
+      "action_id": "GenerateRepairOrder",
+      "target": "P0A80",
+      "params": {
+        "vehicle_vin": "LVIN123",
+        "assigned_to": "tech-7"
+      },
+      "policy": "preview_only",
+      "expect": "production unchanged; RepairOrder created on the branch"
+    },
+    {
+      "action_id": "MarkRecall",
+      "params": {
+        "model_id": "M-001",
+        "recall_reason": "cell batch drift"
+      },
+      "policy": "auto",
+      "expect": "pending_approval because recall is high-risk"
+    },
+    {
+      "action_id": "UpdateBatterySoh",
+      "params": {
+        "battery_id": "BAT-001",
+        "soh": 91
+      },
+      "policy": "preview_only",
+      "conflict_with": {
+        "soh": 72
+      },
+      "expect": "second apply of the same battery is a conflict"
+    }
+  ]
+}
