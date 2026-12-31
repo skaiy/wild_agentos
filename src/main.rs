@@ -174,9 +174,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match tokio::net::TcpListener::bind(http_addr).await {
             Ok(listener) => {
                 tracing::info!("Agent OS HTTP/SSE server starting on {}", http_addr);
-                if let Err(e) = axum::serve(listener, http_router)
-                    .with_graceful_shutdown(http_shutdown.cancelled_owned())
-                    .await
+                if let Err(e) = axum::serve(
+                    listener,
+                    axum::ServiceExt::<axum::extract::Request>::into_make_service(http_router),
+                )
+                .with_graceful_shutdown(http_shutdown.cancelled_owned())
+                .await
                 {
                     tracing::error!("HTTP server error: {}", e);
                     Err(e.to_string())

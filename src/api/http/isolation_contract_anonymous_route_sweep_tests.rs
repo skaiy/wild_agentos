@@ -28,7 +28,7 @@ use super::{
 };
 
 /// Routes that are intentionally reachable without credentials.
-pub(crate) const ANONYMOUS_ALLOWLIST: &[(&str, &str)] = &[("GET", "/health")];
+pub(crate) const ANONYMOUS_ALLOWLIST: &[(&str, &str)] = &[("GET", "/health"), ("GET", "/ready")];
 
 /// TEMPORARY (P2): routes known to answer anonymous calls, deferred to the
 /// referenced follow-up issue. Kept separate from `ANONYMOUS_ALLOWLIST`; an
