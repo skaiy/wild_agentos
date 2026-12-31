@@ -404,7 +404,10 @@ pub(crate) async fn create_agent_handler(
         None => {
             return (
                 StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "verified isolation claims required for agent creation" })),
+                Json(json!({
+                    "error": "verified isolation claims required for agent creation",
+                    "hint": "Send Authorization: Bearer <token> with a JWT that includes tenant_id, project_id, and the DA role. For local development, mint one with ./scripts/mint_local_token.sh.",
+                })),
             )
                 .into_response()
         }

@@ -30,7 +30,9 @@ Security vulnerabilities must not be reported through public issues or pull requ
 
 ### Prerequisites
 
-- **Rust** 1.78 or later (install via [rustup](https://rustup.rs))
+- **Rust** 1.92.0 (pinned in `rust-toolchain.toml`; install via [rustup](https://rustup.rs))
+- **protoc** (Protocol Buffers compiler)
+- **C++ toolchain and standard library** (Debian/Ubuntu: `build-essential cmake`; Fedora: `gcc gcc-c++ libstdc++-devel cmake`; Arch: `base-devel cmake`; macOS: Xcode Command Line Tools). RocksDB and tree-sitter compile native code. If `c++` is clang and cannot find `<memory>` or `libstdc++`, `make build` retries with gcc/g++ as compiler and linker. Setting `CXX=g++` alone is not enough when the default linker cannot find `libstdc++`. Native Windows is not a documented onboarding path; use WSL.
 - **Oxigraph** (compiled automatically as a Rust dependency; RDF graph store queried with SPARQL 1.1)
 - **redb** (compiled automatically; L0 persistent key-value store in `src/memory/l0_store.rs`)
 - **hyperspace-engine** (workspace crate; embedded HNSW vector index — no external vector database)
@@ -41,17 +43,20 @@ Security vulnerabilities must not be reported through public issues or pull requ
 ```bash
 # Clone the repository
 git clone https://github.com/skaiy/wild_agentos.git
-cd Wild_AgentOS
+cd wild_agentos
 
-# Copy example environment file
-cp .env.example .env
+# First agent, no paid model key (local echo model, clearly labeled)
+./scripts/quickstart.sh
 
-# Build the project (Oxigraph, redb, and hyperspace-engine compile as Rust deps)
-cargo build --release
-
-# Run the test suite
-cargo test
+# Or build and test the workspace. `make build` retries with gcc/g++ when
+# the default compiler or linker cannot find the C++ standard library.
+make build
+make test
 ```
+
+See [docs/00-quickstart.md](docs/00-quickstart.md) for doctor, local JWT setup, and real gateway configuration.
+
+Local HS256 startup needs `AGENTOS_JWT_SECRET` of at least 32 random bytes. After Core is running, mint a token with `./scripts/mint_local_token.sh`. Copy `.env.example` only as a local checklist; never commit a real secret.
 
 ### IDE Setup
 
@@ -62,26 +67,19 @@ We recommend using [VS Code](https://code.visualstudio.com/) with the [rust-anal
 The project follows a layered architecture. Here are the key directories:
 
 ```
-Wild_AgentOS/
-├── api/                    # API definitions (gRPC / REST interfaces)
-├── batch/                  # Batch Agent background maintenance system
-├── config/                 # Configuration files (agent roles, templates, rules)
-├── core/                   # Core engine (SA scheduler, AgentRunner, PDCA orchestration)
-├── gateway/                # Syscall gate (SyscallGate / ToolGuard / StageGate)
-├── jsonld/                 # JSON-LD semantic engine (context, framing, type routing)
-├── llm/                    # LLM communication layer (SSE streaming, response parsing)
-├── memory/                 # Four-level memory system (L0–L3, MESI consistency)
-├── methodology/            # Engineering methodology (5W2H, Jikotei Kanketsu, TPS principles)
-├── perception/             # Perception engines (situation, health, patterns, conflict)
-├── root_cause/             # Root cause analysis engine (RootCauseEngine)
-├── skill_graph/            # Skill graph (store, discovery, evolution, conflict detection)
-├── templates/              # Prompt templates (agent roles, batch agents, design docs)
-├── tools/                  # Tool system (ToolExecutor / MCP / Hooks / result router)
-├── utils/                  # Common utility functions
-├── worker/                 # Task workers and sandbox execution
-├── lib.rs                  # Library root entry point
-├── main.rs                 # Main program entry point
-└── permissions.rs          # Permissions and role-based whitelist definitions
+wild_agentos/
+├── src/                    # Core library and `wild-agent-os-core` binary
+│   ├── api/                # HTTP and gRPC interfaces
+│   ├── cli.rs              # --help, doctor, and argument parsing
+│   ├── config/             # Settings load and validation
+│   └── ...
+├── crates/                 # Workspace crates (vector index, ontologies)
+├── apps/                   # Optional companion applications
+├── docs/                   # Bilingual documentation
+├── scripts/                # quickstart, doctor helpers, CI checks
+├── config.yaml             # Default runtime configuration
+├── rust-toolchain.toml     # Pinned Rust 1.92.0
+└── Makefile                # quickstart, doctor, docs-drift
 ```
 
 ## Adding New Features
@@ -142,7 +140,7 @@ We rely heavily on automated tests:
 - **Unit tests**: Run with `cargo test`. Place tests inside the module they test (e.g., `#[cfg(test)] mod tests { ... }`)
 - **Integration tests**: Located in `tests/`. These test full workflows (e.g., a complete PDCA cycle).
 - **Memory tests**: L0 uses redb (file-backed; tests typically use a temp directory). The graph layer is Oxigraph (SPARQL 1.1); in-memory stores can run in parallel without conflict. Use `Arc<Mutex<Store>>` for shared Oxigraph state. Vector search uses the in-repo `hyperspace-engine` crate.
-- **LLM mocking**: For tests that involve LLM calls, we provide mock implementations in `src/testing/mock_llm.rs`. Use these to avoid network calls.
+- **LLM tests**: unit tests stub the gateway with local HTTP fixtures. The onboarding quickstart uses `scripts/local_echo_llm.py`, a clearly labeled local echo model, not a test mock that hides failures.
 
 Before submitting, ensure:
 ```bash

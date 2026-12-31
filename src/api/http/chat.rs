@@ -69,7 +69,10 @@ pub(crate) async fn agent_chat_handler(
     if message.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "message 不能为空" })),
+            Json(json!({
+                "error": "message 不能为空",
+                "hint": "Send a JSON body with a non-empty `message` string.",
+            })),
         );
     }
     let claims = match identity.isolation_claims() {
@@ -77,7 +80,10 @@ pub(crate) async fn agent_chat_handler(
         None => {
             return (
                 StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "verified isolation claims required for chat" })),
+                Json(json!({
+                    "error": "verified isolation claims required for chat",
+                    "hint": "Send Authorization: Bearer <token> with a JWT that includes tenant_id and project_id. For local development, mint one with ./scripts/mint_local_token.sh.",
+                })),
             )
         }
     };
@@ -1670,6 +1676,23 @@ async fn build_chat_context_with_fallback(
     })
 }
 
+fn llm_gateway_error_body(error: &crate::CoreError) -> Value {
+    let detail = error.to_string();
+    let hint = if detail.contains("llm_not_configured") {
+        "The LLM gateway API key is empty, so no outbound model call was made. \
+         Set gateway.base_url and gateway.api_key (or AGENT_OS_GATEWAY_BASE_URL and \
+         AGENT_OS_GATEWAY_API_KEY). For a no-key local trial, run ./scripts/quickstart.sh, \
+         which uses a clearly labeled local echo model."
+    } else {
+        "Check that the configured LLM gateway is reachable and that the API key is valid. \
+         See docs/00-quickstart.md."
+    };
+    json!({
+        "error": format!("LLM 网关调用失败：{detail}"),
+        "hint": hint,
+    })
+}
+
 /// Send generic chat context through the selected Agent model.
 async fn run_agent_chat(
     state: &Arc<AppState>,
@@ -1699,10 +1722,7 @@ async fn run_agent_chat(
             }
             (StatusCode::OK, body)
         }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            json!({ "error": format!("LLM 网关调用失败：{}", e) }),
-        ),
+        Err(e) => (StatusCode::BAD_GATEWAY, llm_gateway_error_body(&e)),
     }
 }
 
@@ -1900,7 +1920,10 @@ pub(crate) async fn public_agent_chat_handler(
         write_public_audit(&ctx, &id, "chat", 400, started, "empty_message");
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "message 不能为空" })),
+            Json(json!({
+                "error": "message 不能为空",
+                "hint": "Send a JSON body with a non-empty `message` string.",
+            })),
         )
             .into_response();
     }
@@ -2114,7 +2137,10 @@ pub(crate) async fn public_agent_chat_stream_handler(
         write_public_audit(&ctx, &id, "chat_stream", 400, started, "empty_message");
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "message 不能为空" })),
+            Json(json!({
+                "error": "message 不能为空",
+                "hint": "Send a JSON body with a non-empty `message` string.",
+            })),
         )
             .into_response();
     }
@@ -2345,9 +2371,12 @@ pub(crate) async fn openai_chat_completions_handler(
         }
         Err(e) => {
             write_public_audit(&ctx, &id, endpoint, 502, started, "error");
+            let body = llm_gateway_error_body(&e);
             openai_error(
                 StatusCode::BAD_GATEWAY,
-                format!("LLM 网关调用失败：{}", e),
+                body.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("LLM gateway call failed"),
                 "api_error",
             )
         }
@@ -4154,5 +4183,33 @@ mod tests {
             error.1,
             json!({ "error": "knowledge base not found", "id": "foreign-kb" })
         );
+    }
+
+    #[test]
+    fn llm_gateway_error_body_keeps_the_original_error_and_adds_a_hint() {
+        let missing = crate::CoreError::Internal {
+            message:
+                "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped"
+                    .into(),
+        };
+        let body = llm_gateway_error_body(&missing);
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("llm_not_configured"));
+        assert!(body["hint"].as_str().unwrap().contains("quickstart"));
+
+        let other = crate::CoreError::Internal {
+            message: "connection refused".into(),
+        };
+        let body = llm_gateway_error_body(&other);
+        assert!(body["error"]
+            .as_str()
+            .unwrap()
+            .contains("connection refused"));
+        assert!(body["hint"]
+            .as_str()
+            .unwrap()
+            .contains("docs/00-quickstart.md"));
     }
 }

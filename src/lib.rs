@@ -2,6 +2,8 @@ pub mod a2a;
 pub mod api;
 pub mod batch;
 pub mod blob;
+/// Local CLI helpers: argument parsing, `--help`, and `doctor`.
+pub mod cli;
 pub mod config;
 pub mod core;
 pub mod gateway;

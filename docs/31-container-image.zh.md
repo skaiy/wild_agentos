@@ -46,6 +46,9 @@ HTTP 200 退出 `0`，其它情况（非 200、连接失败、超时）退出 `1
 调用 `/health`，因此空数据卷在没有远程嵌入后端时仍保持存活。Kubernetes 存活探针仍用 `/health`，就绪探针改用 `/ready`
 （`deploy/k8s/deployment.yaml`）。
 
+进程默认 gRPC 监听 `127.0.0.1:50051`。`docker-compose.yml` 发布 50051 端口，并设置
+`AGENT_OS_API_GRPC_ADDR=0.0.0.0:50051`，以便容器外的客户端连接。
+
 ## 升级已有部署
 
 - Compose：新镜像要配合新的 `docker-compose.yml`（`healthcheck.test` 不再调用 curl）。
