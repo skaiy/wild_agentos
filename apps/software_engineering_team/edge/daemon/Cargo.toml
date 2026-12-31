@@ -21,9 +21,6 @@ anyhow = "1"
 thiserror = "1"
 dirs = "5"
 
-# Agent Core
-async-openai = "0.20"
-
 # Docker Sandbox
 bollard = "0.16"
 

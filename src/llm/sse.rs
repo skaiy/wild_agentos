@@ -9,9 +9,15 @@ use crate::llm::stream_types::{
 /// separator cannot grow the buffer without bound (#396).
 pub(crate) const MAX_SSE_BUFFER_BYTES: usize = 1_048_576;
 
+/// UTF-8 encoding of U+FEFF. The SSE spec allows this BOM at the start of a
+/// stream; it is not part of the first field name.
+const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+
 #[derive(Debug, Default)]
 pub struct SseParser {
     buffer: Vec<u8>,
+    /// False until the stream prefix is known to be a BOM or not a BOM.
+    seen_stream_start: bool,
 }
 
 impl SseParser {
@@ -24,11 +30,21 @@ impl SseParser {
         // applies to the incomplete tail left after those frames are taken.
         // Only the newly appended suffix is normalized, plus a trailing CR
         // that the previous push left in place (#396, #427 N9).
+        let at_stream_start = !self.seen_stream_start;
         let mut start = self.buffer.len();
         if start > 0 && self.buffer[start - 1] == b'\r' {
             start -= 1;
         }
         self.buffer.extend_from_slice(chunk);
+        if at_stream_start {
+            if self.take_leading_bom() {
+                // Incomplete UTF-8 BOM prefix: wait for the remaining bytes
+                // before looking for frames.
+                return Ok(Vec::new());
+            }
+            // A stripped BOM changes every index, so normalize the whole buffer.
+            start = 0;
+        }
         normalize_crlf_from(&mut self.buffer, start);
         let mut events = Vec::new();
 
@@ -49,6 +65,9 @@ impl SseParser {
     }
 
     pub fn finish(&mut self) -> Result<Vec<StreamEvent>, SseError> {
+        if !self.seen_stream_start {
+            let _ = self.take_leading_bom();
+        }
         if self.buffer.is_empty() {
             return Ok(Vec::new());
         }
@@ -58,6 +77,22 @@ impl SseParser {
             Some(event) => Ok(vec![event]),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Strip a leading UTF-8 BOM once. Returns true when `buffer` is still a
+    /// proper prefix of the BOM and more bytes may arrive.
+    fn take_leading_bom(&mut self) -> bool {
+        if self.seen_stream_start {
+            return false;
+        }
+        if self.buffer.len() < UTF8_BOM.len() && UTF8_BOM.starts_with(&self.buffer) {
+            return true;
+        }
+        if self.buffer.starts_with(&UTF8_BOM) {
+            self.buffer.drain(..UTF8_BOM.len());
+        }
+        self.seen_stream_start = true;
+        false
     }
 
     fn next_frame(&mut self) -> Option<String> {
@@ -720,6 +755,102 @@ mod tests {
                 "split {i}"
             );
         }
+    }
+
+    fn hello_event_bytes() -> Vec<u8> {
+        br#"data: {"choices":[{"index":0,"delta":{"content":"Hello"}}]}
+
+"#
+        .to_vec()
+    }
+
+    fn assert_hello_event(events: &[StreamEvent]) {
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0],
+            StreamEvent::ContentBlockDelta(ContentBlockDeltaEvent {
+                index: 0,
+                delta: ContentBlockDelta::TextDelta {
+                    text: "Hello".to_string()
+                },
+            })
+        );
+    }
+
+    /// A stream that starts with EF BB BF must not panic, and the first event
+    /// after the BOM must parse. The BOM may arrive in one chunk or split.
+    #[test]
+    fn leading_utf8_bom_parses_first_event() {
+        let payload = hello_event_bytes();
+
+        let mut with_bom = UTF8_BOM.to_vec();
+        with_bom.extend_from_slice(&payload);
+        let mut parser = SseParser::new();
+        let events = parser
+            .push(&with_bom)
+            .expect("BOM-prefixed stream must not panic");
+        assert_hello_event(&events);
+
+        let mut split = SseParser::new();
+        assert!(split
+            .push(&UTF8_BOM[..1])
+            .expect("partial BOM must buffer")
+            .is_empty());
+        assert!(split
+            .push(&UTF8_BOM[1..])
+            .expect("BOM completion must not panic")
+            .is_empty());
+        let events = split
+            .push(&payload)
+            .expect("event after a split BOM must parse");
+        assert_hello_event(&events);
+    }
+
+    /// BOM split after the second byte: first chunk EF BB, second chunk BF plus
+    /// the first event.
+    #[test]
+    fn leading_utf8_bom_split_after_second_byte_parses_first_event() {
+        let payload = hello_event_bytes();
+        let mut parser = SseParser::new();
+        assert!(parser
+            .push(&UTF8_BOM[..2])
+            .expect("two-byte BOM prefix must buffer")
+            .is_empty());
+        let mut rest = vec![UTF8_BOM[2]];
+        rest.extend_from_slice(&payload);
+        let events = parser
+            .push(&rest)
+            .expect("BOM completed after the second byte must parse");
+        assert_hello_event(&events);
+    }
+
+    /// A BOM after the stream has started is payload, not a second prefix to strip.
+    #[test]
+    fn mid_stream_utf8_bom_is_preserved() {
+        let mut parser = SseParser::new();
+        let first = parser
+            .push(&hello_event_bytes())
+            .expect("first event must parse");
+        assert_hello_event(&first);
+
+        let mut second = br#"data: {"choices":[{"index":0,"delta":{"content":"A"#.to_vec();
+        second.extend_from_slice(&UTF8_BOM);
+        second.extend_from_slice(
+            br#"B"}}]}
+
+"#,
+        );
+        let events = parser.push(&second).expect("mid-stream BOM must not panic");
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0],
+            StreamEvent::ContentBlockDelta(ContentBlockDeltaEvent {
+                index: 0,
+                delta: ContentBlockDelta::TextDelta {
+                    text: "A\u{feff}B".to_string()
+                },
+            })
+        );
     }
 
     #[test]
