@@ -437,19 +437,37 @@ fn apply_then_revert_restores_the_exact_prior_production_state() {
         },
     ];
     for request in cases {
-        let (engine, store) = engine_with_seed(&actor);
-        let before = production_keys(&store, &actor);
-        let applied = engine.propose(&actor, request).unwrap();
-        assert_eq!(applied.status, ProposalStatus::Applied);
-        let reverted = engine.revert(&actor, &applied.proposal_id).unwrap();
-        assert_eq!(reverted.status, ProposalStatus::Reverted);
-        assert_eq!(
-            production_keys(&store, &actor),
-            before,
-            "revert must restore the exact pre-apply production triples for {}",
-            applied.action_id
+        assert_apply_then_revert_restores(&actor, request);
+    }
+    for soh in [1, 50, 72, 91, 99, 100] {
+        assert_apply_then_revert_restores(
+            &actor,
+            ProposeRequest {
+                action_id: "UpdateBatterySoh".into(),
+                target: None,
+                params: json!({"battery_id": "BAT-001", "soh": soh})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::Auto,
+            },
         );
     }
+}
+
+fn assert_apply_then_revert_restores(actor: &IsolationClaims, request: ProposeRequest) {
+    let (engine, store) = engine_with_seed(actor);
+    let before = production_keys(&store, actor);
+    let applied = engine.propose(actor, request).unwrap();
+    assert_eq!(applied.status, ProposalStatus::Applied);
+    let reverted = engine.revert(actor, &applied.proposal_id).unwrap();
+    assert_eq!(reverted.status, ProposalStatus::Reverted);
+    assert_eq!(
+        production_keys(&store, actor),
+        before,
+        "revert must restore the exact pre-apply production triples for {}",
+        applied.action_id
+    );
 }
 
 fn production_keys(store: &Store, claims: &IsolationClaims) -> Vec<String> {

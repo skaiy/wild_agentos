@@ -8,18 +8,17 @@ use std::sync::Arc;
 use axum::{
     body::Bytes,
     extract::{Path, State},
-    http::StatusCode,
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use serde_json::json;
 
+use super::action_preview_body::parse_propose_request;
 use super::iam::UserIdentity;
 use super::AppState;
-use crate::action_preview::{ActionPreviewEngine, PreviewError, ProposeRequest};
+use crate::action_preview::{ActionPreviewEngine, PreviewError};
 use crate::isolation::IsolationClaims;
-
-const BODY_MAX_BYTES: usize = 16_384;
 
 fn unauthorized() -> Response {
     (
@@ -46,25 +45,16 @@ fn claims_of(identity: &UserIdentity) -> Result<&IsolationClaims, Box<Response>>
         .ok_or_else(|| Box::new(unauthorized()))
 }
 
-fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Box<Response>> {
-    if body.len() > BODY_MAX_BYTES {
-        return Err(Box::new(
-            (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(json!({"error": "request body too large"})),
-            )
-                .into_response(),
-        ));
-    }
-    serde_json::from_slice(body).map_err(|_| {
-        Box::new(
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "invalid_json"})),
-            )
-                .into_response(),
-        )
-    })
+fn json_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
+        })
 }
 
 fn engine(state: &AppState) -> ActionPreviewEngine {
@@ -104,13 +94,21 @@ async fn emit_audit(
 pub(crate) async fn propose_handler(
     State(state): State<Arc<AppState>>,
     identity: UserIdentity,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let claims = match claims_of(&identity) {
         Ok(claims) => claims,
         Err(response) => return *response,
     };
-    let request: ProposeRequest = match parse_json(&body) {
+    if !json_content_type(&headers) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(json!({"error": "content-type must be application/json"})),
+        )
+            .into_response();
+    }
+    let request = match parse_propose_request(&body) {
         Ok(request) => request,
         Err(response) => return *response,
     };
@@ -598,5 +596,64 @@ mod http_tests {
             .await
             .unwrap();
         assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn authenticated_invalid_proposal_json_is_rejected() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("preview_http_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _env = EnvGuard::set(&[(
+            "AGENTOS_JWT_SECRET",
+            "test-hs256-secret-at-least-32-bytes-long".into(),
+        )]);
+        let app = app(test_state(&tmp));
+        let token = jwt("tenant-a", "ontology-tester");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/action-proposals")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from("{not-json"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn authenticated_proposal_requires_json_content_type() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("preview_http_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _env = EnvGuard::set(&[(
+            "AGENTOS_JWT_SECRET",
+            "test-hs256-secret-at-least-32-bytes-long".into(),
+        )]);
+        let app = app(test_state(&tmp));
+        let token = jwt("tenant-a", "ontology-tester");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/action-proposals")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        json!({
+                            "action_id": "GenerateRepairOrder",
+                            "target": "P0A80",
+                            "params": {"vehicle_vin": "LVIN123"},
+                            "policy": "preview_only"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 }

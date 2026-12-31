@@ -19,7 +19,7 @@ fn main() {
     let store = Arc::new(Store::new().expect("in-memory store"));
     seed(&store, &proposer);
     let kg = KnowledgeGraphStore::with_shared_store(store.clone()).unwrap();
-    let engine = ActionPreviewEngine::new(store.clone());
+    let engine = Arc::new(ActionPreviewEngine::new(store.clone()));
 
     println!("Wild AgentOS — ontology action preview demo");
     println!("Fictional EV-repair objects only. In-memory graph. No live server.\n");
@@ -99,7 +99,7 @@ fn main() {
     );
     println!();
 
-    println!("== 5. Concurrent proposals on the same battery ==");
+    println!("== 5. Concurrent applies on the same battery ==");
     let first = engine
         .propose(
             &proposer,
@@ -128,19 +128,42 @@ fn main() {
             },
         )
         .expect("soh b");
-    let soh_applied = engine
-        .apply(&proposer, &first.proposal_id)
-        .expect("first soh");
+    let left = {
+        let engine = engine.clone();
+        let actor = proposer.clone();
+        let proposal_id = first.proposal_id.clone();
+        std::thread::spawn(move || engine.apply(&actor, &proposal_id))
+    };
+    let right = {
+        let engine = engine.clone();
+        let actor = proposer.clone();
+        let proposal_id = second.proposal_id.clone();
+        std::thread::spawn(move || engine.apply(&actor, &proposal_id))
+    };
+    let left = left.join().expect("left apply thread");
+    let right = right.join().expect("right apply thread");
+    let soh_applied = match (&left, &right) {
+        (Ok(record), Err(error)) => {
+            println!("one apply won: {}", record.proposal_id);
+            println!("the other apply was refused: {error}");
+            record.clone()
+        }
+        (Err(error), Ok(record)) => {
+            println!("one apply won: {}", record.proposal_id);
+            println!("the other apply was refused: {error}");
+            record.clone()
+        }
+        (Ok(_), Ok(_)) => panic!("both concurrent applies must not succeed"),
+        (Err(left), Err(right)) => {
+            panic!("one concurrent apply must succeed, got {left} and {right}")
+        }
+    };
     let soh_after_apply = battery_soh(&kg, &proposer);
-    println!("first SOH proposal applied; battery now {soh_after_apply}");
+    println!("battery after the winning apply: {soh_after_apply}");
     assert!(
-        soh_after_apply.contains("91"),
-        "applied SOH proposal must write 91, got {soh_after_apply}"
+        soh_after_apply.contains("91") || soh_after_apply.contains("72"),
+        "winning SOH proposal must write 91 or 72, got {soh_after_apply}"
     );
-    match engine.apply(&proposer, &second.proposal_id) {
-        Err(error) => println!("second apply refused: {error}"),
-        Ok(_) => panic!("expected conflict"),
-    }
     println!();
 
     println!("== 6. Revert restores the prior battery value ==");

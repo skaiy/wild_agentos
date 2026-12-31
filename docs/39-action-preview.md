@@ -108,9 +108,9 @@ live server. The printed walkthrough is:
    proposing actor cannot approve it. A different reviewer can.
 4. **Atomic apply with audit id.** Applying the repair-order proposal writes
    production, a journal sequence, and a provenance activity IRI.
-5. **Conflict.** Two `UpdateBatterySoh` proposals touch `BAT-001`. The first
-   apply wins. The second apply is refused.
-6. **Revert.** Reverting the SOH proposal restores the previous battery value.
+5. **Conflict.** Two `UpdateBatterySoh` proposals touch `BAT-001`. The demo
+   applies both at the same time. One apply wins. The other is refused.
+6. **Revert.** Reverting the winning SOH proposal restores the previous battery value.
 7. **Time-travel replay.** The demo reconstructs the post-apply snapshot and
    replays the stored statements. The run fails if the recorded diff is not
    reproduced.
