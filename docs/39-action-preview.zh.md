@@ -29,11 +29,13 @@
 
 | 策略 | 行为 |
 | --- | --- |
-| `preview_only` | 保留分支和预览，不落地。 |
+| `preview_only` | 保留分支和预览，不落地。高风险动作仍等待审批。 |
 | `auto` | 动作不是高风险且全部检查通过时立即落地。 |
 | `require_approval` | 一律等待人工决定。 |
 
-`MarkRecall` 即使在 `auto` 下也视为高风险。高风险提案不能由提出该提案的同一 actor 审批。
+`MarkRecall` 即使在 `auto` 或 `preview_only` 下也视为高风险。只要需要审批，提出该提案的
+actor 就不能自行批准；在另一位持有 `DA` 角色的主体批准之前，`apply` 会拒绝落地。审批只记录
+决定，落地是单独一步。
 
 若两个提案改到同一批对象，先成功落地的一方生效。第二次落地返回 HTTP 409，且不写生产图。
 
@@ -41,11 +43,13 @@
 
 落地把已保存的变更集一次性写入生产图，记录落地前后快照，追加日志，并通过现有动作审计
 溯源路径写入审计记录。若生产写入之后的记账失败，引擎会写入反向变更集，避免留下只写了一半
-的落地。溯源写入失败沿用现有的尽力而为审计约定，并记录日志。
+的落地。落地、审批和回滚在审计记录无法写入时失败关闭。预览和拒绝仍会记录溯源写入失败并继续。
 
 拒绝会丢弃分支，生产图保持不变。
 
-回滚仅在被改对象仍与落地后状态一致时写入反向变更集。否则以 HTTP 409 拒绝。
+回滚仅在被改对象仍与落地后状态一致时写入反向变更集。否则以 HTTP 409 拒绝。若反向写入之后
+的记账或审计失败，引擎会恢复落地后的生产状态。提案和日志记录在一次图更新中替换，失败写入
+不会丢掉先前记录。
 
 ## 时间旅行
 
@@ -64,9 +68,9 @@
 | `POST` | `/api/v1/ontology/action-proposals` | 提出动作并计算预览 |
 | `GET` | `/api/v1/ontology/action-proposals` | 列出调用方作用域内的提案 |
 | `GET` | `/api/v1/ontology/action-proposals/:id` | 读取一条提案及其 ResultHandle |
-| `POST` | `/api/v1/ontology/action-proposals/:id/approve` | 审批并落地 |
+| `POST` | `/api/v1/ontology/action-proposals/:id/approve` | 审批；要求 `DA` 角色且审批人与提出者不同 |
 | `POST` | `/api/v1/ontology/action-proposals/:id/reject` | 拒绝并丢弃分支 |
-| `POST` | `/api/v1/ontology/action-proposals/:id/apply` | 落地一条已预览提案 |
+| `POST` | `/api/v1/ontology/action-proposals/:id/apply` | 落地一条已预览或已批准提案 |
 | `POST` | `/api/v1/ontology/action-proposals/:id/revert` | 回滚一条已落地提案 |
 | `POST` | `/api/v1/ontology/action-proposals/:id/replay` | 重放一条过去的提案 |
 | `GET` | `/api/v1/ontology/action-proposals/:id/time-travel` | 重建该次落地后的状态 |
@@ -89,7 +93,7 @@
 2. **影响预览。** 演示打印新增/删除三元组、新建对象、属性和链接差异、经 `hasBattery`
    到达的下游对象、每条权限检查、每条提交条件结果、预估副作用，以及 ViewTree 根节点。
 3. **审批。** `MarkRecall` 即使在 `auto` 下也停在 `PendingApproval`。提出该提案的
-   actor 不能自行批准。另一位审核人可以批准。
+   actor 不能自行批准或落地。另一位持有 `DA` 角色的审核人可以批准，随后的落地才会写入生产图。
 4. **带审计编号的原子落地。** 落地维修工单提案会写入生产图、日志序号和溯源活动 IRI。
 5. **冲突。** 两个 `UpdateBatterySoh` 提案都改 `BAT-001`。演示同时落地这两条提案。一条落地成功，另一条被拒绝。
 6. **回滚。** 回滚获胜的 SOH 提案会恢复电池的先前值。

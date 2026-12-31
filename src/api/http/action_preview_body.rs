@@ -125,10 +125,14 @@ impl<'a> JsonCursor<'a> {
         let mut target = None;
         let mut params = Map::new();
         let mut policy = ApplyPolicy::Auto;
+        let mut seen = std::collections::BTreeSet::new();
         if !self.eat('}') {
             loop {
                 self.skip_ws();
                 let key = self.parse_string()?;
+                if !seen.insert(key.clone()) {
+                    return Err(());
+                }
                 self.skip_ws();
                 if !self.eat(':') {
                     return Err(());
@@ -194,7 +198,7 @@ impl<'a> JsonCursor<'a> {
         loop {
             self.skip_ws();
             let key = self.parse_string()?;
-            if map.len() >= MAX_OBJECT_KEYS {
+            if map.contains_key(&key) || map.len() >= MAX_OBJECT_KEYS {
                 return Err(());
             }
             self.skip_ws();
@@ -414,6 +418,14 @@ mod tests {
         assert!(parse_propose_request(br#"{not-json"#).is_err());
         assert!(parse_propose_request(br#"{"target":"P0A80"}"#).is_err());
         assert!(parse_propose_request(br#"{"action_id":"   "}"#).is_err());
+        assert!(
+            parse_propose_request(br#"{"action_id":"AppendFaq","action_id":"MarkRecall"}"#)
+                .is_err()
+        );
+        assert!(parse_propose_request(
+            br#"{"action_id":"AppendFaq","params":{"code":"P0A80","code":"P0A81"}}"#
+        )
+        .is_err());
         let mut too_many = String::from(r#"{"action_id":"AppendFaq","params":{"#);
         for index in 0..33 {
             if index > 0 {

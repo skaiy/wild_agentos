@@ -16,6 +16,10 @@ fn claims(tenant: &str, actor: &str) -> IsolationClaims {
     IsolationClaims::from_verified(tenant, "repair", actor).unwrap()
 }
 
+fn da_roles() -> Vec<String> {
+    vec!["DA".into()]
+}
+
 fn engine_with_seed(claims: &IsolationClaims) -> (ActionPreviewEngine, Arc<Store>) {
     let store = Arc::new(Store::new().unwrap());
     let kg = KnowledgeGraphStore::with_shared_store(store.clone()).unwrap();
@@ -174,9 +178,14 @@ fn high_risk_recall_requires_a_different_approver() {
         .unwrap();
     assert_eq!(pending.status, ProposalStatus::PendingApproval);
     assert_eq!(production_count(&store, &proposer), before);
-    let self_approve = engine.approve(&proposer, &pending.proposal_id);
+    let self_approve = engine.approve(&proposer, &pending.proposal_id, &da_roles());
     assert!(matches!(self_approve, Err(PreviewError::Forbidden(_))));
-    let applied = engine.approve(&reviewer, &pending.proposal_id).unwrap();
+    let approved = engine
+        .approve(&reviewer, &pending.proposal_id, &da_roles())
+        .unwrap();
+    assert_eq!(approved.status, ProposalStatus::Approved);
+    assert_eq!(production_count(&store, &proposer), before);
+    let applied = engine.apply(&reviewer, &pending.proposal_id).unwrap();
     assert_eq!(applied.status, ProposalStatus::Applied);
     assert!(production_count(&store, &proposer) > before);
 }
@@ -502,7 +511,15 @@ fn require_approval_holds_until_a_reviewer_applies() {
     assert_eq!(production_count(&store, &proposer), before);
     let blocked = engine.apply(&proposer, &pending.proposal_id);
     assert!(matches!(blocked, Err(PreviewError::Conflict(_))));
-    let applied = engine.approve(&reviewer, &pending.proposal_id).unwrap();
+    let self_approve = engine.approve(&proposer, &pending.proposal_id, &da_roles());
+    assert!(matches!(self_approve, Err(PreviewError::Forbidden(_))));
+    let no_role = engine.approve(&reviewer, &pending.proposal_id, &[]);
+    assert!(matches!(no_role, Err(PreviewError::Forbidden(_))));
+    let approved = engine
+        .approve(&reviewer, &pending.proposal_id, &da_roles())
+        .unwrap();
+    assert_eq!(approved.status, ProposalStatus::Approved);
+    let applied = engine.apply(&proposer, &pending.proposal_id).unwrap();
     assert_eq!(applied.status, ProposalStatus::Applied);
     assert!(production_count(&store, &proposer) > before);
 }
@@ -573,4 +590,111 @@ fn revert_refuses_when_a_later_change_touched_the_same_object() {
             && triple.predicate.contains("prop/soh")
             && triple.object.contains("72")
     }));
+}
+
+#[test]
+fn high_risk_preview_only_cannot_be_applied_by_the_proposer() {
+    let proposer = claims("tenant-a", "agent-1");
+    let reviewer = claims("tenant-a", "reviewer-1");
+    let (engine, store) = engine_with_seed(&proposer);
+    let before = production_count(&store, &proposer);
+    let pending = engine
+        .propose(
+            &proposer,
+            ProposeRequest {
+                action_id: "MarkRecall".into(),
+                target: None,
+                params: json!({"model_id": "M-001", "recall_reason": "cell batch drift"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::PreviewOnly,
+            },
+        )
+        .unwrap();
+    assert_eq!(pending.status, ProposalStatus::PendingApproval);
+    let bypass = engine.apply(&proposer, &pending.proposal_id);
+    assert!(matches!(bypass, Err(PreviewError::Conflict(_))));
+    assert_eq!(production_count(&store, &proposer), before);
+    let approved = engine
+        .approve(&reviewer, &pending.proposal_id, &da_roles())
+        .unwrap();
+    assert_eq!(approved.status, ProposalStatus::Approved);
+    let applied = engine.apply(&reviewer, &pending.proposal_id).unwrap();
+    assert_eq!(applied.status, ProposalStatus::Applied);
+    assert!(production_count(&store, &proposer) > before);
+}
+
+#[test]
+fn apply_and_revert_fail_closed_when_the_audit_record_cannot_be_written() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&actor);
+    let before = production_keys(&store, &actor);
+    super::engine::fail_next_audit_for_test();
+    let apply_err = engine.propose(
+        &actor,
+        ProposeRequest {
+            action_id: "UpdateBatterySoh".into(),
+            target: None,
+            params: json!({"battery_id": "BAT-001", "soh": 91})
+                .as_object()
+                .unwrap()
+                .clone(),
+            policy: ApplyPolicy::Auto,
+        },
+    );
+    assert!(matches!(apply_err, Err(PreviewError::Storage(_))));
+    assert_eq!(production_keys(&store, &actor), before);
+
+    let applied = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "UpdateBatterySoh".into(),
+                target: None,
+                params: json!({"battery_id": "BAT-001", "soh": 91})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::Auto,
+            },
+        )
+        .unwrap();
+    let after_apply = production_keys(&store, &actor);
+    super::engine::fail_next_audit_for_test();
+    let revert_err = engine.revert(&actor, &applied.proposal_id);
+    assert!(matches!(revert_err, Err(PreviewError::Storage(_))));
+    assert_eq!(production_keys(&store, &actor), after_apply);
+    let still_applied = engine.get(&actor, &applied.proposal_id).unwrap();
+    assert_eq!(still_applied.status, ProposalStatus::Applied);
+}
+
+#[test]
+fn record_replace_keeps_a_single_proposal_literal() {
+    let actor = claims("tenant-a", "agent-1");
+    let (engine, store) = engine_with_seed(&actor);
+    let preview = engine
+        .propose(
+            &actor,
+            ProposeRequest {
+                action_id: "GenerateRepairOrder".into(),
+                target: Some("P0A80".into()),
+                params: json!({"vehicle_vin": "LVIN123"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                policy: ApplyPolicy::PreviewOnly,
+            },
+        )
+        .unwrap();
+    engine.apply(&actor, &preview.proposal_id).unwrap();
+    let graph = graph::proposal_graph(&actor).unwrap();
+    let rows = graph::read_json_records(&store, &graph, graph::proposal_predicate()).unwrap();
+    assert_eq!(rows.len(), 1);
+    let triples = graph::list_triples(&store, &graph).unwrap();
+    let literals = triples
+        .iter()
+        .filter(|triple| triple.predicate.contains("action-preview#json"))
+        .count();
+    assert_eq!(literals, 1);
 }

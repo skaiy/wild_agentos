@@ -170,7 +170,7 @@ async fn decide(
     };
     let engine = engine(&state);
     let result = if approve {
-        engine.approve(claims, &proposal_id)
+        engine.approve(claims, &proposal_id, &identity.roles)
     } else {
         engine.reject(claims, &proposal_id)
     };

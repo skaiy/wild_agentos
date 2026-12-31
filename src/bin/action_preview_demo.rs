@@ -75,15 +75,23 @@ fn main() {
         "MarkRecall under auto policy stayed {:?}; production was not written.",
         recall.status
     );
-    match engine.approve(&proposer, &recall.proposal_id) {
+    match engine.approve(&proposer, &recall.proposal_id, &["DA".into()]) {
         Err(error) => println!("proposer self-approval refused: {error}"),
         Ok(_) => panic!("high-risk self-approval must fail"),
     }
+    match engine.apply(&proposer, &recall.proposal_id) {
+        Err(error) => println!("proposer apply before approval refused: {error}"),
+        Ok(_) => panic!("high-risk apply must wait for a different approver"),
+    }
     let approved = engine
-        .approve(&reviewer, &recall.proposal_id)
+        .approve(&reviewer, &recall.proposal_id, &["DA".into()])
         .expect("reviewer approve");
     println!("reviewer approved → {:?}", approved.status);
-    print_audit(&approved);
+    let applied_recall = engine
+        .apply(&reviewer, &recall.proposal_id)
+        .expect("apply approved recall");
+    println!("approved recall applied → {:?}", applied_recall.status);
+    print_audit(&applied_recall);
     println!();
 
     println!("== 4. Atomic apply with audit ==");

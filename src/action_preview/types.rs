@@ -22,6 +22,7 @@ pub enum ApplyPolicy {
 pub enum ProposalStatus {
     Previewed,
     PendingApproval,
+    Approved,
     Applied,
     Rejected,
     Conflicted,

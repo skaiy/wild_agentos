@@ -25,6 +25,18 @@ use super::types::{
 use super::view;
 
 const ONT_DOMAIN: &str = "ev-repair";
+/// Tenant control-plane role required to approve a proposal.
+pub const APPROVER_ROLE: &str = "DA";
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_AUDIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_audit_for_test() {
+    FAIL_NEXT_AUDIT.with(|flag| flag.set(true));
+}
 
 static SCOPE_LOCKS: Lazy<DashMap<String, Arc<Mutex<()>>>> = Lazy::new(DashMap::new);
 
@@ -179,15 +191,15 @@ impl ActionPreviewEngine {
         };
         record.result_handle = view::render_preview(&record)?;
 
-        let auto_apply = request.policy == ApplyPolicy::Auto && !record.preview.high_risk;
+        let auto_apply = request.policy == ApplyPolicy::Auto && !approval_required(&record);
         if request.policy == ApplyPolicy::PreviewOnly || !auto_apply {
-            record.status = if request.policy == ApplyPolicy::PreviewOnly {
-                ProposalStatus::Previewed
-            } else {
+            record.status = if approval_required(&record) {
                 ProposalStatus::PendingApproval
+            } else {
+                ProposalStatus::Previewed
             };
             record.result_handle = view::render_preview(&record)?;
-            record.audit_id = self.audit(claims, &record, "previewed")?;
+            record.audit_id = self.audit_best_effort(claims, &record, "previewed")?;
             self.save_proposal(claims, &record)?;
             return Ok(record);
         }
@@ -222,6 +234,7 @@ impl ActionPreviewEngine {
         &self,
         claims: &IsolationClaims,
         proposal_id: &str,
+        roles: &[String],
     ) -> Result<ProposalRecord, PreviewError> {
         let lock = scope_mutex(claims);
         let _guard = lock.lock();
@@ -234,14 +247,19 @@ impl ActionPreviewEngine {
                 proposal_id
             )));
         }
-        if record.preview.high_risk && record.actor_id == claims.actor_id() {
+        require_approver_role(roles)?;
+        if record.actor_id == claims.actor_id() {
             return Err(PreviewError::Forbidden(
-                "high-risk proposals cannot be approved by the proposing actor".into(),
+                "a proposal cannot be approved by the proposing actor".into(),
             ));
         }
+        record.status = ProposalStatus::Approved;
         record.decided_by = Some(claims.actor_id().to_string());
         record.decided_at = Some(timestamp());
-        self.apply_locked(claims, record)
+        record.result_handle = view::render_preview(&record)?;
+        record.audit_id = Some(self.audit(claims, &record, "approved")?);
+        self.save_proposal(claims, &record)?;
+        Ok(record)
     }
 
     pub fn reject(
@@ -254,7 +272,7 @@ impl ActionPreviewEngine {
         let mut record = self.load_proposal(claims, proposal_id)?;
         if !matches!(
             record.status,
-            ProposalStatus::PendingApproval | ProposalStatus::Previewed
+            ProposalStatus::PendingApproval | ProposalStatus::Previewed | ProposalStatus::Approved
         ) {
             return Err(PreviewError::Conflict(format!(
                 "proposal {} cannot be rejected from its current status",
@@ -266,7 +284,7 @@ impl ActionPreviewEngine {
         record.decided_by = Some(claims.actor_id().to_string());
         record.decided_at = Some(timestamp());
         record.result_handle = view::render_preview(&record)?;
-        record.audit_id = self.audit(claims, &record, "rejected")?;
+        record.audit_id = self.audit_best_effort(claims, &record, "rejected")?;
         self.save_proposal(claims, &record)?;
         Ok(record)
     }
@@ -279,12 +297,23 @@ impl ActionPreviewEngine {
         let lock = scope_mutex(claims);
         let _guard = lock.lock();
         let record = self.load_proposal(claims, proposal_id)?;
-        if record.status == ProposalStatus::PendingApproval {
-            return Err(PreviewError::Conflict(
-                "proposal requires approval before apply".into(),
-            ));
-        }
-        if record.status != ProposalStatus::Previewed {
+        if approval_required(&record) {
+            if record.status != ProposalStatus::Approved {
+                return Err(PreviewError::Conflict(
+                    "proposal requires approval before apply".into(),
+                ));
+            }
+            match record.decided_by.as_deref() {
+                Some(approver) if approver != record.actor_id => {}
+                _ => {
+                    return Err(PreviewError::Forbidden(
+                        "approval-required proposals need a different approver before apply".into(),
+                    ));
+                }
+            }
+        } else if record.status != ProposalStatus::Previewed
+            && record.status != ProposalStatus::Approved
+        {
             return Err(PreviewError::Conflict(
                 "only a previewed proposal can be applied".into(),
             ));
@@ -323,28 +352,63 @@ impl ActionPreviewEngine {
                 "production state no longer matches the applied proposal; revert refused".into(),
             ));
         }
+        let original = record.clone();
         let inverse = record.preview.change_set.inverse();
         graph::apply_changeset(&self.store, &production, &inverse)?;
-        let seq = self.next_seq(claims)?;
-        self.write_snapshot(claims, &format!("after{seq}"))?;
-        self.append_journal(
-            claims,
-            JournalEntry {
-                seq,
-                proposal_id: record.proposal_id.clone(),
-                kind: "revert".into(),
-                actor_id: claims.actor_id().to_string(),
-                timestamp: timestamp(),
-                change_set: inverse,
-            },
-        )?;
-        record.status = ProposalStatus::Reverted;
-        record.decided_by = Some(claims.actor_id().to_string());
-        record.decided_at = Some(timestamp());
-        record.result_handle = view::render_preview(&record)?;
-        record.audit_id = self.audit(claims, &record, "reverted")?;
-        self.save_proposal(claims, &record)?;
-        Ok(record)
+        let mut journal_written = false;
+        let mut revert_seq = None;
+        let bookkeeping = (|| {
+            let seq = self.next_seq(claims)?;
+            revert_seq = Some(seq);
+            self.write_snapshot(claims, &format!("after{seq}"))?;
+            self.append_journal(
+                claims,
+                JournalEntry {
+                    seq,
+                    proposal_id: record.proposal_id.clone(),
+                    kind: "revert".into(),
+                    actor_id: claims.actor_id().to_string(),
+                    timestamp: timestamp(),
+                    change_set: inverse.clone(),
+                },
+            )?;
+            journal_written = true;
+            record.status = ProposalStatus::Reverted;
+            record.decided_by = Some(claims.actor_id().to_string());
+            record.decided_at = Some(timestamp());
+            record.result_handle = view::render_preview(&record)?;
+            record.audit_id = Some(self.audit(claims, &record, "reverted")?);
+            self.save_proposal(claims, &record)?;
+            Ok(record.clone())
+        })();
+        match bookkeeping {
+            Ok(reverted) => Ok(reverted),
+            Err(error) => {
+                let rollback =
+                    graph::apply_changeset(&self.store, &production, &original.preview.change_set);
+                if let Some(seq) = revert_seq {
+                    let _ = graph::drop_graph(
+                        &self.store,
+                        &graph::snapshot_graph(claims, &format!("after{seq}"))?,
+                    );
+                    if journal_written {
+                        let _ = graph::delete_json_record(
+                            &self.store,
+                            &graph::journal_graph(claims)?,
+                            &graph::journal_subject(seq),
+                            graph::journal_predicate(),
+                        );
+                    }
+                }
+                let _ = self.save_proposal(claims, &original);
+                if let Err(rollback) = rollback {
+                    return Err(PreviewError::Storage(format!(
+                        "revert bookkeeping failed ({error}); production rollback also failed ({rollback})"
+                    )));
+                }
+                Err(error)
+            }
+        }
     }
 
     pub fn state_at(
@@ -420,7 +484,7 @@ impl ActionPreviewEngine {
         if current_fp != record.base_fingerprint {
             record.status = ProposalStatus::Conflicted;
             record.result_handle = view::render_preview(&record)?;
-            record.audit_id = self.audit(claims, &record, "conflicted")?;
+            record.audit_id = Some(self.audit(claims, &record, "conflicted")?);
             self.save_proposal(claims, &record)?;
             let _ = graph::drop_graph(&self.store, &record.branch_graph);
             return Err(PreviewError::Conflict(
@@ -450,10 +514,12 @@ impl ActionPreviewEngine {
             record.status = ProposalStatus::Applied;
             record.applied_seq = Some(seq);
             record.decided_at = Some(timestamp());
-            record.decided_by = Some(claims.actor_id().to_string());
+            if record.decided_by.is_none() {
+                record.decided_by = Some(claims.actor_id().to_string());
+            }
             record.preview.production_unchanged = false;
             record.result_handle = view::render_preview(&record)?;
-            record.audit_id = self.audit(claims, &record, "applied")?;
+            record.audit_id = Some(self.audit(claims, &record, "applied")?);
             self.save_proposal(claims, &record)?;
             Ok(record.clone())
         })();
@@ -590,33 +656,78 @@ impl ActionPreviewEngine {
         claims: &IsolationClaims,
         record: &ProposalRecord,
         decision: &str,
+    ) -> Result<String, PreviewError> {
+        #[cfg(test)]
+        if FAIL_NEXT_AUDIT.with(|flag| flag.replace(false)) {
+            return Err(PreviewError::Storage(
+                "audit record could not be written".into(),
+            ));
+        }
+        match self.write_audit(claims, record, decision) {
+            Ok(audit_id) => Ok(audit_id),
+            Err(error) => {
+                provenance::log_provenance_write_failure("action_preview", &error);
+                Err(PreviewError::Storage(format!(
+                    "audit record could not be written: {error}"
+                )))
+            }
+        }
+    }
+
+    fn audit_best_effort(
+        &self,
+        claims: &IsolationClaims,
+        record: &ProposalRecord,
+        decision: &str,
     ) -> Result<Option<String>, PreviewError> {
+        match self.write_audit(claims, record, decision) {
+            Ok(audit_id) => Ok(Some(audit_id)),
+            Err(error) => {
+                provenance::log_provenance_write_failure("action_preview", &error);
+                Ok(None)
+            }
+        }
+    }
+
+    fn write_audit(
+        &self,
+        claims: &IsolationClaims,
+        record: &ProposalRecord,
+        decision: &str,
+    ) -> Result<String, String> {
         let kg = KnowledgeGraphStore::with_shared_store(self.store.clone())
-            .map_err(|error| PreviewError::Storage(error.to_string()))?;
+            .map_err(|error| error.to_string())?;
         let timestamp = timestamp();
-        match kg.record_action_audit_provenance(
+        kg.record_action_audit_provenance(
             claims,
             &record.action_id,
             &record.proposal_id,
             decision,
             &record.preview.guardrail_violations,
             &timestamp,
-        ) {
-            Ok(()) => {
-                let safe_timestamp = timestamp.replace(':', "-");
-                let local_id = format!(
-                    "action-audit/{}/{}/{}",
-                    crate::knowledge_graph::rdf_mapper::RdfMapper::sanitize_id(&record.action_id),
-                    crate::knowledge_graph::rdf_mapper::RdfMapper::sanitize_id(&record.proposal_id),
-                    crate::knowledge_graph::rdf_mapper::RdfMapper::sanitize_id(&safe_timestamp)
-                );
-                Ok(Some(provenance::activity_iri(&local_id)))
-            }
-            Err(error) => {
-                provenance::log_provenance_write_failure("action_preview", &error);
-                Ok(None)
-            }
-        }
+        )?;
+        let safe_timestamp = timestamp.replace(':', "-");
+        let local_id = format!(
+            "action-audit/{}/{}/{}",
+            crate::knowledge_graph::rdf_mapper::RdfMapper::sanitize_id(&record.action_id),
+            crate::knowledge_graph::rdf_mapper::RdfMapper::sanitize_id(&record.proposal_id),
+            crate::knowledge_graph::rdf_mapper::RdfMapper::sanitize_id(&safe_timestamp)
+        );
+        Ok(provenance::activity_iri(&local_id))
+    }
+}
+
+fn approval_required(record: &ProposalRecord) -> bool {
+    record.preview.high_risk || record.policy == ApplyPolicy::RequireApproval
+}
+
+fn require_approver_role(roles: &[String]) -> Result<(), PreviewError> {
+    if roles.iter().any(|role| role == APPROVER_ROLE) {
+        Ok(())
+    } else {
+        Err(PreviewError::Forbidden(
+            "approval requires the DA role".into(),
+        ))
     }
 }
 

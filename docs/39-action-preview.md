@@ -32,12 +32,14 @@ interface. It is a data-branch overlay, not a process or container sandbox.
 
 | Policy | Behavior |
 | --- | --- |
-| `preview_only` | Keep the branch and preview. Do not apply. |
+| `preview_only` | Keep the branch and preview. Do not apply. High-risk actions still wait for approval. |
 | `auto` | Apply immediately when the action is not high-risk and every check passed. |
 | `require_approval` | Always hold for a human decision. |
 
-`MarkRecall` is treated as high-risk even under `auto`. A high-risk proposal
-cannot be approved by the same actor who proposed it.
+`MarkRecall` is treated as high-risk even under `auto` or `preview_only`.
+Whenever approval is required, the proposing actor cannot approve the
+proposal, and `apply` refuses until a different principal with the `DA` role
+has approved it. Approval records the decision. Apply is a separate step.
 
 If two proposals touch the same objects, the first successful apply wins. The
 second apply returns HTTP 409 and does not write production.
@@ -48,13 +50,18 @@ Apply writes the stored change set to production in one update, records a
 before/after snapshot, appends a journal entry, and writes an audit record
 through the existing action-audit provenance path. If bookkeeping fails after
 the production write, the engine applies the inverse change set so production
-does not keep a half-recorded apply. Provenance write failures follow the
-existing best-effort audit contract and are logged.
+does not keep a half-recorded apply. Apply, approve, and revert fail closed
+if the audit record cannot be written. Preview and reject still log a
+provenance write failure and continue.
 
 Reject drops the branch and leaves production unchanged.
 
 Revert applies the inverse change set only when the touched objects still
-match the post-apply state. Otherwise it refuses with HTTP 409.
+match the post-apply state. Otherwise it refuses with HTTP 409. If
+bookkeeping or the audit write fails after the inverse write, the engine
+restores the post-apply production state. Proposal and journal records are
+replaced in one graph update so a failed write cannot drop the previous
+record.
 
 ## Time-travel
 
@@ -75,9 +82,9 @@ All routes require verified JWT isolation claims.
 | `POST` | `/api/v1/ontology/action-proposals` | Propose an action and compute the preview |
 | `GET` | `/api/v1/ontology/action-proposals` | List proposals in the caller's scope |
 | `GET` | `/api/v1/ontology/action-proposals/:id` | Read one proposal and its ResultHandle |
-| `POST` | `/api/v1/ontology/action-proposals/:id/approve` | Approve and apply |
+| `POST` | `/api/v1/ontology/action-proposals/:id/approve` | Approve; requires the `DA` role and a different actor |
 | `POST` | `/api/v1/ontology/action-proposals/:id/reject` | Reject and drop the branch |
-| `POST` | `/api/v1/ontology/action-proposals/:id/apply` | Apply a previewed proposal |
+| `POST` | `/api/v1/ontology/action-proposals/:id/apply` | Apply a previewed or approved proposal |
 | `POST` | `/api/v1/ontology/action-proposals/:id/revert` | Revert an applied proposal |
 | `POST` | `/api/v1/ontology/action-proposals/:id/replay` | Replay a past proposal |
 | `GET` | `/api/v1/ontology/action-proposals/:id/time-travel` | Reconstruct state as of that apply |
@@ -105,7 +112,8 @@ live server. The printed walkthrough is:
    permission check, each submission-criterion result, estimated side effects,
    and the ViewTree root.
 3. **Approval.** `MarkRecall` stays `PendingApproval` even under `auto`. The
-   proposing actor cannot approve it. A different reviewer can.
+   proposing actor cannot approve or apply it. A different reviewer with the
+   `DA` role can approve it, and a later apply writes production.
 4. **Atomic apply with audit id.** Applying the repair-order proposal writes
    production, a journal sequence, and a provenance activity IRI.
 5. **Conflict.** Two `UpdateBatterySoh` proposals touch `BAT-001`. The demo

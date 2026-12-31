@@ -241,16 +241,16 @@ pub fn write_json_record(
     predicate: &str,
     json: &str,
 ) -> Result<(), PreviewError> {
-    let delete = format!("DELETE WHERE {{ GRAPH <{graph}> {{ <{subject}> <{predicate}> ?old }} }}");
-    store
-        .update(&delete)
-        .map_err(|error| PreviewError::Storage(format!("record delete failed: {error}")))?;
-    let insert = format!(
-        "INSERT DATA {{ GRAPH <{graph}> {{ <{subject}> <{predicate}> \"{}\" }} }}",
+    // One SPARQL update replaces the previous literal. A crash cannot leave
+    // the subject with the old value deleted and the new value missing.
+    let sparql = format!(
+        "DELETE {{ GRAPH <{graph}> {{ <{subject}> <{predicate}> ?old }} }} \
+         INSERT {{ GRAPH <{graph}> {{ <{subject}> <{predicate}> \"{}\" }} }} \
+         WHERE {{ OPTIONAL {{ GRAPH <{graph}> {{ <{subject}> <{predicate}> ?old }} }} }}",
         escape_literal(json)
     );
     store
-        .update(&insert)
+        .update(&sparql)
         .map_err(|error| PreviewError::Storage(format!("record write failed: {error}")))
 }
 
