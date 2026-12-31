@@ -772,6 +772,23 @@ impl AgentRunner {
             .unwrap_or(false)
     }
 
+    /// True when SA already declared this dispatch timed out.
+    pub(crate) fn run_was_timed_out(&self, task_iri: &str) -> bool {
+        self.event_bus
+            .as_ref()
+            .is_some_and(|bus| bus.dispatch_timed_out(task_iri))
+    }
+
+    /// Completes when the run is cancelled or the dispatch times out.
+    pub(crate) async fn wait_until_run_stops(&self, task_iri: &str) {
+        loop {
+            if self.run_was_cancelled(task_iri) || self.run_was_timed_out(task_iri) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
     /// Set supplementary input store (injected by SA during creation, ensures SA and AgentRunner share the same instance)
     pub fn with_supplement_store(
         mut self,

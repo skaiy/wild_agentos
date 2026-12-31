@@ -169,13 +169,17 @@ pub(super) struct Harness {
 }
 
 pub(super) async fn production_harness(llm_delay: Duration) -> Harness {
+    production_harness_with_key(llm_delay, "stub-key-for-tests").await
+}
+
+pub(super) async fn production_harness_with_key(llm_delay: Duration, api_key: &str) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let llm = spawn_stub_llm(llm_delay).await;
     let l0_root = dir.path().join("l0");
 
     let mut settings = Settings::default();
     settings.gateway.base_url = llm.base_url.clone();
-    settings.gateway.api_key = "stub-key-for-tests".to_string();
+    settings.gateway.api_key = api_key.to_string();
     settings.gateway.default_model = "stub-model".to_string();
     settings.gateway.max_retries = 0;
     settings.gateway.timeout_seconds = 20;

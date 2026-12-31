@@ -338,7 +338,10 @@ impl AgentOSService {
 
     /// Assemble axum HTTP/SSE routes, reusing the service's runtime shared state (EventBus / Blackboard /
     /// SkillRegistry etc.), so HTTP `/api/v1/tasks/stream` and gRPC task execution share the same event bus.
-    pub fn build_http_router(&self) -> axum::Router {
+    pub fn build_http_router(
+        &self,
+    ) -> tower::util::MapRequest<axum::Router, fn(axum::extract::Request) -> axum::extract::Request>
+    {
         use crate::core::core_types::SemanticCore;
         use crate::core::validation::ValidationEngine;
 
@@ -387,7 +390,7 @@ impl AgentOSService {
                 vector_store: self.vector_store.clone(),
                 settings: self.settings.clone(),
             }));
-        crate::api::http::build_router(
+        crate::api::http::rewrite_unencoded_task_iri(crate::api::http::build_router(
             core,
             self.gateway.clone(),
             self.unified_graph.store(),
@@ -398,7 +401,7 @@ impl AgentOSService {
             Some(self.batch_manager.clone()),
             self.settings.online_corpus_watchers.clone(),
             self.shutdown.clone(),
-        )
+        ))
     }
 
     /// 构造已脱敏的运行期配置快照（不暴露 api_key 明文，仅暴露是否已配置）。
@@ -750,11 +753,7 @@ fn build_supervisor_agent(
                     Some(Arc::new(ws))
                 }
                 Err(e) => {
-                    tracing::warn!(
-                        "WorkspaceMonitor init failed: {}, using default workspace settings",
-                        e
-                    );
-                    None
+                    panic!("refusing to start: WorkspaceMonitor init failed: {e}");
                 }
             }
         } else {
@@ -1023,11 +1022,7 @@ impl crate::api::http::TaskExecutor for HttpTaskExecutor {
                     }
                 }
                 // 显式在共享总线上推送终态，供 SSE 循环终止并转发 completion 给前端。
-                let event_type = if result.status == "failed" {
-                    "TASK_FAILED"
-                } else {
-                    "TASK_COMPLETED"
-                };
+                let event_type = crate::core::terminal_status::terminal_event_type(&result.status);
                 self.event_bus
                     .emit(
                         &spec.task_iri,
@@ -1056,8 +1051,38 @@ impl crate::api::http::TaskExecutor for HttpTaskExecutor {
             }
         };
 
+        // If the pipeline exited without writing a terminal task status,
+        // close the record from this outcome so a failed run cannot stay
+        // pending or be archived as completed.
+        if !self
+            .blackboard
+            .task_record_is_closed(&spec.task_iri)
+            .unwrap_or(false)
+        {
+            let status = match outcome.kind {
+                crate::api::http::TaskOutcomeKind::Cancelled => {
+                    crate::core::terminal_status::CANCELLED
+                }
+                crate::api::http::TaskOutcomeKind::Completed
+                    if crate::core::terminal_status::is_success_status(&outcome.status) =>
+                {
+                    crate::core::terminal_status::COMPLETED
+                }
+                _ => crate::core::terminal_status::FAILED,
+            };
+            let _ = self.blackboard.project_invocation_terminal(
+                &spec.task_iri,
+                status,
+                if status == crate::core::terminal_status::FAILED {
+                    Some("task_failed")
+                } else {
+                    None
+                },
+                Some(&outcome.summary),
+            );
+        }
+
         // process_task is dropped on timeout or cancellation, so its completion
-        // hook never runs. Settle only this task's subtree here on every exit,
         // including success (a second subtree flush is empty). Other runs' nodes
         // stay in the shared blackboard.
         if let Err(error) = self.scheduler.on_run_end(&spec.task_iri, l0.as_ref()) {

@@ -16,6 +16,7 @@ pub mod sa;
 pub mod supplementary_store;
 pub mod syscall_gate;
 pub mod system_prompt;
+pub mod terminal_status;
 pub mod timeline;
 pub mod tool_controller;
 pub mod tool_policy;
