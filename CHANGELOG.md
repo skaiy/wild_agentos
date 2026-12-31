@@ -1,11 +1,40 @@
 # Changelog
 
-日期以 [GitHub Releases](https://github.com/skaiy/wild_agentos/releases) 为准。crate 版本号为 `0.6.0`。
+日期以 [GitHub Releases](https://github.com/skaiy/wild_agentos/releases) 为准。crate 版本号为 `0.7.0`。
 
 ## [Unreleased]
 
 - Ontology action proposal close states are now `rejected` and `withdrawn`.
   Clients that only recognize `rejected` must also recognize `withdrawn`.
+- Task terminal status is a single source of truth: failed or exhausted PDCA
+  runs archive as `failed`, SSE reports `failed`, and archive never defaults a
+  non-terminal record to `completed`. Non-retryable errors such as
+  `llm_not_configured` stop PDCA immediately.
+- `GET /health` remains liveness and reports crate version `0.7.0`.
+  `GET /ready` and `GET /health?deep=1` report per-dependency readiness
+  without secrets. `/ready` re-probes the embedding service when the cached
+  result is older than 5 seconds, and each probe has a timeout. An
+  unavailable or unreachable configured backend makes readiness return 503.
+  `embedding.enabled: false` and `provider: fallback` are a healthy optional
+  local service. Concurrent `/ready` probes share one embedding check, and a
+  probe that finishes after a hot reload does not overwrite the new service.
+  The blackboard readiness check waits briefly for the terminal lock, then
+  reads the store without holding that lock. A lock that stays busy past
+  that wait makes readiness return 503.
+  Docker `HEALTHCHECK` still calls `/health`, so an empty data volume stays
+  live when a remote embedding backend is absent.
+- Task create/stream JSON errors use a JSON envelope with `hint`. Unencoded
+  `iri://task_…` path segments are accepted. Those bodies are scanned with a
+  byte cap, a nesting-depth cap, and duplicate-key rejection before the typed
+  request is built.
+- `GET /api/v1/tasks/trends` counts claims-scoped blackboard tasks.
+- Invocation persistence uses the fsyncing atomic writer. A persisted
+  `cancel_requested` is honored as `cancelled` on startup.
+- LLM gateway retries `429` and `5xx` with bounded backoff and `Retry-After`.
+  A `2xx` parse failure is metered once and is not retried.
+- Invocation terminal state is projected onto the bound task. PDCA dispatch
+  timeout signals inner LLM and tool calls before the waiter returns.
+  WorkspaceMonitor start failure stops startup.
 - Hardened claims-scoped KB retrieval: foreign KB ids now use a uniform
   not-found response, and KB ownership validation is cached and invalidated on
   vector mutations.
