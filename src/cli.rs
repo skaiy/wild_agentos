@@ -993,51 +993,96 @@ mod tests {
     #[test]
     fn doctor_redacts_gateway_url_userinfo() {
         let redacted = redact_url_for_display("https://alice:secret-pass@gateway.example.test/v1");
-        assert!(!redacted.contains("secret-pass"), "{redacted}");
-        assert!(!redacted.contains("alice"), "{redacted}");
-        assert!(redacted.contains("gateway.example.test"), "{redacted}");
+        assert!(
+            !redacted.contains("secret-pass"),
+            "redacted URL still contained a password"
+        );
+        assert!(
+            !redacted.contains("alice"),
+            "redacted URL still contained a username"
+        );
+        assert!(
+            redacted.contains("gateway.example.test"),
+            "redacted URL lost the gateway host"
+        );
         assert_eq!(
             redact_url_for_display("https://gateway.example.test/v1"),
             "https://gateway.example.test/v1"
         );
         let fallback = redact_url_for_display("https://user:secret-pass@[invalid");
-        assert!(!fallback.contains("secret-pass"), "{fallback}");
+        assert!(
+            !fallback.contains("secret-pass"),
+            "unparsed URL redaction still contained a password"
+        );
 
         let with_query = redact_url_for_display(
             "https://gateway.example.test/v1?api_key=secret-token&access_token=query-token",
         );
-        assert!(!with_query.contains("secret-token"), "{with_query}");
-        assert!(!with_query.contains("query-token"), "{with_query}");
-        assert!(!with_query.contains("api_key"), "{with_query}");
-        assert!(!with_query.contains('?'), "{with_query}");
-        assert!(with_query.contains("gateway.example.test"), "{with_query}");
+        assert!(
+            !with_query.contains("secret-token"),
+            "query redaction still contained a token"
+        );
+        assert!(
+            !with_query.contains("query-token"),
+            "query redaction still contained a token"
+        );
+        assert!(
+            !with_query.contains("api_key"),
+            "query redaction still contained a key parameter"
+        );
+        assert!(!with_query.contains('?'), "query redaction kept the query");
+        assert!(
+            with_query.contains("gateway.example.test"),
+            "query redaction lost the gateway host"
+        );
 
         let with_fragment =
             redact_url_for_display("https://gateway.example.test/v1#access_token=fragment-token");
-        assert!(!with_fragment.contains("fragment-token"), "{with_fragment}");
-        assert!(!with_fragment.contains('#'), "{with_fragment}");
+        assert!(
+            !with_fragment.contains("fragment-token"),
+            "fragment redaction still contained a token"
+        );
+        assert!(
+            !with_fragment.contains('#'),
+            "fragment redaction kept the fragment"
+        );
         assert!(
             with_fragment.contains("gateway.example.test"),
-            "{with_fragment}"
+            "fragment redaction lost the gateway host"
         );
 
-        let password_with_at =
+        let unparsed =
             redact_url_for_display("https://user:sec@ret-pass@[invalid?api_key=secret-token");
         assert!(
-            !password_with_at.contains("sec@ret-pass"),
-            "{password_with_at}"
+            !unparsed.contains("sec@ret-pass"),
+            "unparsed URL redaction still contained a password"
         );
-        assert!(!password_with_at.contains("ret-pass"), "{password_with_at}");
         assert!(
-            !password_with_at.contains("secret-token"),
-            "{password_with_at}"
+            !unparsed.contains("ret-pass"),
+            "unparsed URL redaction still contained a password remainder"
         );
-        assert!(!password_with_at.contains("user"), "{password_with_at}");
+        assert!(
+            !unparsed.contains("secret-token"),
+            "unparsed URL redaction still contained a query token"
+        );
+        assert!(
+            !unparsed.contains("user"),
+            "unparsed URL redaction still contained a username"
+        );
 
         let no_scheme = redact_url_for_display("alice:secret-pass@gateway.example.test/v1");
-        assert!(!no_scheme.contains("secret-pass"), "{no_scheme}");
-        assert!(!no_scheme.contains("alice"), "{no_scheme}");
-        assert!(no_scheme.contains("gateway.example.test"), "{no_scheme}");
+        assert!(
+            !no_scheme.contains("secret-pass"),
+            "no-scheme URL redaction still contained a password"
+        );
+        assert!(
+            !no_scheme.contains("alice"),
+            "no-scheme URL redaction still contained a username"
+        );
+        assert!(
+            no_scheme.contains("gateway.example.test"),
+            "no-scheme URL redaction lost the gateway host"
+        );
 
         let _guard = crate::api::http::TEST_ENV_LOCK
             .lock()
