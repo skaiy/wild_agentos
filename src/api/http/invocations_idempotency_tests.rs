@@ -693,6 +693,33 @@ async fn idempotency_records_survive_restart_and_replay_the_interrupted_resource
 }
 
 #[tokio::test]
+async fn retrying_the_same_request_id_after_resume_does_not_dispatch_again() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _env = env(true);
+    let config = InvocationStoreConfig {
+        resume_on_restart: true,
+        ..InvocationStoreConfig::default()
+    };
+    let h = harness_with(config);
+    let body = base_body(&deadline()).to_string();
+    let first = post(&h.router, &alice(), Some(KEY), &body).await;
+    assert_eq!(first.status, StatusCode::ACCEPTED);
+    let id = first.json()["id"].clone();
+    assert_eq!(h.dispatched(), 1);
+    let Harness { dir, .. } = h;
+
+    let h = harness_in(dir, config, true);
+    let replay = post(&h.router, &alice(), Some(KEY), &body).await;
+    assert_eq!(replay.status, StatusCode::OK);
+    assert_eq!(replay.headers["idempotent-replayed"], "true");
+    let view = replay.json();
+    assert_eq!(view["id"], id);
+    assert_eq!(view["state"], "queued");
+    assert_eq!(h.dispatched(), 0);
+    assert_eq!(h.disk().len(), 1);
+}
+
+#[tokio::test]
 async fn idempotency_startup_drops_expired_bindings() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("invocations.json");

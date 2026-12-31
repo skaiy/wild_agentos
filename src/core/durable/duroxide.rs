@@ -21,11 +21,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::activity::{
-    execute_checkpoint, execute_llm_call, execute_pdca_step, planned_activities,
+    commit_checkpoint_envelope, execute_llm_call, execute_pdca_step, planned_activities,
     usage_from_llm_outputs, CheckpointActivityInput, DurableLlmGateway, DurablePdcaProgram,
     LlmCallActivityInput, LlmCallActivityOutput, LlmResultLedger, PdcaStepActivityInput,
     COMMIT_CHECKPOINT_ACTIVITY, LLM_CALL_ACTIVITY, PDCA_STEP_ACTIVITY, PHASE_SUCCEEDED,
 };
+use super::audit::DurableAuditLog;
+use super::checkpoint_envelope::{checkpoint_step_from_input, CheckpointEnvelopeLog};
 use super::lock::{process_epoch, TenantRuntimeLock};
 use super::path::{tenant_durable_db, tenant_durable_dir, tenant_durable_lock};
 use super::side_effect::{
@@ -170,6 +172,8 @@ pub struct DuroxideDurableExecutor {
     gateway: Arc<Mutex<Option<Arc<dyn DurableLlmGateway>>>>,
     tools: Arc<Mutex<Option<Arc<dyn DurableToolRuntime>>>>,
     side_effects: Arc<Mutex<Option<SideEffectLedger>>>,
+    envelopes: Arc<Mutex<Option<CheckpointEnvelopeLog>>>,
+    audit: Arc<Mutex<Option<DurableAuditLog>>>,
     l0_registry: Mutex<Option<Arc<TenantL0Registry>>>,
     claims: IsolationClaims,
     tool_fault: Arc<Mutex<Option<ToolCallFault>>>,
@@ -231,6 +235,8 @@ impl DuroxideDurableExecutor {
             gateway: Arc::new(Mutex::new(None)),
             tools: Arc::new(Mutex::new(None)),
             side_effects: Arc::new(Mutex::new(None)),
+            envelopes: Arc::new(Mutex::new(None)),
+            audit: Arc::new(Mutex::new(None)),
             l0_registry: Mutex::new(None),
             claims: claims.clone(),
             tool_fault: Arc::new(Mutex::new(None)),
@@ -252,6 +258,16 @@ impl DuroxideDurableExecutor {
     /// Attach the claims-scoped L0 registry. The ledger opens on first use.
     pub fn set_l0_registry(&self, registry: Arc<TenantL0Registry>) {
         *self.l0_registry.lock() = Some(registry);
+    }
+
+    /// Envelope log for this tenant, opened with the runtime.
+    pub fn checkpoint_envelopes(&self) -> Option<CheckpointEnvelopeLog> {
+        self.envelopes.lock().clone()
+    }
+
+    /// Audit log for this tenant, opened with the runtime.
+    pub fn audit_log(&self) -> Option<DurableAuditLog> {
+        self.audit.lock().clone()
     }
 
     /// Stop the next tool call after intent or after execution.
@@ -416,12 +432,25 @@ impl DuroxideDurableExecutor {
         if let Some(l0_registry) = self.l0_registry.lock().clone() {
             let side_effects = SideEffectLedger::open_for_claims(&l0_registry, Some(&self.claims))?;
             *self.side_effects.lock() = Some(side_effects);
+            *self.envelopes.lock() = Some(CheckpointEnvelopeLog::open_for_claims(
+                &l0_registry,
+                Some(&self.claims),
+            )?);
+            *self.audit.lock() = Some(DurableAuditLog::open_for_claims(
+                &l0_registry,
+                Some(&self.claims),
+            )?);
+        } else {
+            *self.envelopes.lock() = Some(CheckpointEnvelopeLog::open_in_tenant_dir(tenant_dir)?);
+            *self.audit.lock() = Some(DurableAuditLog::open_in_tenant_dir(tenant_dir)?);
         }
         let activities = activity_registry(
             Arc::clone(&self.gateway),
             ledger,
             Arc::clone(&self.tools),
             Arc::clone(&self.side_effects),
+            Arc::clone(&self.envelopes),
+            self.claims.clone(),
             Arc::clone(&self.tool_fault),
         );
         let orchestrations = OrchestrationRegistry::builder()
@@ -634,7 +663,59 @@ impl DurableExecutor for DuroxideDurableExecutor {
         }
         // Give the embedded runtime a turn to fire due timers. Resume does not
         // start a second owner: leases stay held until this function returns.
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // A restart can reopen an instance whose deadline already passed; wait
+        // until those timers resolve or the signal wait bound is reached.
+        let settle_until = tokio::time::Instant::now() + SIGNAL_WAIT;
+        loop {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let mut pending_due_timer = false;
+            for before in &scoped {
+                if before.phase.is_terminal() {
+                    continue;
+                }
+                let Some(deadline) = before.deadline else {
+                    continue;
+                };
+                if deadline > Timestamp::now() {
+                    continue;
+                }
+                let after = project_status(&client, &before.invocation_id, false).await?;
+                if matches!(after.phase, DurablePhase::Running) {
+                    pending_due_timer = true;
+                    break;
+                }
+            }
+            if !pending_due_timer || tokio::time::Instant::now() >= settle_until {
+                break;
+            }
+        }
+        if let Some(envelopes) = self.envelopes.lock().clone() {
+            for before in &scoped {
+                if let Err(error) =
+                    super::resume::require_history_envelope_agreement(before, &envelopes, claims)
+                {
+                    if let Some(audit) = self.audit.lock().clone() {
+                        let _ = audit
+                            .append(before.invocation_id.as_str(), "history_envelope_mismatch");
+                    }
+                    return Err(error);
+                }
+                if matches!(
+                    before.phase,
+                    DurablePhase::NeedsAttention {
+                        reason: AttentionReason::NondeterministicReplay
+                    }
+                ) {
+                    if let Some(audit) = self.audit.lock().clone() {
+                        let _ =
+                            audit.append(before.invocation_id.as_str(), "nondeterministic_replay");
+                    }
+                    return Err(DurableError::NondeterministicReplay {
+                        id: before.invocation_id.clone(),
+                    });
+                }
+            }
+        }
         let mut replayed = Vec::new();
         let mut already_terminal = Vec::new();
         let mut timer_resolved = Vec::new();
@@ -644,7 +725,7 @@ impl DurableExecutor for DuroxideDurableExecutor {
             if !before.phase.is_terminal() && after.phase.is_terminal() {
                 timer_resolved.push(before.invocation_id.clone());
             }
-            if after.phase.is_terminal() {
+            if before.phase.is_terminal() {
                 already_terminal.push(before.invocation_id.clone());
             }
             pairs.push((before.invocation_id.clone(), after.history_digest.clone()));
@@ -803,6 +884,8 @@ fn activity_registry(
     ledger: LlmResultLedger,
     tools: Arc<Mutex<Option<Arc<dyn DurableToolRuntime>>>>,
     side_effects: Arc<Mutex<Option<SideEffectLedger>>>,
+    envelopes: Arc<Mutex<Option<CheckpointEnvelopeLog>>>,
+    claims: IsolationClaims,
     tool_fault: Arc<Mutex<Option<ToolCallFault>>>,
 ) -> ActivityRegistry {
     let llm_ledger = ledger.clone();
@@ -812,14 +895,19 @@ fn activity_registry(
                 .map_err(|error| format!("invalid pdca_step input: {error}"))?;
             Ok(execute_pdca_step(&parsed))
         })
-        .register(
-            COMMIT_CHECKPOINT_ACTIVITY,
-            |_ctx, input: String| async move {
+        .register(COMMIT_CHECKPOINT_ACTIVITY, move |_ctx, input: String| {
+            let envelopes = Arc::clone(&envelopes);
+            let claims = claims.clone();
+            async move {
                 let parsed: CheckpointActivityInput = serde_json::from_str(&input)
                     .map_err(|error| format!("invalid commit_checkpoint input: {error}"))?;
-                Ok(execute_checkpoint(&parsed))
-            },
-        )
+                let log = envelopes.lock().clone().ok_or_else(|| {
+                    "commit_checkpoint requires a claims-scoped envelope log".to_string()
+                })?;
+                commit_checkpoint_envelope(&parsed, &log, &claims)
+                    .map_err(|error| error.to_string())
+            }
+        })
         .register(LLM_CALL_ACTIVITY, move |_ctx, input: String| {
             let ledger = llm_ledger.clone();
             let gateway = Arc::clone(&gateway);
@@ -992,6 +1080,38 @@ async fn project_status(
             .as_ref()
             .map(|value| ContentDigest::sha256(value.as_bytes())),
         usage: usage_from_llm_outputs(&llm_outputs),
+        completed_checkpoint_steps: checkpoint_steps_from_history(&history),
+    })
+}
+
+fn checkpoint_steps_from_history(
+    history: &[duroxide::Event],
+) -> Vec<crate::core::sa::PdcaStepKind> {
+    history
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::ActivityCompleted { .. }
+                if scheduled_activity_name(history, event.source_event_id)
+                    == Some(COMMIT_CHECKPOINT_ACTIVITY) =>
+            {
+                scheduled_activity_input(history, event.source_event_id)
+                    .and_then(checkpoint_step_from_input)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn scheduled_activity_input(
+    history: &[duroxide::Event],
+    source_event_id: Option<u64>,
+) -> Option<&str> {
+    let source = source_event_id?;
+    history.iter().find_map(|event| match &event.kind {
+        EventKind::ActivityScheduled { input, .. } if event.event_id == source => {
+            Some(input.as_str())
+        }
+        _ => None,
     })
 }
 
@@ -1088,6 +1208,16 @@ fn phase_from_engine(status: &OrchestrationStatus, history: &[duroxide::Event]) 
                 reason: DurableFailureReason::ActivityFailed,
             }
         }
+        OrchestrationStatus::Failed {
+            details:
+                duroxide::ErrorDetails::Configuration {
+                    kind: duroxide::ConfigErrorKind::Nondeterminism,
+                    ..
+                },
+            ..
+        } => DurablePhase::NeedsAttention {
+            reason: AttentionReason::NondeterministicReplay,
+        },
         OrchestrationStatus::Failed { .. } => {
             if history.iter().any(|event| {
                 matches!(
@@ -1511,6 +1641,50 @@ mod tests {
         let after = exec.query_status(&start.invocation_id).await.unwrap();
         assert_eq!(after.phase, DurablePhase::Succeeded);
         assert_eq!(runtime.calls(), 1);
+        reopened.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn duroxide_timer_resolved_is_not_already_terminal() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = TenantDurableRegistry::new(root.path());
+        let claims = owner();
+        let exec = open_tenant_runtime(&registry, Some(&claims)).await.unwrap();
+        let mut start = request("inv_timer_phase", &claims);
+        start.deadline = Some(Timestamp::now() + SignedDuration::from_millis(250));
+        exec.start(start.clone()).await.unwrap();
+        assert_eq!(
+            exec.query_status(&start.invocation_id).await.unwrap().phase,
+            DurablePhase::Running
+        );
+        registry.close_all().await;
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        let reopened = TenantDurableRegistry::new(root.path());
+        let exec = open_tenant_runtime(&reopened, Some(&claims)).await.unwrap();
+        let before = exec.query_status(&start.invocation_id).await.unwrap();
+        let report = exec.resume_all_for_tenant(&claims).await.unwrap();
+        let after = exec.query_status(&start.invocation_id).await.unwrap();
+        assert_eq!(
+            after.phase,
+            DurablePhase::Failed {
+                reason: DurableFailureReason::DeadlineExceeded,
+            }
+        );
+        assert!(
+            !(report.timer_resolved.contains(&start.invocation_id)
+                && report.already_terminal.contains(&start.invocation_id)),
+            "an id must not be listed as both timer_resolved and already_terminal"
+        );
+        if before.phase.is_terminal() {
+            assert_eq!(report.already_terminal, vec![start.invocation_id.clone()]);
+            assert!(report.timer_resolved.is_empty());
+        } else {
+            assert_eq!(report.timer_resolved, vec![start.invocation_id.clone()]);
+            assert!(
+                report.already_terminal.is_empty(),
+                "already_terminal must use the phase before resume"
+            );
+        }
         reopened.close_all().await;
     }
 

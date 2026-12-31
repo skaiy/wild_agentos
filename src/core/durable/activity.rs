@@ -596,6 +596,19 @@ pub fn execute_checkpoint(input: &CheckpointActivityInput) -> String {
     step_name(input.step).to_string()
 }
 
+/// Commit the checkpoint activity and persist the matching envelope.
+///
+/// Replay of a completed activity does not call this function. A missing
+/// claims-scoped envelope log fails closed.
+pub fn commit_checkpoint_envelope(
+    input: &CheckpointActivityInput,
+    envelopes: &super::checkpoint_envelope::CheckpointEnvelopeLog,
+    claims: &crate::isolation::IsolationClaims,
+) -> Result<String, DurableError> {
+    envelopes.commit(&input.invocation_id, input.step, claims)?;
+    Ok(execute_checkpoint(input))
+}
+
 /// Rebuild usage from recorded activity outputs. Resume uses this, not a
 /// second gateway count.
 pub fn usage_from_llm_outputs(outputs: &[LlmCallActivityOutput]) -> DurableUsage {

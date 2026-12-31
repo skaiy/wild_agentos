@@ -241,7 +241,7 @@ queued ──► running ──► succeeded
 - `If-Match` 过期 → `409 revision_conflict`；不允许的迁移 → `409 illegal_transition`。`If-Match` 格式错误（弱标签、列表、无引号或非数字）→ `400 invalid_if_match`。不带 `If-Match` 或为 `*` 时不检查。
 - 同态重复迁移是幂等成功：目标状态等于当前状态（对 `cancel_requested` 或 `cancelled` 的调用再次取消、worker 重复投递）时，返回当前资源和 `2xx`，不写入、不增加 `revision`，忽略新带的结果。按 RFC 9110 §13.1.1，即使 `If-Match` 已过期也如此，因为请求的状态已经达成。
 - 终态迁到*另一个*状态（例如取消已 `succeeded` 的调用）仍是 `409 illegal_transition`。
-- 进程重启时，未到终态的调用改为 `failed`，`error.code = "interrupted"`，不自动重跑。用同一个 `Idempotency-Key` 重放只会拿到这个 failed 资源；要重新提交请换新 key。
+- 进程重启时，未到终态的调用改为 `failed`，`error.code = "interrupted"`，不自动重跑。用同一个 `Idempotency-Key` 重放只会拿到这个 failed 资源；要重新提交请换新 key。`invocations.resume_on_restart` 默认为 `false`（`AGENTOS_INVOCATION_RESUME_ON_RESTART`）。开关关闭时，启动行为仍是上述 interrupted 恢复。
 
 失败调用的 `error.code` 取值：`execution_failed`、`interrupted`、`deadline_exceeded`、`budget_exceeded`、`input_digest_mismatch`、`incomplete_usage`、`task_failed`。
 

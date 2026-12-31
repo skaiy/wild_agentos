@@ -467,7 +467,9 @@ queued ──► running ──► succeeded
 - On process restart, non-terminal invocations become `failed` with
   `error.code = "interrupted"`; they are not re-run automatically. Replaying
   the same `Idempotency-Key` returns that failed resource; resubmit with a new
-  key.
+  key. `invocations.resume_on_restart` defaults to `false`
+  (`AGENTOS_INVOCATION_RESUME_ON_RESTART`). With the switch off, startup
+  behaviour stays that interrupted recovery.
 
 `error.code` values on a failed invocation: `execution_failed`, `interrupted`,
 `deadline_exceeded`, `budget_exceeded`, `input_digest_mismatch`,

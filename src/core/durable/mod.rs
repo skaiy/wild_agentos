@@ -12,9 +12,11 @@
 //! once. Tool calls write an append-only L0 side-effect ledger before they
 //! run, and recovery follows `replay_safe` / `reconcile` / `never_replay`.
 //!
-//! `invocations.resume_on_restart` is intentionally not read here. Startup
-//! still marks non-terminal invocations `failed/interrupted` and does not
-//! call [`DurableExecutor::resume_all_for_tenant`].
+//! `invocations.resume_on_restart` defaults to false. With the switch off,
+//! startup still marks non-terminal invocations `failed/interrupted` and does
+//! not call [`DurableExecutor::resume_all_for_tenant`]. With the switch on,
+//! [`resume::qualify_resume`] admits a `queued(resume)` transition only when
+//! history and [`crate::core::checkpoint::PdcaCheckpointEnvelope`] agree.
 //!
 //! # Capability probe
 //!
@@ -31,10 +33,13 @@
 //! to run when the engine cannot record a workflow compatibility version.
 
 mod activity;
+mod audit;
+mod checkpoint_envelope;
 mod duroxide;
 mod lock;
 mod mock;
 mod path;
+pub mod resume;
 mod side_effect;
 
 use std::fmt;
@@ -57,12 +62,17 @@ pub use activity::{
     LlmResultLedger, MockLlmGateway, PdcaStepActivityInput, COMMIT_CHECKPOINT_ACTIVITY,
     LLM_CALL_ACTIVITY, LLM_LEDGER_FILE, PDCA_STEP_ACTIVITY, PHASE_SUCCEEDED,
 };
+pub use audit::{DurableAuditLog, DurableAuditRecord, DURABLE_AUDIT_IRI_PREFIX};
+pub use checkpoint_envelope::{
+    checkpoint_history_matches_envelopes, CheckpointEnvelopeLog, DURABLE_ENVELOPE_IRI_PREFIX,
+};
 pub use duroxide::{
     open_tenant_runtime, DuroxideDurableExecutor, TenantDurableRegistry, DUROXIDE_ENGINE_NAME,
     DUROXIDE_ENGINE_VERSION, DUROXIDE_PINNED_VERSION,
 };
 pub use mock::MockDurableExecutor;
 pub use path::{tenant_durable_db, tenant_durable_dir, DURABLE_DB_FILE, DURABLE_LOCK_FILE};
+pub use resume::{qualify_resume, QualifiedResume, ResumeCandidate, ResumeRefusal};
 pub use side_effect::{
     execute_tool_call, tool_activity_id, DurableToolRuntime, ExecutorToolRuntime, LedgerIntent,
     LedgerLease, LedgerResult, LedgerSnapshot, MockToolRuntime, SideEffectLedger,
@@ -427,6 +437,7 @@ impl DurableFailureReason {
 pub enum AttentionReason {
     NondeterministicReplay,
     UnknownSideEffect,
+    HistoryEnvelopeMismatch,
 }
 
 impl AttentionReason {
@@ -434,6 +445,7 @@ impl AttentionReason {
         match self {
             Self::NondeterministicReplay => "nondeterministic_replay",
             Self::UnknownSideEffect => "unknown_side_effect",
+            Self::HistoryEnvelopeMismatch => "history_envelope_mismatch",
         }
     }
 }
@@ -487,6 +499,8 @@ pub struct DurableStatus {
     pub lease_held: bool,
     pub input_ref_digest: Option<ContentDigest>,
     pub usage: DurableUsage,
+    /// Completed `commit_checkpoint` steps in history order.
+    pub completed_checkpoint_steps: Vec<crate::core::sa::PdcaStepKind>,
 }
 
 /// Clean replay of every in-scope instance. A lease conflict or a diverging
@@ -586,6 +600,8 @@ pub enum DurableError {
     LeaseConflict { id: InvocationId },
     #[error("durable replay diverged for {id}")]
     NondeterministicReplay { id: InvocationId },
+    #[error("durable history and checkpoint envelopes disagree for {id}")]
+    HistoryEnvelopeMismatch { id: InvocationId },
     #[error("durable tool call for {id} needs human review")]
     NeedsHumanReview { id: InvocationId },
     #[error("durable runtime requires verified isolation claims")]
@@ -670,7 +686,11 @@ impl InstalledDurableExecutor {
 #[cfg(test)]
 mod contract;
 #[cfg(test)]
+mod isolation_contract_resume;
+#[cfg(test)]
 mod replay;
+#[cfg(test)]
+mod resume_acceptance;
 #[cfg(test)]
 mod side_effect_replay;
 #[cfg(test)]

@@ -291,6 +291,9 @@ fn invocations_lifecycle_audit_events_are_capped() {
         started_at: None,
         completed_at: None,
         audit_events: vec![],
+        claims_snapshot_digest: None,
+        definition_digest: None,
+        policy_digest: None,
     };
     for revision in 1..=(MAX_AUDIT_EVENTS as u64 + 10) {
         invocation.push_audit(InvocationAuditEvent {
@@ -299,6 +302,7 @@ fn invocations_lifecycle_audit_events_are_capped() {
             to: InvocationState::Queued,
             revision,
             actor_id: "a".into(),
+            reason: None,
         });
     }
     assert_eq!(invocation.audit_events.len(), MAX_AUDIT_EVENTS);
@@ -1648,4 +1652,161 @@ fn cost_source_serializes_as_closed_snake_case_set() {
         json!("config_price_table")
     );
     assert!(serde_json::from_value::<CostSource>(json!("estimate")).is_err());
+}
+
+#[test]
+fn resume_on_restart_defaults_to_false() {
+    let config = InvocationStoreConfig::default();
+    assert!(!config.resume_on_restart);
+    let from_env = InvocationStoreConfig::try_from_vars(|_| None).unwrap();
+    assert!(!from_env.resume_on_restart);
+}
+
+#[tokio::test]
+async fn resume_on_restart_off_keeps_failed_interrupted_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invocations.json");
+    let claims = alice();
+    let queued = {
+        let (store, _) = InvocationStore::open(&path).unwrap();
+        invocation_in(&store, &claims, InvocationState::Queued).await
+    };
+    let (store, report) = InvocationStore::open_with_config(
+        &path,
+        InvocationStoreConfig {
+            resume_on_restart: false,
+            ..InvocationStoreConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(report.interrupted, 1);
+    let now = store.get_for_claims(&claims, &queued.id).await.unwrap();
+    assert_eq!(now.state, InvocationState::Failed);
+    assert_eq!(now.error.as_ref().unwrap().code, INTERRUPTED_ERROR_CODE);
+}
+
+#[tokio::test]
+async fn resume_on_restart_on_leaves_non_terminal_and_audits_queued_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invocations.json");
+    let claims = alice();
+    let running = {
+        let (store, _) = InvocationStore::open(&path).unwrap();
+        invocation_in(&store, &claims, InvocationState::Running).await
+    };
+    let (store, report) = InvocationStore::open_with_config(
+        &path,
+        InvocationStoreConfig {
+            resume_on_restart: true,
+            ..InvocationStoreConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(report.interrupted, 0);
+    let still = store.get_for_claims(&claims, &running.id).await.unwrap();
+    assert_eq!(still.state, InvocationState::Running);
+    let resumed = store
+        .mark_queued_for_resume(&claims, &running.id)
+        .await
+        .unwrap();
+    assert_eq!(resumed.state, InvocationState::Queued);
+    let last = resumed.audit_events.last().unwrap();
+    assert_eq!(last.from, Some(InvocationState::Running));
+    assert_eq!(last.to, InvocationState::Queued);
+    assert_eq!(last.reason.as_deref(), Some(RESUME_AUDIT_REASON));
+}
+
+#[tokio::test]
+async fn history_envelope_mismatch_refusal_keeps_the_audit_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir);
+    let claims = alice();
+    let running = invocation_in(&store, &claims, InvocationState::Running).await;
+    let refused = store
+        .refuse_resume(&claims, &running.id, "history_envelope_mismatch")
+        .await
+        .unwrap();
+    assert_eq!(refused.state, InvocationState::Failed);
+    assert_eq!(
+        refused.error.as_ref().unwrap().code,
+        NEEDS_ATTENTION_ERROR_CODE
+    );
+    let last = refused.audit_events.last().unwrap();
+    assert_eq!(last.reason.as_deref(), Some("history_envelope_mismatch"));
+    drop(store);
+    let reopened = open_store(&dir);
+    let kept = reopened.get_for_claims(&claims, &running.id).await.unwrap();
+    assert!(kept
+        .audit_events
+        .iter()
+        .any(|event| event.reason.as_deref() == Some("history_envelope_mismatch")));
+}
+
+#[tokio::test]
+async fn retrying_the_same_request_id_returns_the_existing_invocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invocations.json");
+    let claims = alice();
+    let created = {
+        let (store, _) = InvocationStore::open_with_config(
+            &path,
+            InvocationStoreConfig {
+                resume_on_restart: true,
+                ..InvocationStoreConfig::default()
+            },
+        )
+        .unwrap();
+        store
+            .create_idempotent_for_claims(
+                &claims,
+                NewInvocation {
+                    idempotency: Some(IdempotencyRegistration {
+                        key: "req-558".to_string(),
+                        fingerprint: "fp-558".to_string(),
+                    }),
+                    ..new_invocation()
+                },
+            )
+            .await
+            .unwrap()
+    };
+    let created = match created {
+        CreateOutcome::Created(invocation) => invocation,
+        CreateOutcome::Replayed(_) => panic!("first create must insert"),
+    };
+    let (store, report) = InvocationStore::open_with_config(
+        &path,
+        InvocationStoreConfig {
+            resume_on_restart: true,
+            ..InvocationStoreConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(report.interrupted, 0);
+    store
+        .mark_queued_for_resume(&claims, &created.id)
+        .await
+        .unwrap();
+    let replay = store
+        .create_idempotent_for_claims(
+            &claims,
+            NewInvocation {
+                idempotency: Some(IdempotencyRegistration {
+                    key: "req-558".to_string(),
+                    fingerprint: "fp-558".to_string(),
+                }),
+                ..new_invocation()
+            },
+        )
+        .await
+        .unwrap();
+    match replay {
+        CreateOutcome::Replayed(invocation) => {
+            assert_eq!(invocation.id, created.id);
+            assert_eq!(invocation.state, InvocationState::Queued);
+        }
+        CreateOutcome::Created(_) => panic!("retry must not create a second invocation"),
+    }
+    let listed = store.non_terminal_records().await;
+    assert_eq!(listed.len(), 1);
 }

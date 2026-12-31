@@ -55,6 +55,7 @@ fn harness() -> Harness {
     let runtime = Arc::new(MockToolRuntime::new(json!({"ok": true})));
     exec.set_side_effect_ledger(ledger);
     exec.set_tool_runtime(runtime.clone());
+    exec.bind_claims(&owner);
     Harness {
         _l0: l0,
         exec,
