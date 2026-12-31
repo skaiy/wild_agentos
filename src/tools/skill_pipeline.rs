@@ -461,6 +461,11 @@ fn lint_stage(skill: &SkillMeta, ctx: &PipelineContext) -> StageResult {
     // skill_iri 命名规范
     if skill.skill_iri.trim().is_empty() {
         b.fail("skill_iri 为空");
+    } else if SkillRegistry::is_confusable_kernel_skill_iri(&skill.skill_iri) {
+        b.fail(format!(
+            "skill_iri 与内置 iri://skills/ 命名空间混淆：{}",
+            skill.skill_iri
+        ));
     } else if skill.skill_iri.starts_with("iri://") || skill.skill_iri.starts_with("skill://") {
         b.pass(format!("skill_iri 命名规范：{}", skill.skill_iri));
     } else {

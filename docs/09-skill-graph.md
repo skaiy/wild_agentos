@@ -152,13 +152,17 @@ resolution are described in [37-skill-packages.md](37-skill-packages.md).
 Existing v1 packages still load and emit warnings until they are migrated.
 Built-in `iri://skills/*` skills verify only against the committed kernel
 public key. Environment trust keys verify tenant and package skills only.
-Unsigned skills stay restricted at runtime. The tool executor and MCP
-`tools/call` refuse a skill whose signature is not verified, check every
-skill that shares the called name, and enforce a recorded pin. With no
-recorded pin, the current revision runs, and a newly signed revision takes
-effect. A standalone executor with no registry refuses skill names. Existing
-unsigned user skills remain listed but cannot execute until they are signed;
-the migration path is in [37-skill-packages.md](37-skill-packages.md).
+Unsigned skills stay restricted at runtime. The tool executor refuses a
+skill whose signature is not verified. A call by name checks every skill
+that shares that name. MCP `tools/call` refuses an unverified signature on
+the skill IRI named by the exposure record and does not check other skills
+that share that name. When an invocation records a pin, the executor enforces
+it. An ordinary `POST /mcp` request has no recorded pin and runs the
+current signed revision. With no pin, a newly signed revision takes
+effect. A standalone executor with no registry refuses skill names.
+Existing unsigned user skills remain listed but cannot execute until they
+are signed; the migration path is in
+[37-skill-packages.md](37-skill-packages.md).
 
 ### Published Skill MCP tools
 

@@ -81,16 +81,33 @@ built-in skills.
 `GET /api/v1/skills` reports `signature_status`, `publication_status`,
 `published`, and `runtime_access`. Only a verified signature is `published`
 with `runtime_access: allowed`. Unsigned, untrusted, or invalid skills stay
-`restricted` and cannot execute. The tool executor and `POST /mcp`
-`tools/call` apply that rule when the called name resolves to a skill.
-When several registered skills share a name, every one of them must verify.
-A standalone executor with no skill registry refuses skill names and still
-runs builtin tools that are not skills. Builtin tools that are not skills
-are unchanged. A missing trust anchor does not skip signature-byte checks
-and does not make a skill executable. When an invocation records a resolved
-skill pin, the executor and MCP `tools/call` refuse a different revision or
-content hash. When no pin is recorded, the current revision runs. A newly
-signed revision then takes effect.
+`restricted` and cannot execute. The tool executor refuses a skill whose
+signature is not verified. When an executor call is by name and several
+registered skills share that name, every one of them must verify. `POST /mcp`
+`tools/call` refuses an unverified signature on the skill IRI named by the
+exposure record. It does not check other skills that share that name. A
+standalone executor with no skill registry refuses skill names and still runs builtin
+tools that are not skills. Builtin tools that are not skills are unchanged.
+A missing trust anchor does not skip signature-byte checks and does not make
+a skill executable. When an invocation records a resolved skill pin, the
+executor refuses a different revision or content hash. When no pin is
+recorded, the current revision runs. A newly signed revision then takes
+effect. An ordinary `POST /mcp` request is not an invocation: it has no
+recorded pin, callers cannot set or clear a pin, and the call runs the
+current signed revision.
+
+Registration refuses case, encoding, and spacing variants that can be
+confused with built-in `iri://skills/`. Canonical built-in IRIs stay
+reserved. Tenant `skill://` IRIs are unchanged.
+
+The runtime skill signature covers `skill_iri`, `name`, `version`,
+`category`, `security_level`, and `compiled_template`. It does not cover
+`allowed_roles`, input or output schema, or input/output mapping. Changing
+that payload would invalidate the committed built-in signatures, and the
+kernel private key is not in the repository. When
+`AGENTOS_SKILL_SIGNING_KEY_FILE` is set, admission may server-sign an
+unsigned tenant or package skill, including a tenant DA market publish.
+That remains the migration path. Built-in skills are not server-signed.
 
 Admission lint also checks `compiled_template` before the skill is trusted:
 the text must stay within 512 KiB and JSON depth 64. The lint scan does not

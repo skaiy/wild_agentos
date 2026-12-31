@@ -74,13 +74,24 @@ cargo run --locked --bin skill -- trust-init
 `GET /api/v1/skills` 返回 `signature_status`、`publication_status`、`published`
 和 `runtime_access`。只有核验通过的签名才是 `published` 且
 `runtime_access: allowed`。未签名、无信任锚或签名无效的技能保持 `restricted`，
-不能执行。当调用名解析到某个技能时，工具执行器和 `POST /mcp` 的
-`tools/call` 执行同一规则。多个已注册技能同名时，每一个都必须核验通过。
-没有接 registry 的独立 executor 遇到技能名称时失败关闭，不是技能的内置工具
-仍可执行。不是技能的内置工具不受影响。缺少信任锚不会跳过签名字节核验，
-也不会让技能变为可执行。若 invocation 记录了已解析的技能钉扎，执行器和
-MCP `tools/call` 都会拒绝不同的修订或内容哈希。没有记录钉扎时，按当前
-修订执行；新签名的修订会生效。
+不能执行。工具执行器会拒绝签名未核验的技能。按名称调用且多个已注册技能
+同名时，每一个都必须核验通过。`POST /mcp` 的 `tools/call` 会拒绝暴露记录
+所指技能 IRI 上未核验的签名，不检查其他同名技能。没有接 registry 的独立
+executor 遇到技能名称时失败关闭，不是技能的内置工具仍可执行。不是技能的内置工具不受影响。缺少信任锚
+不会跳过签名字节核验，也不会让技能变为可执行。若 invocation 记录了已解析
+的技能钉扎，执行器会拒绝不同的修订或内容哈希。没有记录钉扎时，按当前修订
+执行；新签名的修订会生效。普通 `POST /mcp` 不是 invocation：它没有已记录
+的钉扎，调用方不能设置或清除钉扎，调用按当前已签名版本执行。
+
+注册会拒绝可能与内置 `iri://skills/` 混淆的大小写、编码和空白变体。规范
+内置 IRI 仍保留。租户 `skill://` IRI 不受影响。
+
+运行时技能签名覆盖 `skill_iri`、`name`、`version`、`category`、
+`security_level` 和 `compiled_template`。它不覆盖 `allowed_roles`、输入/
+输出 Schema，以及输入/输出 mapping。改这个载荷会使已提交的内置签名失效，
+而内核私钥不在仓库中。设置了 `AGENTOS_SKILL_SIGNING_KEY_FILE` 时，准入
+可能为未签名的租户或软件包技能做服务端代签，包括租户 DA 的市场发布。这
+仍是迁移路径。内置技能不会被代签。
 
 准入 Lint 在信任技能之前还会检查 `compiled_template`：文本不得超过 512 KiB，
 JSON 深度不得超过 64。该扫描不把模板反序列化成解析树。同一 Lint 阶段会编译

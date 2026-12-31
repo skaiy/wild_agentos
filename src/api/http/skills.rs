@@ -57,6 +57,7 @@ fn delete_user_skill(skill_iri: &str) -> std::io::Result<bool> {
 /// 判定是否为系统级内置技能（`iri://` 命名空间，由内核启动播种，只读）。
 fn is_system_skill_iri(iri: &str) -> bool {
     iri.starts_with("iri://")
+        || crate::tools::skill_registry::SkillRegistry::is_confusable_kernel_skill_iri(iri)
 }
 
 /// 技能准入流水线运行记录的持久化文件路径。

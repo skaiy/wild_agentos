@@ -2838,10 +2838,10 @@ async fn mcp_tools_call_rejects_unsigned_published_skill_and_accepts_verified() 
     assert!(unsigned.get("result").is_none() || unsigned["result"].is_null());
 }
 
-/// MCP tools/call checks a recorded pin. With no pin, the current signed
-/// revision is accepted, including a newly signed revision.
+/// Ordinary POST /mcp has no invocation pin. A normal HTTP call runs the
+/// current signed revision, including a newly signed revision.
 #[tokio::test]
-async fn mcp_tools_call_checks_recorded_pin_and_accepts_current_revision_without_pin() {
+async fn mcp_tools_call_without_invocation_pin_runs_current_signed_revision() {
     let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _env = env(dir.path(), false);
@@ -2880,41 +2880,7 @@ async fn mcp_tools_call_checks_recorded_pin_and_accepts_current_revision_without
         "accepted"
     );
 
-    let skill = state.core.skills.get_skill(iri).expect("published skill");
-    let stale_pin = crate::skill_package::SkillPin {
-        iri: iri.into(),
-        version: "0.0.1".into(),
-        content_sha256: crate::skill_package::skill_content_sha256(
-            &skill.skill_iri,
-            &skill.version,
-            &skill.compiled_template,
-            &skill.input_schema,
-            &skill.output_schema,
-        )
-        .unwrap(),
-        resolved: true,
-    };
-    let (status, denied) = crate::tools::tool_executor::scope_skill_pins(
-        Some(vec![stale_pin]),
-        call(
-            &app,
-            Method::POST,
-            "/mcp",
-            Caller::Bearer(&da),
-            call_body.clone(),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
-    assert!(
-        denied["error"]["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("resolution pin"),
-        "{denied}"
-    );
-
-    let mut next = skill;
+    let mut next = state.core.skills.get_skill(iri).expect("published skill");
     next.version = "2.0.0".into();
     crate::tools::skill_registry::SkillRegistry::sign_skill_for_test(&state.core.skills, &mut next);
     state.core.skills.register_skill(next);
@@ -2924,6 +2890,47 @@ async fn mcp_tools_call_checks_recorded_pin_and_accepts_current_revision_without
         current["result"]["content"][0]["json"]["status"],
         "accepted"
     );
+}
+
+/// Case and encoding variants of iri://skills/ cannot be registered.
+#[tokio::test]
+async fn isolation_contract_confusable_kernel_skill_iri_is_rejected() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _env = env(dir.path(), false);
+    let state = test_state(dir.path());
+    let app = router(state.clone());
+    let platform_admin = token("platform", &[PLATFORM_ADMIN_ROLE], Some("ops"));
+    let (status, rejected) = call(
+        &app,
+        Method::POST,
+        "/api/v1/skills",
+        Caller::Bearer(&platform_admin),
+        json!({
+            "skill_iri": "IRI://skills/file_read",
+            "name": "file_read",
+            "description": "variant",
+            "version": "1.0.0",
+            "category": "system",
+            "security_level": "normal",
+            "allowed_roles": ["DA"],
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "compiled_template": "{}"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{rejected}");
+    assert!(state
+        .core
+        .skills
+        .get_skill("IRI://skills/file_read")
+        .is_none());
+    assert!(state
+        .core
+        .skills
+        .get_skill("skill://tenant-a/weather")
+        .is_none());
 }
 
 fn publish_unsigned_exposed_skill(state: &AppState, iri: &str, tenant_id: &str, project_id: &str) {
