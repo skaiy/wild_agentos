@@ -43,19 +43,27 @@ jobs:
         run: cargo build --locked --bin wild-agent-os-core
       - name: CLI help
         run: |
-          ./target/debug/wild-agent-os-core --help | tee /tmp/help.txt
-          grep -q "quickstart" /tmp/help.txt
-          grep -q "doctor" /tmp/help.txt
-          grep -q "mint_local_token" /tmp/help.txt
+          ./target/debug/wild-agent-os-core --help > /tmp/help.txt
+          grep -Fq "quickstart" /tmp/help.txt
+          grep -Fq "doctor" /tmp/help.txt
+          grep -Fq "healthcheck" /tmp/help.txt
+          grep -Fq "mint_local_token" /tmp/help.txt
+          grep -Fq "AGENTOS_JWT_SECRET" /tmp/help.txt
       - name: Doctor reports a missing local JWT secret
         run: |
           set +e
-          ./target/debug/wild-agent-os-core doctor | tee /tmp/doctor.txt
+          # GitHub bash uses pipefail, and doctor exits 1 when the JWT secret is missing.
+          ./target/debug/wild-agent-os-core doctor > /tmp/doctor.txt 2>&1
           status=$?
           set -e
-          grep -q "AGENTOS_JWT_SECRET" /tmp/doctor.txt
-          grep -q "value not shown\|not set" /tmp/doctor.txt
-          grep -q "c++ toolchain" /tmp/doctor.txt
+          cat /tmp/doctor.txt
+          grep -Fq "AGENTOS_JWT_SECRET" /tmp/doctor.txt
+          # Keep the original OR assertion with fixed-string matches.
+          if ! grep -Fq "value not shown" /tmp/doctor.txt && ! grep -Fq "not set" /tmp/doctor.txt; then
+            echo "doctor output mentioned neither a hidden JWT value nor a missing secret" >&2
+            exit 1
+          fi
+          grep -Fq "c++ toolchain" /tmp/doctor.txt
           test "$status" -ne 0
       - name: Missing JWT secret is reported as local HS256, not OIDC
         run: |
@@ -63,8 +71,8 @@ jobs:
           env -u AGENTOS_JWT_SECRET ./target/debug/wild-agent-os-core > /tmp/jwt-missing.txt 2>&1
           status=$?
           set -e
-          grep -q "HS256" /tmp/jwt-missing.txt
-          if grep -q "OIDC" /tmp/jwt-missing.txt; then
+          grep -Fq "HS256" /tmp/jwt-missing.txt
+          if grep -Fq "OIDC" /tmp/jwt-missing.txt; then
             echo "missing JWT secret was reported as OIDC" >&2
             exit 1
           fi

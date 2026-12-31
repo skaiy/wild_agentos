@@ -17,7 +17,7 @@ if [[ "$status" -eq 0 ]]; then
   echo "test_mint_local_token: missing secret should fail" >&2
   exit 1
 fi
-grep -q "AGENTOS_JWT_SECRET" "$WORK/missing.err"
+grep -Fq "AGENTOS_JWT_SECRET" "$WORK/missing.err"
 
 SECRET="$(python3 -c 'import os; print(os.urandom(32).hex())')"
 export AGENTOS_JWT_SECRET="$SECRET"
