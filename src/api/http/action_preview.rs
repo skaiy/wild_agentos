@@ -477,4 +477,67 @@ mod http_tests {
             .unwrap();
         assert_eq!(travel.status(), StatusCode::OK);
     }
+
+    #[tokio::test]
+    async fn cross_tenant_http_proposal_is_not_found() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("preview_http_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _env = EnvGuard::set(&[(
+            "AGENTOS_JWT_SECRET",
+            "test-hs256-secret-at-least-32-bytes-long".into(),
+        )]);
+        let state = test_state(&tmp);
+        let claims =
+            IsolationClaims::from_verified("tenant-a", "repair", "ontology-tester").unwrap();
+        let kg = KnowledgeGraphStore::with_shared_store(state.kg_store.clone()).unwrap();
+        kg.update_for_claims(
+            &claims,
+            &ClaimsGraphUpdate::insert_data(
+                "<https://agentos.ontology/ev/Vehicle/LVIN123> a <https://agentos.ontology/ev/Vehicle> . \
+                 <https://agentos.ontology/ev/FaultCode/P0A80> a <https://agentos.ontology/ev/FaultCode> .",
+            ),
+        )
+        .unwrap();
+        let app = app(state);
+        let token_a = jwt("tenant-a", "ontology-tester");
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ontology/action-proposals")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token_a}"))
+                    .body(Body::from(
+                        json!({
+                            "action_id": "GenerateRepairOrder",
+                            "target": "P0A80",
+                            "params": {"vehicle_vin": "LVIN123"},
+                            "policy": "preview_only"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+        let bytes = to_bytes(created.into_body(), 1_000_000).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let proposal_id = body["proposal_id"].as_str().unwrap();
+        let token_b = jwt("tenant-b", "other-actor");
+        let hidden = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/ontology/action-proposals/{proposal_id}"))
+                    .header("authorization", format!("Bearer {token_b}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+    }
 }

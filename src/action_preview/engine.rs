@@ -430,6 +430,7 @@ impl ActionPreviewEngine {
         let seq = self.next_seq(claims)?;
         self.write_snapshot(claims, &format!("before{seq}"))?;
         graph::apply_changeset(&self.store, &production, &record.preview.change_set)?;
+        let mut journal_written = false;
         let bookkeeping = (|| {
             self.write_snapshot(claims, &format!("after{seq}"))?;
             self.append_journal(
@@ -443,6 +444,7 @@ impl ActionPreviewEngine {
                     change_set: record.preview.change_set.clone(),
                 },
             )?;
+            journal_written = true;
             graph::drop_graph(&self.store, &record.branch_graph)?;
             record.status = ProposalStatus::Applied;
             record.applied_seq = Some(seq);
@@ -457,11 +459,24 @@ impl ActionPreviewEngine {
         match bookkeeping {
             Ok(applied) => Ok(applied),
             Err(error) => {
-                if let Err(rollback) = graph::apply_changeset(
+                let rollback = graph::apply_changeset(
                     &self.store,
                     &production,
                     &record.preview.change_set.inverse(),
-                ) {
+                );
+                let _ = graph::drop_graph(
+                    &self.store,
+                    &graph::snapshot_graph(claims, &format!("after{seq}"))?,
+                );
+                if journal_written {
+                    let _ = graph::delete_json_record(
+                        &self.store,
+                        &graph::journal_graph(claims)?,
+                        &graph::journal_subject(seq),
+                        graph::journal_predicate(),
+                    );
+                }
+                if let Err(rollback) = rollback {
                     return Err(PreviewError::Storage(format!(
                         "apply bookkeeping failed ({error}); production rollback also failed ({rollback})"
                     )));

@@ -222,6 +222,18 @@ pub fn apply_changeset(
         .map_err(|error| PreviewError::Storage(format!("atomic change-set apply failed: {error}")))
 }
 
+pub fn delete_json_record(
+    store: &Store,
+    graph: &str,
+    subject: &str,
+    predicate: &str,
+) -> Result<(), PreviewError> {
+    let delete = format!("DELETE WHERE {{ GRAPH <{graph}> {{ <{subject}> <{predicate}> ?old }} }}");
+    store
+        .update(&delete)
+        .map_err(|error| PreviewError::Storage(format!("record delete failed: {error}")))
+}
+
 pub fn write_json_record(
     store: &Store,
     graph: &str,

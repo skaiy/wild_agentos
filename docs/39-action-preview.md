@@ -102,3 +102,5 @@ The demo uses an in-memory graph and the fictional objects in
   does not re-mint generated identifiers.
 - Direct `POST /api/v1/ontology/actions/:id/invoke` remains available and is
   unchanged.
+- Permission checks confirm verified claims, ontology vocabulary, and known
+  object types. They are not a full per-object access-control list.
