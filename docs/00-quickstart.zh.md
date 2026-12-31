@@ -60,7 +60,7 @@ export AGENT_OS_GATEWAY_API_KEY="your-key"
 ./target/debug/wild-agent-os-core doctor
 ```
 
-`doctor` 会检查工具链、C++ 头文件与 `libstdc++` 链接、`config.yaml`、HTTP/gRPC 端口、embedding、LLM 网关，以及 `AGENTOS_AUTH_MODE` 指定的认证方式。本地 HS256 需要 `AGENTOS_JWT_SECRET`。OIDC 需要 `AGENTOS_OIDC_JWKS_URL`、`AGENTOS_OIDC_ISSUER` 和 `AGENTOS_OIDC_AUDIENCE`。它不会打印密钥内容。网关 URL 会去掉用户名、密码、query 和 fragment。无法解析的 URL 不会按原文输出。本地 JWT 密钥缺失时记为 **FAIL**，并给出下一步命令。
+`doctor` 会检查工具链、C++ 头文件与 `libstdc++` 链接、`config.yaml`、HTTP/gRPC 端口、embedding、LLM 网关，以及 `AGENTOS_AUTH_MODE` 指定的认证方式。本地 HS256 需要 `AGENTOS_JWT_SECRET`。OIDC 需要 `AGENTOS_OIDC_JWKS_URL`、`AGENTOS_OIDC_ISSUER` 和 `AGENTOS_OIDC_AUDIENCE`。它不会打印密钥内容。网关 URL 会去掉用户名、密码、query、fragment，以及 `;jsessionid=` 这类路径参数中的凭据。普通路径仍会显示。无法解析的 URL 不会按原文输出。本地 JWT 密钥缺失时记为 **FAIL**，并给出下一步命令。
 
 ## 自行启动 Core
 

@@ -76,8 +76,9 @@ After the first build, run the binary so the command does not recompile:
 in `AGENTOS_AUTH_MODE`. Local HS256 requires `AGENTOS_JWT_SECRET`. OIDC
 requires `AGENTOS_OIDC_JWKS_URL`, `AGENTOS_OIDC_ISSUER`, and
 `AGENTOS_OIDC_AUDIENCE`. It never prints secret values. For the gateway URL
-it drops the username, password, query, and fragment. A URL that cannot be
-parsed is not printed verbatim. A missing local JWT secret is a
+it drops the username, password, query, fragment, and credentials in path
+parameters such as `;jsessionid=`. Ordinary path segments stay visible. A URL
+that cannot be parsed is not printed verbatim. A missing local JWT secret is a
 **FAIL** with the next command to run.
 
 ## Start Core yourself

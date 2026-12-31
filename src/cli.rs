@@ -566,10 +566,11 @@ const REDACTED_URL: &str = "(redacted URL)";
 
 /// Strip secrets from a gateway URL before doctor prints it.
 ///
-/// Userinfo, query, and fragment are removed. A string that is not an
-/// `http`/`https` URL with a host is not printed verbatim: userinfo is
-/// dropped at the last `@`, and anything that still cannot be shown safely
-/// becomes a fixed placeholder.
+/// Userinfo, query, fragment, and path-parameter credentials such as
+/// `;jsessionid=` are removed. Ordinary path segments stay visible. A string
+/// that is not an `http`/`https` URL with a host is not printed verbatim:
+/// userinfo is dropped at the last `@`, and anything that still cannot be
+/// shown safely becomes a fixed placeholder.
 pub fn redact_url_for_display(url: &str) -> String {
     let trimmed = url.trim();
     if let Ok(parsed) = reqwest::Url::parse(trimmed) {
@@ -585,6 +586,8 @@ fn display_http_url(mut parsed: reqwest::Url) -> String {
     let _ = parsed.set_password(None);
     parsed.set_query(None);
     parsed.set_fragment(None);
+    let path = strip_path_parameter_credentials(parsed.path());
+    parsed.set_path(&path);
     parsed.to_string()
 }
 
@@ -594,9 +597,23 @@ fn redact_unparsed_url(url: &str) -> String {
         if stripped.is_empty() || stripped.contains('@') {
             return REDACTED_URL.to_string();
         }
-        return stripped;
+        return strip_path_parameter_credentials(&stripped);
     }
     REDACTED_URL.to_string()
+}
+
+/// Drop `;name=value` path parameters so credentials such as `;jsessionid=`
+/// are not printed. The ordinary path before each `;` stays visible.
+fn strip_path_parameter_credentials(path: &str) -> String {
+    path.split('/')
+        .map(|segment| {
+            segment
+                .split_once(';')
+                .map(|(head, _)| head)
+                .unwrap_or(segment)
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn strip_query_and_fragment(url: &str) -> &str {
@@ -1009,6 +1026,29 @@ mod tests {
             redact_url_for_display("https://gateway.example.test/v1"),
             "https://gateway.example.test/v1"
         );
+        assert_eq!(
+            redact_url_for_display("https://gateway.example.test/v1/chat"),
+            "https://gateway.example.test/v1/chat"
+        );
+        let with_path_param = redact_url_for_display(
+            "https://gateway.example.test/v1;jsessionid=session-secret/chat",
+        );
+        assert!(
+            !with_path_param.contains("session-secret"),
+            "path-parameter redaction still contained a session credential"
+        );
+        assert!(
+            !with_path_param.contains("jsessionid"),
+            "path-parameter redaction still contained a session parameter"
+        );
+        assert!(
+            with_path_param.contains("/v1"),
+            "path-parameter redaction lost the ordinary path"
+        );
+        assert!(
+            with_path_param.contains("/chat"),
+            "path-parameter redaction lost the ordinary path"
+        );
         let fallback = redact_url_for_display("https://user:secret-pass@[invalid");
         assert!(
             !fallback.contains("secret-pass"),
@@ -1084,6 +1124,22 @@ mod tests {
             "no-scheme URL redaction lost the gateway host"
         );
 
+        let no_scheme_path_param = redact_url_for_display(
+            "alice:secret-pass@gateway.example.test/v1;jsessionid=session-secret",
+        );
+        assert!(
+            !no_scheme_path_param.contains("session-secret"),
+            "no-scheme path-parameter redaction still contained a session credential"
+        );
+        assert!(
+            !no_scheme_path_param.contains("jsessionid"),
+            "no-scheme path-parameter redaction still contained a session parameter"
+        );
+        assert!(
+            no_scheme_path_param.contains("/v1"),
+            "no-scheme path-parameter redaction lost the ordinary path"
+        );
+
         let _guard = crate::api::http::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -1093,7 +1149,7 @@ mod tests {
             .collect();
         env::set_var(
             "AGENT_OS_GATEWAY_BASE_URL",
-            "https://alice:secret-pass@gateway.example.test/v1?api_key=secret-token#fragment-token",
+            "https://alice:secret-pass@gateway.example.test/v1;jsessionid=session-secret?api_key=secret-token#fragment-token",
         );
         env::set_var("AGENT_OS_GATEWAY_API_KEY", "test-gateway-key-not-a-secret");
         let gateway = check_gateway();
@@ -1114,7 +1170,16 @@ mod tests {
             !gateway.detail.contains("fragment-token"),
             "doctor gateway detail leaked a fragment token"
         );
+        assert!(
+            !gateway.detail.contains("session-secret"),
+            "doctor gateway detail leaked a path-parameter credential"
+        );
+        assert!(
+            !gateway.detail.contains("jsessionid"),
+            "doctor gateway detail leaked a path-parameter name"
+        );
         assert!(gateway.detail.contains("gateway.example.test"));
+        assert!(gateway.detail.contains("/v1"));
         for (name, value) in saved {
             restore_env(name, value);
         }
