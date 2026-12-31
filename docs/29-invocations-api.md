@@ -31,6 +31,7 @@ identity or token system.
 | `GET /v1/invocations/:id` | Read one invocation |
 | `POST /v1/invocations/:id/cancel` | Request cancellation; optional `If-Match: "<revision>"`; `200` when the result is `cancelled`, `202` when it is `cancel_requested` |
 | `GET /v1/invocations/:id/events` | Server-Sent Events: snapshot first, then live events, closes on a terminal state. **The route and its implementation belong to [#317](https://github.com/skaiy/wild_agentos/issues/317); #314 / #321 do not implement it. Until then, clients poll `GET /v1/invocations/:id`.** |
+| `GET /v1/invocations/:id/timeline` | Claims-scoped step timeline for explain. Same `404` rules as get. See [35-observability.md](35-observability.md). |
 
 These routes live under `/v1/` but are **not** part of the OpenAI-compatible
 layer (`/v1/models`, `/v1/chat/completions`), which authenticates with API-client

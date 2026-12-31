@@ -23,6 +23,7 @@ Invocations API 原生建立在现有 claims-only 身份栈上（由已校验的
 | `GET /v1/invocations/:id` | 读取单个调用 |
 | `POST /v1/invocations/:id/cancel` | 请求取消；可带 `If-Match: "<revision>"`；结果为 `cancelled` 时返回 `200`，为 `cancel_requested` 时返回 `202` |
 | `GET /v1/invocations/:id/events` | SSE：先发快照，再发实时事件，到终态关闭。**该路由及其实现归 [#317](https://github.com/skaiy/wild_agentos/issues/317)；#314 / #321 未实现。在那之前客户端轮询 `GET /v1/invocations/:id`。** |
+| `GET /v1/invocations/:id/timeline` | 按 claims 作用域返回步骤时间线，供 explain 使用。`404` 规则与读取相同。见 [35-observability.zh.md](35-observability.zh.md)。 |
 
 这些路由在 `/v1/` 下，但**不属于** OpenAI 兼容层（`/v1/models`、`/v1/chat/completions`，用 API client key 鉴权）。Invocations 只接受已校验的 JWT claims。
 

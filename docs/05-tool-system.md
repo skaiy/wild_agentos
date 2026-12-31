@@ -397,7 +397,7 @@ AgentRunner::new(...)
 | Endpoint | Method | Description |
 |------|------|------|
 | `/api/v1/guard/audit` | GET | Returns the complete audit log: `{ total, entries: [...] }` |
-| `/api/v1/guard/stats` | GET | Returns the statistics summary: `{ total_checks, passed_checks, failed_checks, pass_rate }` |
+| `/api/v1/guard/stats` | GET | Returns the statistics summary: `{ total_checks, passed_checks, failed_checks, pass_rate }`. `pass_rate` is `null` when `total_checks` is 0. |
 
 ### 5.2.7 ImportScanner — Cross-File Import Discovery
 

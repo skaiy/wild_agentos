@@ -12,6 +12,71 @@ use crate::gateway::usage_meter::{CallUsage, RunUsageMeter};
 use crate::llm::stream_processor::MessageStream;
 use crate::CoreError;
 
+/// Exact error class for a missing gateway or provider API key.
+pub const LLM_NOT_CONFIGURED: &str = "llm_not_configured";
+
+/// Permanent configuration failure: a missing gateway key will not succeed on retry.
+pub fn is_permanent_llm_config_error(error: &CoreError) -> bool {
+    matches!(error, CoreError::LlmNotConfigured)
+}
+
+/// Exact class match for a recorded PDCA error. A retryable message that merely
+/// mentions the class token is not permanent.
+pub fn is_permanent_llm_config_class(class: &str) -> bool {
+    class == LLM_NOT_CONFIGURED || class == CoreError::LlmNotConfigured.to_string()
+}
+
+/// Recorded PDCA error text for a typed failure. Permanent LLM configuration
+/// errors keep the exact class token so a later cycle can stop.
+pub fn recorded_error_class(error: &CoreError) -> String {
+    if is_permanent_llm_config_error(error) {
+        LLM_NOT_CONFIGURED.to_string()
+    } else {
+        error.to_string()
+    }
+}
+
+fn llm_not_configured_error() -> CoreError {
+    CoreError::LlmNotConfigured
+}
+
+/// Stream fallback is useful for a transient stream failure. A missing key fails
+/// the non-streaming call the same way, so that fallback is not a retry.
+pub fn should_fallback_stream_to_non_streaming(error: &CoreError) -> bool {
+    !is_permanent_llm_config_error(error)
+}
+
+/// PDCA may retry a failed cycle. A permanent LLM configuration error cannot
+/// pass on the next cycle, including when the parent status is `partial` or
+/// `partial_failure`.
+pub fn should_retry_pdca_after_failure(status: &str, summary: &str, errors: &[String]) -> bool {
+    if matches!(status, "success" | "cancelled") {
+        return true;
+    }
+    if is_permanent_llm_config_class(summary) {
+        return false;
+    }
+    !errors
+        .iter()
+        .any(|error| is_permanent_llm_config_class(error))
+}
+
+/// Copy child error classes onto a parent result, keeping `llm_not_configured`
+/// when any child recorded that permanent class.
+pub fn propagate_child_error_classes(
+    results: &[crate::core::agent_runner::TaskResult],
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for result in results {
+        for error in &result.errors {
+            if !errors.iter().any(|seen| seen == error) {
+                errors.push(error.clone());
+            }
+        }
+    }
+    errors
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
@@ -482,10 +547,8 @@ impl UnifiedGateway {
             warn!(
                 "llm_not_configured: gateway/provider API key is empty or blank; skipping outbound LLM HTTP"
             );
-            return Err(CoreError::Internal {
-                message: "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped"
-                    .to_string(),
-            });
+            crate::observability::mark_permanent_llm_config_error();
+            return Err(llm_not_configured_error());
         }
         Ok(())
     }
@@ -515,6 +578,65 @@ impl UnifiedGateway {
     }
 
     async fn send_with_retry<F>(
+        &self,
+        url: &str,
+        api_key: &str,
+        body: Value,
+        parse: F,
+    ) -> Result<ChatCompletionResponse, CoreError>
+    where
+        F: Fn(&Value) -> Result<ChatCompletionResponse, CoreError>,
+    {
+        let started = std::time::Instant::now();
+        let model = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        if crate::observability::permanent_llm_config_error_seen() {
+            return Err(llm_not_configured_error());
+        }
+        let result = self.send_with_retry_inner(url, api_key, body, parse).await;
+        let latency_ms = started.elapsed().as_millis() as u64;
+        match &result {
+            Ok(response) => {
+                let (input_tokens, output_tokens, cost) = response
+                    .usage
+                    .as_ref()
+                    .map(|usage| {
+                        (
+                            u64::from(usage.prompt_tokens),
+                            u64::from(usage.completion_tokens),
+                            usage.cost_usd.map(|usd| (usd * 1_000_000.0).round() as u64),
+                        )
+                    })
+                    .unwrap_or((0, 0, None));
+                crate::observability::record_llm_call(
+                    &model,
+                    input_tokens,
+                    output_tokens,
+                    cost,
+                    latency_ms,
+                    "ok",
+                    None,
+                );
+            }
+            Err(_) => {
+                crate::observability::record_llm_call(
+                    &model,
+                    0,
+                    0,
+                    None,
+                    latency_ms,
+                    "error",
+                    Some("llm_error"),
+                );
+            }
+        }
+        result
+    }
+
+    async fn send_with_retry_inner<F>(
         &self,
         url: &str,
         api_key: &str,
@@ -1111,6 +1233,36 @@ impl UnifiedGateway {
         api_key: &str,
         body: Value,
     ) -> Result<MessageStream, CoreError> {
+        let started = std::time::Instant::now();
+        let model = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        if crate::observability::permanent_llm_config_error_seen() {
+            return Err(llm_not_configured_error());
+        }
+        let result = self.send_stream_request_inner(url, api_key, body).await;
+        if result.is_err() {
+            crate::observability::record_llm_call(
+                &model,
+                0,
+                0,
+                None,
+                started.elapsed().as_millis() as u64,
+                "error",
+                Some("llm_stream_error"),
+            );
+        }
+        result.map(|stream| stream.with_observability(&model))
+    }
+
+    async fn send_stream_request_inner(
+        &self,
+        url: &str,
+        api_key: &str,
+        body: Value,
+    ) -> Result<MessageStream, CoreError> {
         Self::ensure_outbound_api_key(api_key)?;
 
         let req = self
@@ -1143,7 +1295,7 @@ impl UnifiedGateway {
                 if let Some(map) = fallback.as_object_mut() {
                     map.remove("stream_options");
                 }
-                return Box::pin(self.send_stream_request(url, api_key, fallback))
+                return Box::pin(self.send_stream_request_inner(url, api_key, fallback))
                     .await
                     .map_err(|error| CoreError::Internal {
                         message: format!(
@@ -2058,5 +2210,143 @@ mod tests {
         assert!(!gateway.api_key_configured());
         gateway.set_api_key("sk-x".to_string());
         assert!(gateway.api_key_configured());
+    }
+
+    #[test]
+    fn permanent_llm_config_error_is_not_retried() {
+        let error = CoreError::LlmNotConfigured;
+        assert!(super::is_permanent_llm_config_error(&error));
+        assert!(!super::should_fallback_stream_to_non_streaming(&error));
+        assert!(!super::should_retry_pdca_after_failure(
+            "failed",
+            "llm_not_configured",
+            &["llm_not_configured".to_string()]
+        ));
+        assert_eq!(super::recorded_error_class(&error), "llm_not_configured");
+        assert!(!super::should_retry_pdca_after_failure(
+            "failed",
+            "Wave node dispatch failed: llm_not_configured",
+            &[super::recorded_error_class(&error)]
+        ));
+        assert!(!super::should_retry_pdca_after_failure(
+            "failed",
+            &error.to_string(),
+            &[error.to_string()]
+        ));
+        let retryable = CoreError::Internal {
+            message: "upstream mentioned llm_not_configured during a 503".to_string(),
+        };
+        assert!(!super::is_permanent_llm_config_error(&retryable));
+        assert!(super::should_fallback_stream_to_non_streaming(&retryable));
+        assert!(super::should_retry_pdca_after_failure(
+            "failed",
+            "Agent Do failed at step step_1",
+            &["tool timeout".to_string()]
+        ));
+        assert!(super::should_retry_pdca_after_failure(
+            "failed",
+            "upstream mentioned llm_not_configured during a 503",
+            &["stream error: connection reset".to_string()]
+        ));
+        assert!(!super::should_retry_pdca_after_failure(
+            "partial_failure",
+            "Some parallel Do agents failed",
+            &["llm_not_configured".to_string()]
+        ));
+        assert!(!super::should_retry_pdca_after_failure(
+            "partial",
+            "Aggregated 2 sub-tasks: 1/2 succeeded",
+            &["llm_not_configured".to_string()]
+        ));
+        assert!(super::should_retry_pdca_after_failure(
+            "partial_failure",
+            "Some parallel Do agents failed",
+            &["tool timeout".to_string()]
+        ));
+        let child_ok = crate::core::agent_runner::TaskResult::failed(
+            "iri://task/child-ok",
+            "timeout",
+            "tool timeout",
+        );
+        let child_cfg = crate::core::agent_runner::TaskResult::failed(
+            "iri://task/child-cfg",
+            "llm_not_configured",
+            "llm_not_configured",
+        );
+        let propagated = super::propagate_child_error_classes(&[child_ok, child_cfg]);
+        assert!(propagated.iter().any(|error| error == "llm_not_configured"));
+        let failed = crate::core::agent_runner::TaskResult::failed(
+            "iri://task/config",
+            error.to_string(),
+            "llm_not_configured",
+        );
+        assert_eq!(failed.status, "failed");
+        assert_ne!(failed.status, "success");
+    }
+
+    #[tokio::test]
+    async fn configured_key_is_used_after_out_of_scope_missing_key_failure() {
+        use std::sync::atomic::Ordering;
+
+        let (base, hits, server) = spawn_counting_mock().await;
+        let gateway = gateway_with(&base, "", 0);
+        let first = gateway
+            .chat_with_model("test-model", vec![user_msg("hi")])
+            .await
+            .unwrap_err();
+        assert!(matches!(first, CoreError::LlmNotConfigured));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        gateway.set_api_key("sk-test-key".to_string());
+        let resp = gateway
+            .chat_with_model("test-model", vec![user_msg("again")])
+            .await
+            .expect("a later out-of-scope call must use the configured key");
+        assert_eq!(resp.choices[0].message.content.as_deref(), Some("pong"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn missing_api_key_records_one_llm_failure_in_an_invocation() {
+        let gateway = gateway_with("http://127.0.0.1:9", "", 3);
+        let guard = crate::observability::InvocationGuard::start(
+            "inv_missing_key",
+            "tenant-a",
+            "project-a",
+            None,
+            None,
+        );
+        crate::observability::spans::scope_invocation(&guard, async {
+            let first = gateway
+                .chat_with_model("test-model", vec![user_msg("hi")])
+                .await
+                .unwrap_err();
+            let second = gateway
+                .chat_with_model("test-model", vec![user_msg("again")])
+                .await
+                .unwrap_err();
+            assert!(matches!(first, CoreError::LlmNotConfigured));
+            assert!(matches!(second, CoreError::LlmNotConfigured));
+        })
+        .await;
+        guard.finish("error", Some("llm_not_configured"));
+        let timeline = crate::observability::runtime()
+            .timelines
+            .load("inv_missing_key")
+            .expect("timeline");
+        let llm_failures = timeline
+            .steps
+            .iter()
+            .filter(|step| step.kind == "llm" && step.outcome == "error")
+            .count();
+        assert_eq!(
+            llm_failures, 1,
+            "permanent config error must record one LLM failure"
+        );
+        assert!(timeline
+            .steps
+            .iter()
+            .any(|step| { step.kind == "invocation" && step.outcome == "error" }));
     }
 }

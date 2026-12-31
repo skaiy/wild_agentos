@@ -99,6 +99,10 @@ pub(super) fn router(state: Arc<AppState>) -> Router {
             post(cancel_invocation_handler),
         )
         .route("/v1/invocations/:id/events", get(events_invocation_handler))
+        .route(
+            "/v1/invocations/:id/timeline",
+            get(timeline_invocation_handler),
+        )
         .with_state(state)
 }
 
@@ -192,6 +196,10 @@ const ROUTES: &[(&str, &str)] = &[
     (
         "GET",
         "/v1/invocations/inv_00000000000000000000000000000000/events",
+    ),
+    (
+        "GET",
+        "/v1/invocations/inv_00000000000000000000000000000000/timeline",
     ),
 ];
 
@@ -1178,6 +1186,67 @@ async fn events_cross_scope_is_byte_identical_404() {
     assert_eq!(missing.headers, cross.headers);
     assert_eq!(missing.bytes, cross.bytes);
     assert!(!String::from_utf8_lossy(&cross.bytes).contains(CANARY));
+}
+
+#[tokio::test]
+async fn timeline_cross_scope_is_byte_identical_404() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _env = env(true);
+    let h = harness();
+    let created = create(
+        &h,
+        &alice(),
+        json!({"prompt": "secret", "metadata": {"canary": CANARY}}),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::ACCEPTED, "{}", created.json());
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    let other = token("bob", "tenant-b", Some("project-b"), &[]);
+    let missing = call(
+        &h.router,
+        "GET",
+        "/v1/invocations/inv_does_not_exist/timeline",
+        Some(&alice()),
+        &[],
+        None,
+    )
+    .await;
+    let cross = call(
+        &h.router,
+        "GET",
+        &format!("/v1/invocations/{id}/timeline"),
+        Some(&other),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(cross.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.headers, cross.headers);
+    assert_eq!(missing.bytes, cross.bytes);
+    assert!(!String::from_utf8_lossy(&cross.bytes).contains(CANARY));
+}
+
+#[tokio::test]
+async fn owner_can_read_invocation_timeline() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _env = env(true);
+    let h = harness();
+    let created = create(&h, &alice(), json!({"prompt": "timeline"})).await;
+    assert_eq!(created.status, StatusCode::ACCEPTED, "{}", created.json());
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    let reply = call(
+        &h.router,
+        "GET",
+        &format!("/v1/invocations/{id}/timeline"),
+        Some(&alice()),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.json());
+    assert_eq!(reply.json()["invocation_id"], id);
+    assert!(reply.json()["steps"].is_array());
 }
 
 #[tokio::test]

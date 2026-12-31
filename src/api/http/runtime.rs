@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
-    response::IntoResponse,
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
     Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::iam::UserIdentity;
 use super::AppState;
 
 #[derive(Serialize)]
@@ -114,9 +115,51 @@ pub(crate) fn live_runtime_hardening_fields() -> Value {
     })
 }
 
-pub(crate) async fn metrics_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+/// `GET /metrics` — Prometheus text exposition.
+///
+/// This route stays anonymously readable, matching the previous scrape
+/// contract. Auth for scrape endpoints is left to the security line.
+pub(crate) async fn metrics_handler(State(state): State<Arc<AppState>>) -> Response {
+    let mut body = crate::observability::encode_prometheus();
+    if !body.ends_with('\n') {
+        body.push('\n');
+    }
+    body.push_str(&runtime_gauge_exposition(&state));
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
+}
+
+/// `GET /api/v1/runtime/metrics` — previous JSON snapshot of `/metrics`.
+///
+/// Requires verified isolation claims. The old anonymous JSON body moved
+/// here so `/metrics` can serve Prometheus text.
+pub(crate) async fn runtime_metrics_json_handler(
+    State(state): State<Arc<AppState>>,
+    identity: UserIdentity,
+) -> Response {
+    if identity.isolation_claims().is_none() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "verified_isolation_claims_required",
+                "message": "Verified IsolationClaims are required for runtime metrics",
+            })),
+        )
+            .into_response();
+    }
+    Json(runtime_metrics_json(&state)).into_response()
+}
+
+fn runtime_metrics_json(state: &AppState) -> Value {
     let hardening = live_runtime_hardening_fields();
-    Json(json!({
+    json!({
         "l2_nodes": state.core.blackboard.node_count(),
         "l2_bytes": state.core.blackboard.total_bytes(),
         "events": state.core.events.event_count(),
@@ -129,7 +172,34 @@ pub(crate) async fn metrics_handler(State(state): State<Arc<AppState>>) -> impl 
         "memory_scheduler": hardening["memory_scheduler"],
         "verify_first": hardening["verify_first"],
         "embedding_health": hardening["embedding_health"],
-    }))
+    })
+}
+
+fn runtime_gauge_exposition(state: &AppState) -> String {
+    let json = runtime_metrics_json(state);
+    let mut out = String::new();
+    for (name, help, key) in [
+        ("wao_l2_nodes", "Blackboard node count", "l2_nodes"),
+        ("wao_l2_bytes", "Blackboard byte count", "l2_bytes"),
+        (
+            "wao_events_total",
+            "Events emitted on the process event bus",
+            "events",
+        ),
+        (
+            "wao_event_subscribers",
+            "Active event-bus subscribers",
+            "subscribers",
+        ),
+        ("wao_skills", "Registered skills", "skills"),
+        ("wao_checkpoints", "Stored checkpoints", "checkpoints"),
+    ] {
+        let value = json.get(key).and_then(Value::as_u64).unwrap_or(0);
+        out.push_str(&format!(
+            "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}\n"
+        ));
+    }
+    out
 }
 
 /// GET /api/v1/memory/unified-stats — 记忆与知识运维中心的薄聚合只读端点。

@@ -675,6 +675,48 @@ async fn run_invocation(
     invocation: Invocation,
     cancellation: CancellationToken,
 ) {
+    let agent_id = invocation.request.agent_id.clone();
+    let agent_revision = invocation
+        .agent_definition
+        .as_ref()
+        .map(|definition| definition.revision.clone())
+        .or_else(|| invocation.request.agent_revision.clone());
+    let guard = crate::observability::spans::InvocationGuard::start(
+        &invocation.id,
+        &invocation.tenant_id,
+        &invocation.project_id,
+        agent_id,
+        agent_revision,
+    );
+    let store = deps.store.clone();
+    let claims_for_finish = claims_from_invocation(&invocation).ok();
+    let invocation_id = invocation.id.clone();
+    crate::observability::spans::scope_invocation(&guard, async {
+        run_invocation_body(deps, invocation, cancellation).await;
+    })
+    .await;
+    let (outcome, error_class) = match claims_for_finish {
+        Some(claims) => match store.get_for_claims(&claims, &invocation_id).await {
+            Ok(current) if current.state == InvocationState::Succeeded => ("ok", None),
+            Ok(current) if current.state == InvocationState::Cancelled => {
+                ("cancelled", Some("cancelled".to_string()))
+            }
+            Ok(current) => (
+                "error",
+                current.error.as_ref().map(|error| error.code.clone()),
+            ),
+            Err(_) => ("error", Some("store_unavailable".to_string())),
+        },
+        None => ("error", Some("projection_context_missing".to_string())),
+    };
+    guard.finish(outcome, error_class.as_deref());
+}
+
+async fn run_invocation_body(
+    deps: InvocationRunDeps,
+    invocation: Invocation,
+    cancellation: CancellationToken,
+) {
     let InvocationRunDeps {
         store,
         core,
@@ -740,7 +782,16 @@ async fn run_invocation(
         .init_task_with_claims(&prompt, None, None, Some(claims.actor_id()), None, &claims)
         .await
     {
-        Ok(task_iri) => task_iri,
+        Ok(task_iri) => {
+            if let Some(ctx) = crate::observability::current_context() {
+                if let Some(id) = ctx.invocation_id {
+                    crate::observability::runtime()
+                        .timelines
+                        .set_task_iri(&id, &task_iri);
+                }
+            }
+            task_iri
+        }
         Err(error) => {
             let _ = fail_pre_execution(
                 &store,
@@ -820,7 +871,8 @@ async fn run_invocation(
     // The terminal state comes only from what `execute` returns. Events on the
     // shared bus can come from other components (the memory scheduler emits
     // `TASK_COMPLETED`) or from callers, so the bridge never reads them (#337).
-    let mut execution = tokio::spawn(async move { executor.execute(spec).await });
+    let mut execution =
+        crate::observability::spawn_with_context(async move { executor.execute(spec).await });
 
     let join = tokio::select! {
         biased;

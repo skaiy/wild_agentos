@@ -566,6 +566,13 @@ Output the summary report directly, not in JSON format."#,
             {
                 Ok(resp) => Ok(resp),
                 Err(e) => {
+                    if !crate::gateway::should_fallback_stream_to_non_streaming(&e) {
+                        warn!(
+                            "[stream] streaming LLM failed ({}), permanent configuration error; not falling back",
+                            e
+                        );
+                        return Err(e);
+                    }
                     warn!(
                         "[stream] streaming LLM failed ({}), falling back to non-streaming",
                         e
@@ -607,10 +614,7 @@ Output the summary report directly, not in JSON format."#,
         let mut stream = self
             .gateway
             .stream_chat_with_params(model, messages, None, None, tools, None)
-            .await
-            .map_err(|e| CoreError::Internal {
-                message: e.to_string(),
-            })?;
+            .await?;
 
         let role_str = agent.role.to_string();
         let mut token_seq: u32 = 0;

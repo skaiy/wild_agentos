@@ -838,6 +838,43 @@ pub(crate) async fn get_invocation_handler(
     }
 }
 
+/// `GET /v1/invocations/:id/timeline`
+///
+/// Claims-scoped step timeline for one invocation. Cross-scope and unknown
+/// ids use the same `404` as `GET /v1/invocations/:id`. The invocation
+/// resource itself is unchanged.
+pub(crate) async fn timeline_invocation_handler(
+    State(state): State<Arc<AppState>>,
+    identity: UserIdentity,
+    Path(id): Path<String>,
+) -> Response {
+    let claims = match verified_scope(&identity) {
+        Ok(claims) => claims,
+        Err(error) => return error.into_response(),
+    };
+    let store = match store_of(&state) {
+        Ok(store) => store,
+        Err(error) => return error.into_response(),
+    };
+    if let Err(error) = store.get_for_claims(claims, &id).await {
+        return error.into_response();
+    }
+    match crate::observability::explain_invocation(&crate::api::http::data_dir(), &id) {
+        Some(report) => (StatusCode::OK, Json(report)).into_response(),
+        None => (
+            StatusCode::OK,
+            Json(crate::observability::ExplainReport {
+                invocation_id: id,
+                trace_id: String::new(),
+                replay_ref: String::new(),
+                failing_step: None,
+                steps: Vec::new(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct ListQuery {
     limit: Option<String>,

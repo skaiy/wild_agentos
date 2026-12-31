@@ -85,9 +85,29 @@ impl SupervisorAgent {
         if let Some(claims) = ctx.isolation_claims.clone() {
             self.isolation_claims = Some(claims);
         }
+        if let Some(ctx_now) = crate::observability::current_context() {
+            if let Some(id) = ctx_now.invocation_id {
+                crate::observability::runtime()
+                    .timelines
+                    .set_task_iri(&id, task_iri);
+            }
+        }
         let cycle_id = self.start_cycle(user_input, task_iri).await?;
 
         let mut five_w2h = self.extract_5w2h_from_input(user_input).await;
+        if crate::observability::permanent_llm_config_error_seen() {
+            return self
+                .finish_unsuccessful_task(
+                    task_iri,
+                    TaskResult::failed(
+                        task_iri,
+                        "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped",
+                        "llm_not_configured",
+                    ),
+                    false,
+                )
+                .await;
+        }
         let task_id = task_iri
             .strip_prefix("iri://task/")
             .unwrap_or_else(|| task_iri.strip_prefix("iri://").unwrap_or(task_iri));
@@ -181,6 +201,19 @@ impl SupervisorAgent {
             self.analyze_task_with_llm(user_input, &five_w2h, &perception_hints)
                 .await
         };
+        if crate::observability::permanent_llm_config_error_seen() {
+            return self
+                .finish_unsuccessful_task(
+                    task_iri,
+                    TaskResult::failed(
+                        task_iri,
+                        "llm_not_configured: gateway/provider API key is empty; outbound LLM HTTP skipped",
+                        "llm_not_configured",
+                    ),
+                    false,
+                )
+                .await;
+        }
 
         // ── Verify-first optimization ──
         // When workspace has existing files and plan is non-trivial:
@@ -456,6 +489,20 @@ impl SupervisorAgent {
                 verify_still_needs_execution = false;
             }
 
+            if !crate::gateway::should_retry_pdca_after_failure(
+                &result.status,
+                &result.summary,
+                &result.errors,
+            ) {
+                info!(
+                    task_iri = %task_iri,
+                    cycle_num = cycle_num + 1,
+                    "PDCA stopped after a permanent LLM configuration error"
+                );
+                final_result = Some(result);
+                break;
+            }
+
             if result.status == "success" && !needs_execution_after_verify {
                 info!(task_iri = %task_iri, cycle_num = cycle_num + 1, "PDCA cycle passed");
                 self.emit_sa_thought(
@@ -523,7 +570,7 @@ impl SupervisorAgent {
             final_result = Some(result);
         }
 
-        let mut result = final_result.unwrap_or_else(|| TaskResult {
+        let result = final_result.unwrap_or_else(|| TaskResult {
             task_iri: task_iri.to_string(),
             status: "failed".to_string(),
             verdict: None,
@@ -538,6 +585,19 @@ impl SupervisorAgent {
             tracked_actions: Vec::new(),
             archive_iri: None,
         });
+        self.finish_unsuccessful_task(task_iri, result, verify_still_needs_execution)
+            .await
+    }
+
+    /// Close a finished run that did not succeed, including a permanent LLM
+    /// configuration stop. The task record is archived `failed` before the
+    /// working subtree is released.
+    async fn finish_unsuccessful_task(
+        &self,
+        task_iri: &str,
+        mut result: TaskResult,
+        verify_still_needs_execution: bool,
+    ) -> Result<TaskResult, CoreError> {
         if verify_still_needs_execution
             && crate::core::terminal_status::is_success_status(&result.status)
         {

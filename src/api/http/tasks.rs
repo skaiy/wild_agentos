@@ -422,8 +422,11 @@ pub(crate) async fn stream_task_handler(
             let finish_task = task_iri.clone();
             let shutdown = state.shutdown.clone();
             let blackboard = state.core.blackboard.clone();
-            tokio::spawn(async move {
-                let execution = tokio::spawn(async move {
+            // Copy the request context onto the outer task so attribution is
+            // kept. A missing context stays untenanted and does not inherit
+            // another request's tenant.
+            crate::observability::spawn_with_context(async move {
+                let execution = crate::observability::spawn_with_context(async move {
                     executor.execute(spec).await;
                 });
 

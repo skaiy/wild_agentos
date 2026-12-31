@@ -34,6 +34,8 @@ pub mod graph_backend;
 pub mod graph_features;
 /// Isolation contracts for verified tenant, project, and actor identity.
 pub mod isolation;
+/// End-to-end tracing, metrics, timelines, and cost attribution.
+pub mod observability;
 /// Tenant-scoped hard caps for metered kernel actions.
 pub mod spend;
 

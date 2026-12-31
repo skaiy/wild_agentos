@@ -113,7 +113,7 @@ pub(crate) async fn guard_stats_handler(identity: UserIdentity) -> Response {
             "total_checks": 0,
             "passed_checks": 0,
             "failed_checks": 0,
-            "pass_rate": 1.0,
+            "pass_rate": Value::Null,
         }))
         .into_response();
     }
@@ -264,5 +264,23 @@ mod tests {
         assert!(!encoded.contains("tenant-b"));
         assert!(!encoded.contains("api_key"));
         assert!(!encoded.contains("do-not-return"));
+    }
+
+    #[tokio::test]
+    async fn guard_stats_pass_rate_is_absent_when_there_are_no_samples() {
+        let _env = TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let _audit = GUARD_AUDIT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let previous = std::mem::take(&mut *GUARD_AUDIT_LOG.write());
+        let router = Router::new().route("/stats", get(guard_stats_handler));
+        let tenant_a = token("tenant-a", "project-a");
+        let (status, stats) = get_json(&router, "/stats", Some(&tenant_a)).await;
+        *GUARD_AUDIT_LOG.write() = previous;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(stats["total_checks"], 0);
+        assert!(stats["pass_rate"].is_null());
     }
 }

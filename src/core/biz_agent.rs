@@ -145,7 +145,7 @@ impl BizAgent {
                 output: None,
                 jsonld_output: None,
                 artifacts: Vec::new(),
-                errors: vec![e.to_string()],
+                errors: vec![crate::gateway::recorded_error_class(&e)],
                 turn_count: 0,
                 tool_call_count: 0,
                 five_w2h_updates: None,
@@ -206,7 +206,7 @@ impl BizAgent {
                 };
                 let role = self.role();
 
-                let handle = tokio::spawn(async move {
+                let handle = crate::observability::spawn_with_context(async move {
                     let sub = BizAgent::new(sub_id, role, &agent_md, runner, config);
                     sub.execute_mono(sub_ctx).await
                 });
@@ -571,12 +571,11 @@ Output only the JSON, no other content."#,
             .iter()
             .filter(|r| r.status == "success")
             .count();
-        let mut all_errors = Vec::new();
+        let all_errors = crate::gateway::propagate_child_error_classes(&self.sub_results);
 
         let mut summary_parts = Vec::new();
         for (i, r) in self.sub_results.iter().enumerate() {
             summary_parts.push(format!("  [{}] {}: {}", i, r.status, r.summary));
-            all_errors.extend(r.errors.clone());
         }
 
         let summary = format!(
